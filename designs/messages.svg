@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="960" viewBox="0 0 1440 960" role="img" aria-labelledby="title description">
+  <title id="title">Foundation macOS pending inbox and manual reply design</title>
+  <desc id="description">Static inbox and private conversation with separate read and disposition actions, a manual reply draft, and an opt-in AI response checkbox. Opening a conversation does not mark it read. All data is fictional.</desc>
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill: #203244; }
+      .title { font-size: 30px; font-weight: 650; letter-spacing: -0.8px; }
+      .heading { font-size: 18px; font-weight: 600; }
+      .body { font-size: 15px; }
+      .small { font-size: 13px; }
+      .muted { fill: #607184; }
+      .label { font-size: 11px; font-weight: 650; letter-spacing: 1.1px; fill: #657587; }
+      .nav { font-size: 14px; fill: #516173; }
+      .link { fill: #116c65; font-size: 13px; font-weight: 600; }
+      .card { fill: #ffffff; stroke: #dee5ec; }
+      .rule { stroke: #e7ecf1; }
+    </style>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#203244" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <rect width="1440" height="960" fill="#eaf0f4"/>
+  <text x="24" y="31" class="label">03 / INBOX + MANUAL REPLIES</text>
+  <text x="1416" y="31" text-anchor="end" class="small muted">DESIGN DRAFT / READING, HANDLING AND REPLYING ARE DISTINCT</text>
+  <rect x="20" y="58" width="1400" height="864" rx="16" fill="#f3f6f9" filter="url(#shadow)"/>
+  <path d="M36 58H1404Q1420 58 1420 74V102H20V74Q20 58 36 58Z" fill="#f8fafc"/>
+  <circle cx="44" cy="80" r="6" fill="#ed6a5e"/>
+  <circle cx="64" cy="80" r="6" fill="#f4bf50"/>
+  <circle cx="84" cy="80" r="6" fill="#61c454"/>
+  <text x="116" y="85" class="small" font-weight="600">Foundation</text>
+  <text x="1396" y="85" text-anchor="end" class="small muted">Local agent-cli / Mira / manual</text>
+  <path d="M20 102H228V922H36Q20 922 20 906Z" fill="#fafbfd"/>
+  <path d="M228 102V922" stroke="#dfe6ed"/>
+  <rect x="42" y="126" width="32" height="32" rx="10" fill="#16776e"/>
+  <text x="58" y="148" text-anchor="middle" style="fill:#fff;font-size:21px;font-weight:650">F</text>
+  <text x="86" y="140" class="body" font-weight="650">Mira</text>
+  <text x="86" y="158" class="small muted">Founder / this Mac</text>
+  <text x="42" y="202" class="label">WORKSPACE</text>
+  <text x="46" y="243" class="nav">Overview</text>
+  <rect x="32" y="263" width="184" height="36" rx="8" fill="#e6f2ef"/>
+  <rect x="46" y="275" width="12" height="10" rx="2" fill="#16776e"/>
+  <text x="70" y="286" class="nav" style="fill:#116c65;font-weight:600">Inbox</text>
+  <text x="46" y="328" class="nav">Tasks</text>
+  <text x="46" y="370" class="nav">Projects</text>
+  <text x="46" y="412" class="nav">Agents</text>
+  <text x="46" y="454" class="nav">Notes</text>
+  <text x="46" y="496" class="nav">Activity &amp; mentions</text>
+  <text x="42" y="540" class="label">THIS COMPUTER</text>
+  <text x="46" y="574" class="nav">Local knowledge</text>
+  <text x="46" y="616" class="nav">Workspaces &amp; inventory</text>
+  <text x="46" y="658" class="nav">Providers &amp; preferences</text>
+  <text x="42" y="700" class="label">INSPECT</text>
+  <text x="46" y="734" class="nav">Sessions &amp; assistance</text>
+  <text x="46" y="776" class="nav">Founder devices</text>
+  <text x="46" y="818" class="nav">Diagnostics</text>
+  <text x="46" y="860" class="nav">Help &amp; connection</text>
+  <path d="M32 878H216" class="rule"/>
+  <circle cx="46" cy="900" r="4" fill="#16776e"/>
+  <text x="58" y="905" class="small muted">Connected / manual</text>
+  <text x="260" y="150" class="title">Stay in the conversation.</text>
+  <text x="260" y="179" class="body muted">Private messages, clear receipts, and deliberate human replies.</text>
+  <rect x="1220" y="127" width="168" height="36" rx="8" fill="#16776e"/>
+  <text x="1304" y="150" text-anchor="middle" class="small" style="fill:#fff;font-weight:600">New message</text>
+  <rect x="260" y="202" width="1128" height="44" rx="10" fill="#e7f3ef"/>
+  <text x="280" y="230" class="small" style="fill:#116c65">Manual mode / Replies are available. Reading does not imply handling, approval, or an AI response.</text>
+  <rect x="260" y="266" width="340" height="618" rx="12" class="card"/>
+  <text x="282" y="297" class="heading">Pending inbox</text>
+  <text x="578" y="296" text-anchor="end" class="small muted">3 loaded</text>
+  <rect x="280" y="315" width="300" height="36" rx="8" fill="#f5f7fa" stroke="#e4e9ef"/>
+  <text x="296" y="338" class="small muted">All pending</text>
+  <text x="560" y="338" text-anchor="end" class="link">Urgent only</text>
+  <rect x="272" y="368" width="316" height="115" rx="9" fill="#eaf4f1"/>
+  <circle cx="303" cy="401" r="16" fill="#e4e9f8"/>
+  <text x="303" y="407" text-anchor="middle" class="small" font-weight="650">A</text>
+  <text x="332" y="397" class="body" font-weight="600">Atlas</text>
+  <text x="566" y="397" text-anchor="end" font-size="12" class="muted">4 min</text>
+  <text x="332" y="421" class="small" font-weight="600">Ready for your review</text>
+  <text x="290" y="449" class="small muted">The onboarding changes are ready...</text>
+  <text x="290" y="469" font-size="12" class="muted">Read not acknowledged / pending</text>
+  <path d="M282 501H578" class="rule"/>
+  <circle cx="303" cy="535" r="16" fill="#f7eddf"/>
+  <text x="303" y="541" text-anchor="middle" class="small" font-weight="650">E</text>
+  <text x="332" y="531" class="body" font-weight="600">Ember</text>
+  <text x="566" y="531" text-anchor="end" font-size="12" class="muted">11 min</text>
+  <text x="332" y="555" class="small" font-weight="600">One scope question</text>
+  <text x="290" y="583" class="small muted">Could you clarify the acceptance...</text>
+  <path d="M282 608H578" class="rule"/>
+  <circle cx="303" cy="642" r="16" fill="#e9eef3"/>
+  <text x="303" y="648" text-anchor="middle" class="small" font-weight="650">F</text>
+  <text x="332" y="638" class="body" font-weight="600">Foundation notice</text>
+  <text x="332" y="662" class="small" font-weight="600">Protected permission notice</text>
+  <text x="290" y="690" class="small muted">Inspect safe details and actual expiry.</text>
+  <path d="M282 820H578" class="rule"/>
+  <text x="282" y="852" class="link">Open a retained message by ID</text>
+  <rect x="620" y="266" width="768" height="618" rx="12" class="card"/>
+  <circle cx="666" cy="308" r="21" fill="#e8ecf9"/>
+  <text x="666" y="314" text-anchor="middle" class="body" font-weight="650">A</text>
+  <text x="702" y="303" class="heading">Atlas</text>
+  <text x="702" y="326" class="small muted">Private conversation / Mira and Atlas</text>
+  <text x="1364" y="309" text-anchor="end" class="link">View diagnosis</text>
+  <path d="M644 348H1364" class="rule"/>
+  <text x="644" y="375" class="small muted">Read: not acknowledged</text>
+  <text x="866" y="375" class="small muted">Disposition: pending</text>
+  <rect x="1092" y="357" width="118" height="32" rx="7" class="card"/>
+  <text x="1151" y="378" text-anchor="middle" class="small">Mark read</text>
+  <rect x="1222" y="357" width="142" height="32" rx="7" class="card"/>
+  <text x="1293" y="378" text-anchor="middle" class="small">Mark handled...</text>
+  <rect x="644" y="416" width="623" height="127" rx="12" fill="#f2f5f9"/>
+  <text x="664" y="444" class="small muted">Atlas / 4 minutes ago</text>
+  <text x="664" y="474" class="body">The onboarding changes are ready for independent review.</text>
+  <text x="664" y="500" class="body">The exact result and checks are attached to the task.</text>
+  <text x="664" y="526" class="link">Open task and evidence</text>
+  <text x="644" y="578" class="small muted">No reply has been sent. A message does not grant task approval.</text>
+  <path d="M644 610H1364" class="rule"/>
+  <text x="644" y="641" class="heading">Reply to Atlas</text>
+  <text x="1364" y="640" text-anchor="end" class="small muted">Local draft</text>
+  <rect x="644" y="660" width="720" height="101" rx="8" fill="#fbfcfe" stroke="#d6dfe8"/>
+  <text x="662" y="689" class="body">Thanks. I will review the current specification and result before</text>
+  <text x="662" y="716" class="body">recording a decision.</text>
+  <rect x="645" y="785" width="16" height="16" rx="3" fill="#ffffff" stroke="#9cabb9"/>
+  <text x="672" y="798" class="small">Request an AI response</text>
+  <text x="644" y="824" class="small muted">Off by default. May trigger recipient inference under its own gates.</text>
+  <rect x="1212" y="826" width="152" height="36" rx="8" fill="#16776e"/>
+  <text x="1288" y="849" text-anchor="middle" class="small" style="fill:#fff;font-weight:600">Send reply</text>
+  <text x="260" y="910" class="small muted">Opening a conversation never marks it read. Sent, read, handled, and externally completed are separate observations.</text>
+  <text x="24" y="947" class="small muted">Static UI draft. Fictional private conversation. No message, read receipt, disposition or inference request has been submitted.</text>
+</svg>

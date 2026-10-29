@@ -1,0 +1,95 @@
+import Foundation
+
+public enum HumanWritePolicy {
+  public static func check(
+    _ mutation: Mutation, actor: AgentSnapshot, binding: IdentityBinding,
+    basis: JSONValue? = nil, project: JSONValue? = nil
+  ) throws {
+    try mutation.validate()
+    guard actor.id == binding.agentID, actor.active else {
+      throw CLIFailure(
+        code: "permission-denied", message: "The active local identity does not match this action.")
+    }
+    guard actor.mode == "manual" || (mutation.isPause && actor.founder) else {
+      throw CLIFailure(
+        code: "prerequisite",
+        message:
+          "Human publishing requires confirmed authoritative manual mode. Only Founder may pause automation."
+      )
+    }
+    let projectAuthority =
+      actor.founder || project?["delegates"]?.array?.contains(.string(actor.id)) == true
+    if let revision = mutation.revision {
+      guard let basis, try basis.requiredInteger("revision") == revision else {
+        throw CLIFailure(
+          code: "conflict",
+          message:
+            "The basis revision changed. Your draft is retained; review current versus draft before a new proposal."
+        )
+      }
+    }
+    switch mutation.kind {
+    case .mode:
+      guard actor.founder else { throw denied("Only Founder may change automation mode.") }
+    case .commentEdit:
+      guard basis?["author_id"]?.string == actor.id else {
+        throw denied("Only a comment's creator may edit it.")
+      }
+    case .messageRead, .messageReceipt, .requestReport:
+      guard basis?["recipient_id"]?.string == actor.id, basis?["kind"]?.string != "agent-operation",
+        basis?["agent_operation"] == nil
+      else { throw denied("Only the recipient may acknowledge an ordinary message.") }
+    case .projectChange:
+      guard projectAuthority else {
+        throw denied("This project requires current Founder/delegate authority.")
+      }
+    case .noteSet:
+      if mutation.body["scope"]?.string == "company" && !actor.founder {
+        throw denied("Only Founder may publish company notes.")
+      }
+      if mutation.body["scope"]?.string == "project" && !projectAuthority {
+        throw denied("Project notes require current project authority.")
+      }
+    case .taskChange:
+      let change = mutation.body["kind"]?.string ?? ""
+      if ["assign", "provider", "approve", "verify"].contains(change) && !projectAuthority {
+        throw denied("This task decision requires current project authority.")
+      }
+      if change == "workspace" && basis?["assignee_id"]?.string != actor.id {
+        throw denied("Only the assignee may select its workspace.")
+      }
+      if change == "stop" && !projectAuthority && basis?["assignee_id"]?.string != actor.id {
+        throw denied("Only the assignee or project authority may request a stop.")
+      }
+      if ["approve", "verify"].contains(change) {
+        guard mutation.body["spec_generation"] == basis?["spec_generation"] else {
+          throw denied("Review the exact current specification first.")
+        }
+        let policy = basis?["policy"]
+        if let required = policy?["required_actors"]?.array, !required.isEmpty,
+          !required.contains(.string(actor.id))
+        {
+          throw denied("The named approver policy excludes this actor.")
+        }
+        let independent =
+          policy?[change == "verify" ? "independent_verification" : "independent_readiness"]?
+          .boolean == true
+        if independent && basis?["assignee_id"]?.string == actor.id {
+          throw denied("An independent actor must make this decision.")
+        }
+        if change == "verify" {
+          guard basis?["status"]?.string == "completed",
+            mutation.body["result_generation"] == basis?["result_generation"]
+          else {
+            throw denied("Verification requires the exact current completed result.")
+          }
+        }
+      }
+    default: break
+    }
+  }
+
+  private static func denied(_ message: String) -> CLIFailure {
+    .init(code: "permission-denied", message: message)
+  }
+}

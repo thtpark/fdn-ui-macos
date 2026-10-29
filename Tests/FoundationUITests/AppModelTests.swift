@@ -1,0 +1,388 @@
+import Foundation
+import FoundationCore
+import XCTest
+
+@testable import FoundationUI
+
+private actor LostAcknowledgementCLI: AgentCLI {
+  let preview = PreviewCLI()
+  private var loseNext = true
+  private(set) var operations: [String] = []
+  func query(_ query: ReadQuery) async throws -> CLIResponse { try await preview.query(query) }
+  func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    operations.append(operationID)
+    let result = try await preview.mutate(mutation, operationID: operationID)
+    if loseNext {
+      loseNext = false
+      throw CLIFailure(
+        code: "unavailable", message: "Fixture lost the accepted response", retryable: true)
+    }
+    return result
+  }
+  func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+    await preview.watch(since: since)
+  }
+  func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+    await preview.observations()
+  }
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {
+    try await preview.setSubscriptions(queries)
+  }
+  func close() async { await preview.close() }
+}
+
+@MainActor
+final class AppModelTests: XCTestCase {
+  private var temporary: URL!
+  override func setUp() async throws { try createFixture() }
+  override func tearDown() async throws { try removeFixture() }
+  private func createFixture() throws {
+    temporary = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationModelTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(
+      at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  }
+  private func removeFixture() throws { try FileManager.default.removeItem(at: temporary) }
+  private func model(client: (any AgentCLI)? = nil) -> AppModel {
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview-only"),
+      privateStore: PrivateStore(root: temporary.appendingPathComponent("state")), client: client)
+    app.setVisible(true)
+    return app
+  }
+  private var directMessage: Mutation {
+    Mutation(
+      .messageSend,
+      body: .object([
+        "recipient_id": .string(PreviewIDs.mira), "body": .string("An intentional fixture message"),
+        "origin": .string("human"), "kind": .string("direct"), "response_requested": .bool(false),
+      ]))
+  }
+
+  func testConnectionAndViewingDoNotMarkMessagesRead() async throws {
+    let app = model()
+    await app.connect()
+    XCTAssertTrue(app.connected)
+    XCTAssertTrue(app.manualAvailable)
+    let message = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
+    let id = try XCTUnwrap(message.id)
+    await app.load(ReadQuery(.message, id: id))
+    await app.load(ReadQuery(.thread, id: id))
+    XCTAssertNil(app.resource(ReadQuery(.message, id: id)).value?["read_at"])
+    XCTAssertTrue(app.proposals.isEmpty)
+    XCTAssertNil(app.resource(ReadQuery(.provider)).value)
+    XCTAssertNil(app.resource(ReadQuery(.inventoryRefresh)).value)
+    XCTAssertEqual(app.resource(ReadQuery(.tasks, assignee: PreviewIDs.mira)).items.count, 3)
+    XCTAssertNil(app.resource(ReadQuery(.tasks, assignee: PreviewIDs.mira)).nextCursor)
+    await app.shutdown()
+  }
+
+  func testFreshAuthoritativeModeRejectsWriteWithoutCreatingProposal() async throws {
+    let transport = PreviewCLI()
+    let app = model(client: transport)
+    await app.connect()
+    _ = try await transport.mutate(
+      Mutation(
+        .mode, target: PreviewIDs.mira,
+        body: .object(["mode": .string("ai"), "reason": .string("Fixture external Founder change")]
+        ), revision: 1), operationID: "external_mode")
+    do {
+      _ = try await app.perform(directMessage)
+      XCTFail("Expected fresh ai gate")
+    } catch { XCTAssertEqual((error as? CLIFailure)?.code, "prerequisite") }
+    XCTAssertEqual(app.actor?.mode, "ai")
+    XCTAssertFalse(app.manualAvailable)
+    XCTAssertTrue(app.proposals.isEmpty)
+    await app.shutdown()
+  }
+
+  func testLostAckPersistsAndExactReplayDoesNotDuplicate() async throws {
+    let transport = LostAcknowledgementCLI()
+    let app = model(client: transport)
+    await app.connect()
+    let inbox = ReadQuery(.inbox, limit: 200)
+    let initial = try await transport.query(inbox).data["items"]?.array?.count
+    do {
+      _ = try await app.perform(directMessage)
+      XCTFail("Expected an unknown outcome")
+    } catch { XCTAssertEqual((error as? CLIFailure)?.code, "unavailable") }
+    let proposal = try XCTUnwrap(app.unresolved.first)
+    XCTAssertEqual(proposal.state, .uncertain)
+    XCTAssertEqual(proposal.mutation, directMessage)
+    let saved = try await app.privateStore.proposals(binding: XCTUnwrap(app.binding))
+    XCTAssertEqual(saved.first?.id, proposal.id)
+    do {
+      _ = try await app.perform(directMessage)
+      XCTFail("An uncertain action must not get a replacement operation.")
+    } catch { XCTAssertEqual((error as? CLIFailure)?.code, "prerequisite") }
+    let before = try await transport.query(inbox).data["items"]?.array?.count
+    try await app.replay(proposal)
+    let after = try await transport.query(inbox).data["items"]?.array?.count
+    let operations = await transport.operations
+    XCTAssertEqual(before, try XCTUnwrap(initial) + 1)
+    XCTAssertEqual(before, after)
+    XCTAssertEqual(operations, [proposal.id, proposal.id])
+    XCTAssertTrue(app.unresolved.isEmpty)
+    XCTAssertEqual(app.proposals.first?.state, .accepted)
+    await app.shutdown()
+  }
+
+  func testStaleNoteConflictRetainsOriginalBasisAndNoReplacementOperation() async throws {
+    let transport = PreviewCLI()
+    let app = model(client: transport)
+    await app.connect()
+    _ = try await transport.mutate(
+      Mutation(
+        .noteSet,
+        body: .object([
+          "scope": .string("company"), "content": .string("Newer version"),
+          "reason": .string("External edit"),
+        ]), revision: 8), operationID: "external_note")
+    let mutation = Mutation(
+      .noteSet,
+      body: .object([
+        "scope": .string("company"), "content": .string("Retained old draft"),
+        "reason": .string("Reviewed old version"),
+      ]), revision: 8)
+    do {
+      _ = try await app.perform(mutation)
+      XCTFail("Expected stale note conflict")
+    } catch { XCTAssertEqual((error as? CLIFailure)?.code, "conflict") }
+    XCTAssertTrue(app.proposals.isEmpty)
+    XCTAssertEqual(mutation.revision, 8)
+    XCTAssertEqual(mutation.body["content"]?.string, "Retained old draft")
+    await app.shutdown()
+  }
+
+  func testExplicitReadIsIndependentFromDisposition() async throws {
+    let app = model()
+    await app.connect()
+    let message = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
+    let id = try XCTUnwrap(message.id)
+    _ = try await app.perform(Mutation(.messageRead, target: id))
+    await app.load(ReadQuery(.message, id: id))
+    XCTAssertNotNil(app.resource(ReadQuery(.message, id: id)).value?["read_at"]?.integer)
+    XCTAssertEqual(app.resource(ReadQuery(.message, id: id)).value?["state"]?.string, "pending")
+    await app.shutdown()
+  }
+
+  func testManualDraftShapesDefaultsAndReplyReferences() throws {
+    let newMessage = EditorRequest(.message)
+    var draft = EditorDraft(request: newMessage, actorID: PreviewIDs.mira)
+    XCTAssertFalse(draft.responseRequested)
+    draft.body = "Hello"
+    draft.recipient = PreviewIDs.atlas
+    let message = try draft.mutation(for: newMessage)
+    XCTAssertEqual(message.body["response_requested"]?.boolean, false)
+    XCTAssertEqual(message.body["origin"]?.string, "human")
+    XCTAssertEqual(message.body["kind"]?.string, "direct")
+    let parent: JSONValue = .object([
+      "id": .string("entry_parent"), "task_id": .string(PreviewIDs.task), "revision": .integer(2),
+    ])
+    let reply = EditorRequest(.comment, target: PreviewIDs.task, basis: parent)
+    var comment = EditorDraft(request: reply, actorID: PreviewIDs.mira)
+    comment.body = "An actual reply"
+    XCTAssertEqual(try comment.mutation(for: reply).body["parent_id"]?.string, "entry_parent")
+    comment.body = String(repeating: "a", count: 65_536)
+    XCTAssertNoThrow(try comment.mutation(for: reply))
+    comment.body.append("a")
+    XCTAssertThrowsError(try comment.mutation(for: reply))
+    XCTAssertFalse(EditorDraft.ordinaryStatuses(from: "completed").contains("done"))
+    let task = EditorRequest(.taskCreate)
+    var taskDraft = EditorDraft(request: task, actorID: PreviewIDs.mira)
+    taskDraft.title = "Clear task"
+    taskDraft.project = PreviewIDs.project
+    XCTAssertNoThrow(try taskDraft.mutation(for: task))
+  }
+
+  func testQuitFlushesCurrentDraftAndDoesNotHidePersistenceFailure() async throws {
+    let app = model()
+    await app.connect()
+    var flushed = false
+    app.setDraftFlusher {
+      flushed = true
+      throw CLIFailure(code: "storage", message: "Fixture disk failure")
+    }
+    let refused = await app.shutdown()
+    XCTAssertFalse(refused)
+    XCTAssertTrue(flushed)
+    XCTAssertTrue(app.connected)
+    XCTAssertTrue(app.notice?.contains("Quit was stopped") == true)
+    app.setDraftFlusher(nil)
+    let stopped = await app.shutdown()
+    XCTAssertTrue(stopped)
+    XCTAssertFalse(app.connected)
+  }
+
+  func testSubscriptionsRespectSelectedPrivateViewsAndHiddenWindows() async throws {
+    let app = model()
+    await app.connect()
+    app.section = .inbox
+    let inbox = ReadQuery(.inbox, urgent: true)
+    let message = ReadQuery(.message, id: "message_fixture")
+    let thread = ReadQuery(.threadPage, id: "message_fixture")
+    app.activeQueries = [inbox, message, thread]
+    let selected = app.requestedSubscriptions()
+    XCTAssertTrue(selected.contains(inbox))
+    XCTAssertTrue(selected.contains(message))
+    XCTAssertTrue(selected.contains(thread))
+    XCTAssertFalse(selected.contains(ReadQuery(.inbox)))
+    app.setVisible(false)
+    XCTAssertTrue(app.requestedSubscriptions().isEmpty)
+    await app.shutdown()
+  }
+
+  func testBackRestoresEntityTabAndFiltersAndRespectsEditorCancellation() async throws {
+    let app = model()
+    await app.connect()
+    app.section = .tasks
+    app.selectedTaskID = PreviewIDs.task
+    app.taskFilters.search = "onboarding"
+    app.taskTab = "Comments"
+    try await Task.sleep(for: .milliseconds(20))
+    app.section = .inbox
+    app.inboxFolder = "received"
+    app.selectedMessageID = app.resource(ReadQuery(.inbox)).items.first?.id
+    try await Task.sleep(for: .milliseconds(20))
+    XCTAssertTrue(app.canGoBack)
+    app.goBack()
+    XCTAssertEqual(app.section, .tasks)
+    XCTAssertEqual(app.selectedTaskID, PreviewIDs.task)
+    XCTAssertEqual(app.taskTab, "Comments")
+    app.taskTab = "Worklogs"
+    try await Task.sleep(for: .milliseconds(20))
+    app.goBack()
+    XCTAssertEqual(app.taskTab, "Comments")
+    XCTAssertEqual(app.taskFilters.search, "onboarding")
+    var closeRequests = 0
+    app.editor = EditorRequest(.message)
+    app.setEditorCancellation { closeRequests += 1 }
+    app.goBack()
+    XCTAssertEqual(closeRequests, 1)
+    XCTAssertEqual(app.section, .tasks)
+    app.editor = nil
+    app.setEditorCancellation(nil)
+    await app.shutdown()
+  }
+
+  func testBackWorksBeforeAConnectionIsEstablished() async throws {
+    let app = model()
+    app.section = .help
+    try await Task.sleep(for: .milliseconds(20))
+    app.section = .connection
+    try await Task.sleep(for: .milliseconds(20))
+    app.goBack()
+    XCTAssertEqual(app.section, .help)
+    app.goBack()
+    XCTAssertEqual(app.section, .overview)
+    await app.shutdown()
+  }
+
+  func testHistoricalPagingRetainsHandledAndSentMessagesWithoutReading() async throws {
+    let transport = PreviewCLI()
+    let app = model(client: transport)
+    await app.connect()
+    let received = ReadQuery(.messageHistory, folder: "received", limit: 25)
+    await app.load(received)
+    await app.load(received, more: true)
+    XCTAssertEqual(app.resource(received).items.count, 50)
+    let ids = Set(app.resource(received).items.compactMap(\.id))
+    await app.load(received, more: true)
+    XCTAssertEqual(app.resource(received).items.count, 72)
+    XCTAssertNil(app.resource(received).nextCursor)
+    XCTAssertEqual(Set(app.resource(received).items.compactMap(\.id)).intersection(ids), ids)
+    XCTAssertTrue(app.resource(received).items.contains { $0["state"]?.string == "handled" })
+    let sent = ReadQuery(.messageHistory, folder: "sent")
+    await app.load(sent)
+    XCTAssertEqual(app.resource(sent).items.count, 50)
+    await app.load(sent, more: true)
+    XCTAssertEqual(app.resource(sent).items.count, 72)
+    XCTAssertNil(app.resource(sent).nextCursor)
+    XCTAssertTrue(app.proposals.isEmpty)
+    await app.shutdown()
+  }
+
+  func testExpandedPreviewMergesInboxThreadAndDiscussionPages() async throws {
+    let preview = PreviewCLI()
+    let app = model(client: preview)
+    await app.connect()
+    let inbox = ReadQuery(.inbox)
+    XCTAssertEqual(app.resource(inbox).items.count, 50)
+    XCTAssertNotNil(app.resource(inbox).nextCursor)
+    await app.load(inbox, more: true)
+    XCTAssertEqual(app.resource(inbox).items.count, 56)
+    XCTAssertEqual(Set(app.resource(inbox).items.compactMap(\.id)).count, 56)
+    XCTAssertNil(app.resource(inbox).nextCursor)
+    let selected = try XCTUnwrap(app.resource(inbox).items.first)
+    let thread = ReadQuery(.threadPage, id: try selected.requiredString("id"))
+    await app.load(thread)
+    XCTAssertEqual(app.resource(thread).items.count, 50)
+    await app.load(thread, more: true)
+    XCTAssertEqual(app.resource(thread).items.count, 60)
+    XCTAssertNil(app.resource(thread).nextCursor)
+    let discussion = ReadQuery(.discussion, id: PreviewIDs.task)
+    await app.load(discussion)
+    XCTAssertEqual(app.resource(discussion).items.count, 50)
+    await app.load(discussion, more: true)
+    XCTAssertEqual(app.resource(discussion).items.count, 60)
+    XCTAssertEqual(Set(app.resource(discussion).items.compactMap(\.id)).count, 60)
+    XCTAssertNil(app.resource(discussion).nextCursor)
+    let message = try await preview.query(
+      ReadQuery(.message, id: try selected.requiredString("id")))
+    XCTAssertNil(message.data["read_at"])
+    XCTAssertTrue(app.proposals.isEmpty)
+    await app.shutdown()
+  }
+
+  func testConversationOriginsResolveOutsideMailboxWithoutAcknowledgingMessages() async throws {
+    let preview = PreviewCLI()
+    let app = model(client: preview)
+    await app.connect()
+    let received = ReadQuery(.messageHistory, folder: "received")
+    await app.load(received)
+    let before = app.resource(received).value
+    XCTAssertEqual(app.conversations(received).count, 4)
+    XCTAssertTrue(app.conversations(received).contains { $0.original == nil })
+    await app.loadConversationOrigins(received)
+    XCTAssertTrue(app.conversations(received).allSatisfy { $0.original?.id == $0.id })
+    XCTAssertEqual(app.resource(received).value, before)
+    XCTAssertTrue(app.proposals.isEmpty)
+    await app.shutdown()
+  }
+
+  func testCommentAncestorsResolveAcrossPagesAndRefreshEditedOrigins() async throws {
+    let preview = PreviewCLI()
+    let app = model(client: preview)
+    await app.connect()
+    let page = try await preview.query(ReadQuery(.discussion, id: PreviewIDs.task, limit: 200)).data
+    let entries = try XCTUnwrap(page["items"]?.array)
+    let query = ReadQuery(.discussion, id: PreviewIDs.task)
+    app.resource(query).value = .object(["items": .array(Array(entries.suffix(10)))])
+    XCTAssertFalse(app.discussion(PreviewIDs.task).missingAncestorIDs.isEmpty)
+    await app.loadCommentAncestors(PreviewIDs.task)
+    let discussion = app.discussion(PreviewIDs.task)
+    XCTAssertTrue(discussion.missingAncestorIDs.isEmpty)
+    XCTAssertEqual(discussion.threads.count, 2)
+    XCTAssertEqual(discussion.worklogs.count, 5)
+    let original = try XCTUnwrap(
+      discussion.threads.first { $0.original?["kind"]?.string == "comment" }?.original)
+    XCTAssertFalse(app.resource(query).items.contains { $0.id == original.id })
+    let id = try original.requiredString("id")
+    let edit = Mutation(
+      .commentEdit, target: id,
+      body: .object(["body": .string("Fresh original comment outside the loaded page.")]),
+      revision: try original.requiredInteger("revision"))
+    _ = try await preview.mutate(edit, operationID: "external_original_edit")
+    await app.loadCommentAncestors(PreviewIDs.task, refresh: true)
+    XCTAssertEqual(
+      app.discussion(PreviewIDs.task).threads.first { $0.id == id }?.original?["body"],
+      edit.body["body"])
+    app.editor = EditorRequest(.commentEdit, target: id, basis: original)
+    let basis = try await app.inspectBasis(edit)
+    XCTAssertEqual(basis?["body"], edit.body["body"])
+    XCTAssertEqual(basis?["revision"]?.integer, try original.requiredInteger("revision") + 1)
+    XCTAssertTrue(app.proposals.isEmpty)
+    app.editor = nil
+    await app.shutdown()
+  }
+}

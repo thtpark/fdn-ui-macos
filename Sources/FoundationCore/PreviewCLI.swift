@@ -1,0 +1,774 @@
+import Foundation
+
+public enum PreviewIDs {
+  public static let mira = "agent_11111111111111111111111111111111"
+  public static let atlas = "agent_22222222222222222222222222222222"
+  public static let ember = "agent_33333333333333333333333333333333"
+  public static let project = "project_44444444444444444444444444444444"
+  public static let task = "task_55555555555555555555555555555555"
+  public static let reviewChecklist = "task_66666666666666666666666666666666"
+  public static let projectBrief = "task_77777777777777777777777777777777"
+}
+
+public actor PreviewCLI: AgentCLI {
+  private var agents: [JSONValue]
+  private var projects: [JSONValue]
+  private var tasks: [JSONValue]
+  private var messages: [JSONValue]
+  private var entries: [JSONValue]
+  private var notes: [String: JSONValue] = [:]
+  private var knowledge: [JSONValue]
+  private var receipts: [String: (Mutation, JSONValue)] = [:]
+  private var sequence: Int64 = 1
+  private var watchers: [UUID: AsyncThrowingStream<JSONValue, any Error>.Continuation] = [:]
+  private var observers: [UUID: AsyncThrowingStream<ObservationEvent, any Error>.Continuation] = [:]
+  private var subscriptions: [ReadQuery] = []
+  private let timestamp: Int64
+
+  public init() {
+    let now = Int64(Date().timeIntervalSince1970)
+    timestamp = now
+    func agent(_ id: String, _ name: String, _ founder: Bool) -> JSONValue {
+      .object([
+        "id": .string(id), "name": .string(name), "founder": .bool(founder), "active": .bool(true),
+        "mode": .string("manual"), "revision": .integer(1),
+        "last_seen": .integer(now),
+        "status": .object([
+          "text": .string(founder ? "Manual mode" : "Waiting for approved work"),
+          "stale": .bool(false),
+        ]),
+      ])
+    }
+    agents = [
+      agent(PreviewIDs.mira, "Mira", true), agent(PreviewIDs.atlas, "Atlas", false),
+      agent(PreviewIDs.ember, "Ember", false),
+    ]
+    projects = [
+      .object([
+        "id": .string(PreviewIDs.project), "name": .string("Fieldwork"),
+        "description": .string("A fictional project for safely exploring the interface."),
+        "owner_id": .string(PreviewIDs.mira), "delegates": .array([.string(PreviewIDs.atlas)]),
+        "revision": .integer(3), "epoch": .integer(2), "archived": .bool(false),
+      ])
+    ]
+    tasks = [
+      Self.sampleTask(PreviewIDs.task, "Polish the onboarding flow", "completed"),
+      Self.sampleTask(PreviewIDs.reviewChecklist, "Clarify the review checklist", "paused"),
+      Self.sampleTask(PreviewIDs.projectBrief, "Review the project brief", "todo"),
+    ]
+    messages = Self.sampleMessages(at: now)
+    entries = Self.sampleEntries(at: now)
+    knowledge = [
+      .object([
+        "id": .string("memory:review-checklist"), "kind": .string("memory"),
+        "name": .string("review-checklist"),
+        "content": .string("Private preview memory. This content is not shared with the team."),
+        "revision": .integer(1), "selected": .bool(false), "archived": .bool(false),
+      ])
+    ]
+  }
+
+  private static func sampleMessages(at now: Int64) -> [JSONValue] {
+    let conversations = [
+      (
+        peer: PreviewIDs.atlas, root: "message_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        latest: "message_88888888888888888888888888888888", incomingFirst: true,
+        received: [
+          "Should the onboarding checklist appear before project selection?",
+          "The fictional first-run flow distinguishes loading, empty and blocked states. Which should we review first?",
+          "I added draft copy to the preview task. Please review the prerequisites section.",
+          "The compact layout keeps task context reachable. I still need a decision on empty-state wording.",
+          "The preview changes are ready for independent review. Completion is not acceptance.",
+          "Please inspect the exact onboarding result before recording a review decision.",
+        ],
+        sent: [
+          "Keep prerequisites visible before publishing. Record open questions in the task discussion.",
+          "Start with the blocked-state copy, then check loading and empty states separately.",
+          "Include the acceptance check and the exact task revision in the handoff.",
+          "I will review the fictional layout. This message is not task approval.",
+          "Leave the result in completed until an independent verifier has checked it.",
+          "Thanks. I will record review feedback against the current specification.",
+        ]
+      ),
+      (
+        peer: PreviewIDs.ember, root: "message_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        latest: "message_99999999999999999999999999999999", incomingFirst: false,
+        received: [
+          "The review checklist draft now separates readiness from result verification.",
+          "Should a blocked review explain the missing evidence in the task discussion?",
+          "I linked the fictional project brief to the review questions. No reference was fetched.",
+          "The checklist preserves the current specification and result generations.",
+          "Could you review the proposed handoff wording before we update the task?",
+          "Could you clarify the acceptance criteria for the empty state?",
+        ],
+        sent: [
+          "Please keep the review checklist explicit about scope, evidence and independent actors.",
+          "Yes. Record the missing prerequisite without treating a comment as approval.",
+          "Keep the brief available as context, not a new source of authority.",
+          "Preserve the exact generations when recording a readiness or verification decision.",
+          "Use the task discussion for review feedback so the handoff remains visible.",
+          "Describe the expected empty state and how the reviewer can check it.",
+        ]
+      ),
+    ]
+    var result: [JSONValue] = []
+    for (peerIndex, conversation) in conversations.enumerated() {
+      var previousID: String?
+      var rootID = conversation.root
+      for index in 0..<72 {
+        let incoming = index.isMultiple(of: 2) == conversation.incomingFirst
+        let exchange = index / 2
+        let id =
+          index == 0
+          ? conversation.root
+          : incoming && exchange == 35
+            ? conversation.latest
+            : String(format: "message_%032llx", Int64((peerIndex + 1) * 100 + index))
+        let pending = exchange >= 8 && (incoming || exchange >= 32)
+        let created = now - Int64(72 - index) * 3600 - Int64(peerIndex) * 180
+        let bodies = incoming ? conversation.received : conversation.sent
+        let heading =
+          index == 0
+          ? (peerIndex == 0 ? "Onboarding review" : "Review checklist")
+          : index == 60
+            ? (peerIndex == 0 ? "Onboarding handoff" : "Brief clarification")
+            : "Check-in \(exchange + 1)"
+        if index == 60 {
+          rootID = id
+          previousID = nil
+        }
+        var message: [String: JSONValue] = [
+          "id": .string(id), "thread_id": .string(rootID),
+          "sender_id": .string(incoming ? conversation.peer : PreviewIDs.mira),
+          "recipient_id": .string(incoming ? PreviewIDs.mira : conversation.peer),
+          "body": .string(heading + "\n\n" + bodies[exchange % bodies.count]),
+          "origin": .string(incoming ? "ai" : "human"), "kind": .string("direct"),
+          "state": .string(pending ? "pending" : "handled"),
+          "revision": .integer(pending ? 1 : 2), "created_at": .integer(created),
+          "urgent": .bool(incoming && exchange.isMultiple(of: 9)),
+          "response_requested": .bool(false),
+        ]
+        if let previousID { message["reply_to_id"] = .string(previousID) }
+        if !pending || (incoming && exchange.isMultiple(of: 7)) {
+          message["read_at"] = .integer(created + 120)
+        }
+        result.append(.object(message))
+        previousID = id
+      }
+    }
+    return result
+  }
+
+  private static func sampleEntries(at now: Int64) -> [JSONValue] {
+    let discussions = [
+      (
+        task: PreviewIDs.task,
+        topics: [
+          (
+            "Keep first-run prerequisites visible before the primary action.",
+            "Mapped the fictional first-run screens and their prerequisites."
+          ),
+          (
+            "Loading copy must be distinct from an empty project.",
+            "Prepared separate preview copy for loading, empty and blocked states."
+          ),
+          (
+            "Explain why an action is blocked instead of hiding the action.",
+            "Recorded the remaining blocked-state questions for the next review."
+          ),
+          (
+            "Check keyboard focus after returning from the project picker.",
+            "Added keyboard navigation checkpoints to the fictional handoff."
+          ),
+          (
+            "Keep instructions and timestamps reachable in a narrow window.",
+            "Compared compact and spacious preview layouts; no device qualification is claimed."
+          ),
+          (
+            "Review the exact result independently before accepting the task.",
+            "Prepared a fictional result summary for independent review, not verification evidence."
+          ),
+        ]
+      ),
+      (
+        task: PreviewIDs.reviewChecklist,
+        topics: [
+          (
+            "Separate readiness to execute from verification of the result.",
+            "Split the fictional checklist into readiness and verification sections."
+          ),
+          (
+            "Name the evidence required for each acceptance criterion.",
+            "Added example evidence descriptions without claiming that checks ran."
+          ),
+          (
+            "A comment or acknowledgement must not count as approval.",
+            "Clarified the distinction between discussion and recorded approval."
+          ),
+          (
+            "Preserve the exact specification and result generations.",
+            "Included generation references in the preview handoff template."
+          ),
+          (
+            "Explain which missing prerequisites keep this review paused.",
+            "Recorded the fictional pause reason and the next clarification needed."
+          ),
+          (
+            "An independent verifier must be a different registered actor.",
+            "Added an independent-actor checkpoint to the draft review procedure."
+          ),
+        ]
+      ),
+      (
+        task: PreviewIDs.projectBrief,
+        topics: [
+          (
+            "State the project goal before listing implementation ideas.",
+            "Prepared a concise fictional goal statement for the project brief."
+          ),
+          (
+            "Keep in-scope work separate from optional follow-up ideas.",
+            "Separated the preview brief into current scope and deferred ideas."
+          ),
+          (
+            "References provide context, not authority to expand the task.",
+            "Listed fictional references without fetching or publishing external content."
+          ),
+          (
+            "Identify dependencies and unresolved questions explicitly.",
+            "Recorded example dependencies and open questions for discussion."
+          ),
+          (
+            "Make success criteria measurable without implying work is done.",
+            "Drafted acceptance checks; no execution or successful outcome is claimed."
+          ),
+          (
+            "Preserve the original brief when proposing a revised version.",
+            "Prepared a fictional revision summary and retained the prior context."
+          ),
+        ]
+      ),
+    ]
+    let authors = [PreviewIDs.mira, PreviewIDs.atlas, PreviewIDs.ember]
+    return discussions.enumerated().flatMap { taskIndex, discussion in
+      (0..<60).map { index in
+        let comment = index.isMultiple(of: 2)
+        let topic = discussion.topics[(index / 2) % discussion.topics.count]
+        let round = index / (discussion.topics.count * 2) + 1
+        let edited = comment && index.isMultiple(of: 10)
+        let created = now - Int64(60 - index) * 1800 - Int64(taskIndex) * 300
+        var entry: [String: JSONValue] = [
+          "id": .string(String(format: "entry_%032llx", Int64((taskIndex + 1) * 1000 + index))),
+          "task_id": .string(discussion.task),
+          "author_id": .string(authors[(taskIndex + index) % authors.count]),
+          "kind": .string(comment ? "comment" : "worklog"),
+          "body": .string(
+            "\(comment ? "Review" : "Checkpoint") round \(round)\n\n\(comment ? topic.0 : topic.1)"
+              + (edited ? "\n\nEdited to clarify the review question." : "")),
+          "generation": .integer(edited ? 2 : 1), "revision": .integer(edited ? 2 : 1),
+          "mentions": .array([]), "created_at": .integer(created),
+          "updated_at": .integer(created + (edited ? 300 : 0)),
+        ]
+        if comment && !index.isMultiple(of: discussion.topics.count * 2) {
+          let rootIndex = index / (discussion.topics.count * 2) * (discussion.topics.count * 2)
+          let parentIndex = index == 58 ? 57 : index.isMultiple(of: 4) ? index - 2 : rootIndex
+          entry["parent_id"] = .string(
+            String(format: "entry_%032llx", Int64((taskIndex + 1) * 1000 + parentIndex)))
+        }
+        return .object(entry)
+      }
+    }
+  }
+
+  private static func sampleTask(_ id: String, _ title: String, _ status: String) -> JSONValue {
+    .object([
+      "id": .string(id), "project_id": .string(PreviewIDs.project), "title": .string(title),
+      "description": .string(
+        "Make the first project experience clear and welcoming.\n\nExplain the prerequisites, keep manual input easy to find, and preserve the full task context."
+      ),
+      "acceptance_criteria": .string(
+        "- Show empty, loading and blocked states explicitly.\n- Keep every detail reachable.\n- Verify the exact result through an independent reviewer."
+      ),
+      "status": .string(status), "assignee_id": .string(PreviewIDs.mira),
+      "provider": .string("copilot"),
+      "model": .string("preview-model"), "workspace_ref": .string("workspace_preview"),
+      "repetitive": .bool(false),
+      "priority": .integer(2), "importance": .integer(2), "revision": .integer(12),
+      "spec_generation": .integer(7),
+      "result_generation": .integer(2), "discussion_generation": .integer(1),
+      "attempts": .integer(1),
+      "policy": .object([
+        "required_actors": .array([]), "independent_readiness": .bool(true),
+        "independent_verification": .bool(true),
+      ]),
+      "retry_policy": .object(["max_retries": .integer(1), "backoff_seconds": .integer(60)]),
+      "result": .object([
+        "summary": .string("Fictional result for UI preview, not executed work."),
+        "evidence": .array([
+          .string("Preview only: no tests or provider calls ran for this fictional task.")
+        ]),
+      ]),
+    ])
+  }
+
+  public func query(_ query: ReadQuery) async throws -> CLIResponse {
+    let data: JSONValue
+    switch query.kind {
+    case .version:
+      data = .object([
+        "version": .string("0.3.12-preview"), "commit": .string("fictional-preview"),
+        "api_version": .integer(2), "schema_version": .integer(2),
+      ])
+    case .help:
+      data = .object([
+        "commands": .array(
+          [
+            "status", "agent identity", "agent list", "task list", "message inbox", "message list",
+            "message thread-page", "note show",
+            "discussion list", "discussion show",
+            "watch", "observe",
+          ].map(JSONValue.string))
+      ])
+    case .identity:
+      data = .object([
+        "agent_id": .string(PreviewIDs.mira), "device_id": .string("device_preview_mac"),
+        "device_name": .string("Preview Mac"), "instance_id": .string("foundation_preview"),
+        "generation": .integer(1), "owner_generation": .integer(1), "state": .string("active"),
+        "assurance": .string("Fictional preview, not enrolled"),
+      ])
+    case .status: data = .object(["agent": agents[0], "local": localStatus()])
+    case .work: data = localStatus()
+    case .agents: data = .array(agents)
+    case .agent: data = try find(agents, query.id)
+    case .projects: data = .array(projects)
+    case .project: data = try find(projects, query.id)
+    case .tasks:
+      data = page(
+        tasks.filter {
+          (query.project.isEmpty || $0["project_id"]?.string == query.project)
+            && (query.assignee.isEmpty || $0["assignee_id"]?.string == query.assignee)
+            && (query.status.isEmpty || $0["status"]?.string == query.status)
+        })
+    case .task: data = try find(tasks, query.id)
+    case .taskHistory:
+      data = .array([
+        .object([
+          "sequence": .integer(1), "source_id": .string(query.id), "action": .string("edit"),
+          "reason": .string("Fictional preview history"), "snapshot": try find(tasks, query.id),
+          "created_at": .integer(timestamp - 300), "actor_id": .string(PreviewIDs.mira),
+        ])
+      ])
+    case .runs:
+      data = .array([
+        .object([
+          "id": .string("run_preview"), "task_id": .string(query.id), "kind": .string("execution"),
+          "state": .string("completed"), "agent_id": .string(PreviewIDs.mira),
+          "provider": .string("copilot"),
+          "attempt": .integer(1), "summary": .string("Fictional preview; no execution occurred."),
+          "evidence": .array([.string("This is not verification evidence.")]),
+          "started_at": .integer(timestamp - 900), "finished_at": .integer(timestamp - 300),
+        ])
+      ])
+    case .discussion:
+      data = try entityPage(entries.filter { $0["task_id"]?.string == query.id }, query: query)
+    case .entry: data = try find(entries, query.id)
+    case .inbox:
+      data = try entityPage(
+        messages.filter {
+          $0["recipient_id"]?.string == PreviewIDs.mira && $0["state"]?.string == "pending"
+            && (!query.urgent || $0["urgent"]?.boolean == true)
+        }, query: query)
+    case .message: data = try find(messages, query.id)
+    case .messageHistory:
+      let items = messages.filter {
+        (query.folder == "all"
+          || (query.folder == "sent"
+            ? $0["sender_id"]?.string == PreviewIDs.mira
+            : $0["recipient_id"]?.string == PreviewIDs.mira))
+          && (query.state == "all" || $0["state"]?.string == query.state)
+          && (query.peer.isEmpty || $0["sender_id"]?.string == query.peer
+            || $0["recipient_id"]?.string == query.peer)
+      }
+      data = try messagePage(items, query: query)
+    case .threadPage:
+      let selected = try find(messages, query.id)
+      let root = selected["thread_id"]?.string ?? selected.id
+      data = try messagePage(
+        messages.filter { ($0["thread_id"]?.string ?? $0.id) == root }, query: query)
+    case .thread:
+      let message = try find(messages, query.id)
+      let party =
+        message["sender_id"]?.string == PreviewIDs.mira
+        ? message["recipient_id"] : message["sender_id"]
+      data = .array(messages.filter { $0["sender_id"] == party || $0["recipient_id"] == party })
+    case .messageDiagnostics:
+      data = .object([
+        "message_id": .string(query.id), "state": .string("not-requested"),
+        "stage": .string("idle"),
+        "reason": .string("No AI response was requested."), "stale": .bool(false),
+      ])
+    case .mentions: data = page([])
+    case .note: data = note(scope: query.scope, target: query.id)
+    case .noteHistory:
+      data = .array([
+        .object([
+          "sequence": .integer(1), "action": .string("set"),
+          "reason": .string("Fictional note history"),
+          "snapshot": note(scope: query.scope, target: query.id),
+        ])
+      ])
+    case .noteContext:
+      data = .array(
+        [note(scope: "company", target: "")]
+          + (query.project.isEmpty ? [] : [note(scope: "project", target: query.project)]) + [
+            note(scope: "agent", target: PreviewIDs.mira)
+          ])
+    case .knowledge: data = .array(knowledge)
+    case .knowledgeItem: data = try find(knowledge, query.id)
+    case .knowledgeHistory: data = .array([try find(knowledge, query.id)])
+    case .workspaces:
+      data = .array([
+        .object([
+          "ref": .string("workspace_preview"), "enabled": .bool(true), "allow_tools": .bool(true),
+          "path": .string("/FICTIONAL/preview-workspace"),
+        ])
+      ])
+    case .inventory, .inventoryRefresh:
+      data = .object([
+        "observed_at": .integer(timestamp),
+        "note": .string("Fictional preview inventory. No computer scan occurred."),
+      ])
+    case .preferences:
+      data = .object(["provider": .string("copilot"), "model": .string("preview-model")])
+    case .provider:
+      data = .object([
+        "provider": .string("copilot"), "authentication": .string("unknown"),
+        "note": .string("No provider was probed in preview."),
+      ])
+    case .sessions, .grants, .screens: data = .array([])
+    case .session, .grant, .operation:
+      throw CLIFailure(code: "not-found", message: "No such item exists in the fictional preview.")
+    case .devices: data = .array([try await self.query(ReadQuery(.identity)).data])
+    case .diagnostics:
+      data = .object([
+        "agent_id": .string(query.id), "mode": .string("manual"), "stale": .bool(false),
+        "reason": .string("Fictional preview; not a diagnostic observation."),
+        "health": localStatus()["work"]?["health"] ?? .null,
+      ])
+    case .upgrade:
+      data = .object(["state": .string("not-requested"), "note": .string("No upgrade requested.")])
+    case .configuration:
+      data = .object([
+        "provider": .string("copilot"), "mode": .string("manual"),
+        "state_dir": .string("/FICTIONAL/preview-state"),
+      ])
+    case .guides:
+      data = .object([
+        "files": .array([
+          .object(["path": .string("README.md")]), .object(["path": .string("COMMANDS.md")]),
+        ]), "version": .string("preview"),
+      ])
+    case .guide:
+      data = .object([
+        "path": .string(query.id),
+        "content": .string(
+          "# Fictional preview guide\n\nLive connections read the version-matched guide from agent-cli. This preview starts no process and uses no enrolled identity."
+        ),
+      ])
+    case .doctor:
+      data = .object([
+        "state": .string("preview-only"), "note": .string("No live health check occurred."),
+      ])
+    case .events: data = page([event()], withCursor: true)
+    }
+    return CLIResponse(data: data, operationID: nil, warnings: [])
+  }
+
+  public func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    try mutation.validate()
+    if let receipt = receipts[operationID] {
+      guard receipt.0 == mutation else {
+        throw CLIFailure(
+          code: "conflict", message: "Preview operation is bound to another proposal.")
+      }
+      return CLIResponse(
+        data: receipt.1, operationID: operationID,
+        warnings: ["Preview change only; nothing was published."])
+    }
+    var object = mutation.body.object ?? [:]
+    let result: JSONValue
+    switch mutation.kind {
+    case .mode:
+      var agent = agents[0].object!
+      agent["mode"] = object["mode"]
+      agent["revision"] = .integer((agent["revision"]?.integer ?? 0) + 1)
+      agents[0] = .object(agent)
+      result = agents[0]
+    case .taskCreate:
+      object["id"] = .string(
+        "task_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+      object["status"] = .string("draft")
+      object["revision"] = .integer(1)
+      object["spec_generation"] = .integer(1)
+      tasks.insert(.object(object), at: 0)
+      result = .object(object)
+    case .taskChange:
+      let index = try index(tasks, mutation.target)
+      var task = tasks[index].object!
+      for (key, value) in object where !["kind", "reason"].contains(key) {
+        task[key == "agent_id" ? "assignee_id" : key] = value
+      }
+      task["revision"] = .integer((task["revision"]?.integer ?? 0) + 1)
+      if object["kind"]?.string == "verify" {
+        task["status"] = .string(object["decision"]?.string == "accept" ? "done" : "todo")
+      }
+      tasks[index] = .object(task)
+      result = tasks[index]
+    case .messageSend:
+      object["id"] = .string(
+        "message_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+      object["sender_id"] = .string(PreviewIDs.mira)
+      if let reply = object["reply_to_id"]?.string,
+        let parent = messages.first(where: { $0.id == reply })
+      {
+        object["thread_id"] = parent["thread_id"] ?? parent["id"]
+      }
+      object["state"] = .string("pending")
+      object["revision"] = .integer(1)
+      object["created_at"] = .integer(Int64(Date().timeIntervalSince1970))
+      messages.append(.object(object))
+      result = .object(object)
+    case .messageRead, .messageReceipt, .requestReport:
+      let index = try index(messages, mutation.target)
+      var message = messages[index].object!
+      if mutation.kind == .messageRead {
+        message["read_at"] = .integer(Int64(Date().timeIntervalSince1970))
+      } else {
+        message["state"] = object["state"]
+        message["revision"] = .integer((message["revision"]?.integer ?? 0) + 1)
+      }
+      messages[index] = .object(message)
+      result = messages[index]
+    case .commentAdd, .worklog:
+      object["id"] = .string(
+        "entry_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+      object["task_id"] = .string(mutation.target)
+      object["author_id"] = .string(PreviewIDs.mira)
+      object["revision"] = .integer(1)
+      object["generation"] = .integer(1)
+      object["kind"] = .string(mutation.kind == .worklog ? "worklog" : "comment")
+      object["created_at"] = .integer(Int64(Date().timeIntervalSince1970))
+      object["updated_at"] = object["created_at"]
+      object["mentions"] = .array([])
+      entries.append(.object(object))
+      result = .object(object)
+    case .commentEdit:
+      let index = try index(entries, mutation.target)
+      var entry = entries[index].object!
+      entry["body"] = object["body"]
+      entry["revision"] = .integer((entry["revision"]?.integer ?? 0) + 1)
+      entry["generation"] = .integer((entry["generation"]?.integer ?? 0) + 1)
+      entry["updated_at"] = .integer(Int64(Date().timeIntervalSince1970))
+      entries[index] = .object(entry)
+      result = entries[index]
+    case .noteSet:
+      let scope = try mutation.body.requiredString("scope")
+      let target = object["target_id"]?.string ?? ""
+      object["id"] = .string(scope == "company" ? "note_company" : "note_" + target)
+      object["revision"] = .integer((mutation.revision ?? 0) + 1)
+      notes[scope + target] = .object(object)
+      result = .object(object)
+    case .knowledgePut:
+      let id = (object["kind"]?.string ?? "") + ":" + (object["name"]?.string ?? "")
+      object["id"] = .string(id)
+      object["revision"] = .integer((object["expected_revision"]?.integer ?? 0) + 1)
+      knowledge.removeAll { $0.id == id }
+      knowledge.append(.object(object))
+      result = .object(object)
+    case .projectCreate, .projectChange:
+      if mutation.kind == .projectCreate {
+        object["id"] = .string(
+          "project_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+        object["revision"] = .integer(1)
+        projects.append(.object(object))
+        result = .object(object)
+      } else {
+        let index = try index(projects, mutation.target)
+        var project = projects[index].object!
+        for (key, value) in object where key != "reason" { project[key] = value }
+        project["revision"] = .integer((project["revision"]?.integer ?? 0) + 1)
+        projects[index] = .object(project)
+        result = projects[index]
+      }
+    case .status:
+      var agent = agents[0].object!
+      agent["status"] = .object(["text": object["text"] ?? .string("")])
+      agents[0] = .object(agent)
+      result = agents[0]
+    case .preferences, .mentionAcknowledge, .workspaceBind, .workspaceEnable, .workspaceDisable:
+      result = mutation.body
+    }
+    receipts[operationID] = (mutation, result)
+    sequence += 1
+    for watcher in watchers.values { watcher.yield(page([event()], withCursor: true)) }
+    for query in subscriptions {
+      do {
+        let response = try await self.query(query)
+        for observer in observers.values { observer.yield(.snapshot(query, response)) }
+      } catch {
+        let failure =
+          (error as? CLIFailure) ?? .init(code: "internal", message: error.localizedDescription)
+        for observer in observers.values { observer.yield(.failure(query, failure)) }
+      }
+    }
+    return CLIResponse(
+      data: result, operationID: operationID,
+      warnings: ["Preview change only; nothing was published or executed."])
+  }
+
+  public func watch(since: String?) -> AsyncThrowingStream<JSONValue, any Error> {
+    let id = UUID()
+    return AsyncThrowingStream { continuation in
+      watchers[id] = continuation
+      continuation.onTermination = { _ in Task { await self.removeWatcher(id) } }
+    }
+  }
+  public func observations() -> AsyncThrowingStream<ObservationEvent, any Error> {
+    let id = UUID()
+    return AsyncThrowingStream { continuation in
+      observers[id] = continuation
+      continuation.yield(.connection(true))
+      continuation.onTermination = { _ in Task { await self.removeObserver(id) } }
+    }
+  }
+  private func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
+  public func setSubscriptions(_ queries: [ReadQuery]) async throws {
+    subscriptions = Array(Set(queries.filter(\.subscribable)))
+    for query in subscriptions {
+      do {
+        let result = try await self.query(query)
+        for observer in observers.values { observer.yield(.snapshot(query, result)) }
+      } catch {
+        let failure =
+          (error as? CLIFailure) ?? .init(code: "internal", message: error.localizedDescription)
+        for observer in observers.values { observer.yield(.failure(query, failure)) }
+      }
+    }
+  }
+  public func close() {
+    for observer in observers.values { observer.finish() }
+    observers.removeAll()
+    subscriptions.removeAll()
+  }
+  private func entityPage(_ values: [JSONValue], query: ReadQuery) throws -> JSONValue {
+    guard (1...200).contains(query.limit) else {
+      throw CLIFailure.invalid("Page size must be 1-200.")
+    }
+    var after = ""
+    if !query.cursor.isEmpty {
+      guard let bytes = Data(base64Encoded: query.cursor) else {
+        throw CLIFailure.invalid("Invalid preview page cursor.")
+      }
+      let cursor = try JSONDecoder().decode(JSONValue.self, from: bytes)
+      guard cursor["kind"]?.string == query.kind.rawValue,
+        cursor["target"]?.string == query.id, cursor["urgent"]?.boolean == query.urgent
+      else { throw CLIFailure.invalid("Preview cursor belongs to a different query.") }
+      after = try cursor.requiredString("id")
+    }
+    let remaining = values.filter { ($0.id ?? "") > after }.sorted {
+      ($0.id ?? "") < ($1.id ?? "")
+    }
+    let items = Array(remaining.prefix(query.limit))
+    var result: [String: JSONValue] = ["items": .array(items)]
+    if remaining.count > items.count, let id = items.last?.id {
+      let cursor = JSONValue.object([
+        "kind": .string(query.kind.rawValue), "target": .string(query.id),
+        "urgent": .bool(query.urgent), "id": .string(id),
+      ])
+      result["next_cursor"] = .string(try cursor.encoded().base64EncodedString())
+    }
+    return .object(result)
+  }
+  private func messagePage(_ values: [JSONValue], query: ReadQuery) throws -> JSONValue {
+    let ordered = values.sorted {
+      let left = $0["created_at"]?.integer ?? 0
+      let right = $1["created_at"]?.integer ?? 0
+      return left == right ? ($0.id ?? "") > ($1.id ?? "") : left > right
+    }
+    var eligible = ordered
+    var ceiling = messages.count
+    if !query.cursor.isEmpty {
+      guard let bytes = Data(base64Encoded: query.cursor) else {
+        throw CLIFailure.invalid("Invalid preview page cursor.")
+      }
+      let cursor = try JSONDecoder().decode(JSONValue.self, from: bytes)
+      ceiling = Int(try cursor.requiredInteger("ceiling"))
+      let lastTime = try cursor.requiredInteger("time")
+      let lastID = try cursor.requiredString("id")
+      let existing = Set(messages.prefix(ceiling).compactMap(\.id))
+      eligible = ordered.filter {
+        let time = $0["created_at"]?.integer ?? 0
+        return existing.contains($0.id ?? "")
+          && (time < lastTime || (time == lastTime && ($0.id ?? "") < lastID))
+      }
+    }
+    let items = Array(eligible.prefix(query.limit))
+    var result: [String: JSONValue] = ["items": .array(items)]
+    if eligible.count > items.count, let last = items.last {
+      let cursor = JSONValue.object([
+        "ceiling": .integer(Int64(ceiling)), "time": last["created_at"] ?? .integer(0),
+        "id": .string(last.id ?? ""),
+      ])
+      result["next_cursor"] = .string(try cursor.encoded().base64EncodedString())
+    }
+    return .object(result)
+  }
+  private func removeWatcher(_ id: UUID) { watchers.removeValue(forKey: id) }
+  private func page(_ items: [JSONValue], withCursor: Bool = false) -> JSONValue {
+    var object: [String: JSONValue] = ["items": .array(items)]
+    if withCursor { object["next_cursor"] = .string("preview_\(sequence)") }
+    return .object(object)
+  }
+  private func event() -> JSONValue {
+    .object([
+      "sequence": .integer(sequence), "topic": .string("preview"),
+      "source_id": .string(PreviewIDs.task), "created_at": .integer(timestamp),
+    ])
+  }
+  private func find(_ values: [JSONValue], _ id: String) throws -> JSONValue {
+    values[try index(values, id)]
+  }
+  private func index(_ values: [JSONValue], _ id: String) throws -> Int {
+    guard let index = values.firstIndex(where: { $0.id == id }) else {
+      throw CLIFailure(code: "not-found", message: "The fictional preview item was not found.")
+    }
+    return index
+  }
+  private func note(scope: String, target: String) -> JSONValue {
+    notes[scope + target]
+      ?? .object([
+        "id": .string(scope == "company" ? "note_company" : "note_" + target),
+        "scope": .string(scope), "target_id": .string(target), "revision": .integer(8),
+        "content": .string(
+          "# Our mission\n\nBuild dependable tools that make complex work feel clear.\n\n## Working principles\n\n- Keep full context available.\n- Ask useful questions.\n- Verify the exact result; preserve uncertainty."
+        ),
+        "updated_by": .string(PreviewIDs.mira), "updated_at": .integer(timestamp),
+      ])
+  }
+  private func localStatus() -> JSONValue {
+    .object([
+      "daemon_running": .bool(false), "pending_invocations": .array([]),
+      "session_fence": .object(["active": .bool(false)]),
+      "work": .object([
+        "state": .string("preview"), "mode": agents[0]["mode"] ?? .string("manual"),
+        "task_id": .string(PreviewIDs.task), "blockers": .array([]), "pending_reports": .integer(0),
+        "authentication_requests": .array([]), "activity_text": .string("Fictional preview only"),
+        "health": .object([
+          "phase": .string("idle"), "provider": .string("copilot"),
+          "authentication": .string("unknown"), "observed_at": .integer(timestamp),
+          "last_progress_at": .integer(timestamp - 120),
+        ]),
+      ]),
+    ])
+  }
+}

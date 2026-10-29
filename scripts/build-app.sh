@@ -1,0 +1,27 @@
+#!/bin/bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+swift build --product FoundationDesktop
+BIN_DIR="$(swift build --show-bin-path)"
+APP="$ROOT/.build/Foundation.app"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+/usr/bin/ditto "$BIN_DIR/FoundationDesktop" "$APP/Contents/MacOS/FoundationDesktop"
+swift scripts/generate-icon.swift "$ROOT/.build/Foundation.iconset"
+/usr/bin/iconutil -c icns "$ROOT/.build/Foundation.iconset" -o "$APP/Contents/Resources/Foundation.icns"
+/usr/bin/plutil -create xml1 "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert CFBundleIdentifier -string dev.foundation.desktop "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert CFBundleName -string Foundation "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert CFBundleDisplayName -string Foundation "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert CFBundleExecutable -string FoundationDesktop "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert CFBundleIconFile -string Foundation.icns "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert CFBundlePackageType -string APPL "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert CFBundleShortVersionString -string 0.2.0 "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert CFBundleVersion -string 2 "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert LSMinimumSystemVersion -string 14.0 "$APP/Contents/Info.plist"
+/usr/bin/plutil -insert NSHighResolutionCapable -bool YES "$APP/Contents/Info.plist"
+/usr/bin/codesign --force --sign - "$APP"
+printf 'Development-only, ad-hoc-signed app: %s\n' "$APP"
+printf 'Live setup: open "%s"\n' "$APP"
+printf 'Isolated preview: open "%s" --args --preview\n' "$APP"

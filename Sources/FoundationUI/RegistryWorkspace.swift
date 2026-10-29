@@ -1,0 +1,141 @@
+import FoundationCore
+import SwiftUI
+
+struct RegistryWorkspace: View {
+  @Bindable var model: AppModel
+  let kind: ReadQuery.Kind
+  @State private var search = ""
+  private var query: ReadQuery { ReadQuery(kind) }
+  private var agentRegistry: Bool { kind == .agents }
+  private var selected: Binding<String?> {
+    agentRegistry ? $model.selectedAgentID : $model.selectedProjectID
+  }
+  private var detailQuery: ReadQuery? {
+    selected.wrappedValue.map { ReadQuery(agentRegistry ? .agent : .project, id: $0) }
+  }
+
+  var body: some View {
+    HStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 16) {
+        HStack {
+          Text(agentRegistry ? "Agents" : "Projects").font(.title2.bold())
+          Spacer()
+          if !agentRegistry {
+            ManualButton(
+              title: "New", symbol: "plus", model: model, request: EditorRequest(.projectCreate))
+          }
+        }
+        TextField("Filter loaded names", text: $search).textFieldStyle(.roundedBorder)
+        ResourceContent(state: model.resource(query)) { _ in
+          Text("\(model.resource(query).items.count) registry records").font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        List(selection: selected) {
+          ForEach(
+            Array(
+              model.resource(query).items.filter {
+                search.isEmpty
+                  || ($0["name"]?.string ?? "").localizedCaseInsensitiveContains(search)
+              }.enumerated()), id: \.offset
+          ) { _, value in
+            VStack(alignment: .leading, spacing: 10) {
+              Text(value["name"]?.string ?? "Name not supplied").font(.headline)
+              if agentRegistry {
+                HStack {
+                  StateBadge(text: value["mode"]?.string ?? "unknown")
+                  Text(value["founder"]?.boolean == true ? "Founder" : "Agent").font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                if let status = value["status"]?["text"]?.string {
+                  Text(status).font(.caption).foregroundStyle(.secondary)
+                }
+              } else {
+                Text(value["description"]?.string ?? "Description not supplied").font(.callout)
+                  .lineLimit(2).foregroundStyle(.secondary)
+              }
+            }.padding(.vertical, 10).tag(value.id ?? "")
+          }
+        }.listStyle(.plain)
+      }.padding(20).frame(minWidth: 260, idealWidth: 300, maxWidth: 350).background(.background)
+      Divider()
+      ScrollView {
+        VStack(alignment: .leading, spacing: 22) {
+          if let detailQuery {
+            ResourceContent(state: model.resource(detailQuery)) { value in detail(value) }
+          } else {
+            ContentUnavailableView(
+              agentRegistry ? "Choose an agent" : "Choose a project",
+              systemImage: agentRegistry ? "person.2" : "folder",
+              description: Text(
+                "Complete public information, provenance and authorized detail stay available."))
+          }
+        }.padding(28)
+      }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .task(id: query) {
+      model.activeQueries = [query]
+      await model.load(query)
+    }
+    .task(id: detailQuery) {
+      if let detailQuery {
+        model.activeQueries = [query, detailQuery]
+        await model.load(detailQuery)
+      }
+    }
+  }
+  @ViewBuilder private func detail(_ value: JSONValue) -> some View {
+    PageHeading(
+      title: value["name"]?.string ?? "Name not supplied",
+      subtitle: agentRegistry
+        ? "Shared registry / public activity is not private-message access"
+        : "Project context, authority and revision"
+    ) {
+      if !agentRegistry {
+        ManualButton(
+          title: "Edit project", symbol: "pencil", model: model,
+          request: EditorRequest(.projectEdit, target: value.id ?? "", basis: value))
+      }
+    }
+    WorkspaceCard {
+      if agentRegistry {
+        HStack {
+          StateBadge(text: value["mode"]?.string ?? "unknown")
+          Text(value["founder"]?.boolean == true ? "Founder" : "Agent")
+        }
+        LabeledContent("Active", value: value["active"]?.display ?? "Unknown")
+        if let status = value["status"] {
+          FullTextSection(title: "Public activity", text: status["text"]?.string)
+          JSONInspector(value: status, title: "Activity source, timestamps and stale flag")
+        }
+        if value.id == model.actor?.id {
+          ManualButton(
+            title: "Write your public status", symbol: "text.bubble", model: model,
+            request: EditorRequest(.status, target: value.id ?? "", basis: value))
+        }
+        if model.actor?.founder == true {
+          Button("Pause / resume this agent...") {
+            model.editor = EditorRequest(.mode, target: value.id ?? "", basis: value)
+          }.disabled(model.writing)
+        }
+      } else {
+        FullTextSection(title: "Description", text: value["description"]?.string)
+        LabeledContent(
+          "Revision / authority epoch",
+          value: "\(value["revision"]?.display ?? "?") / \(value["epoch"]?.display ?? "?")")
+      }
+      JSONInspector(value: value, title: "All registry fields, role, authority, archive and clocks")
+      if let id = value.id {
+        Button("Open \(agentRegistry ? "agent" : "project") notes") {
+          model.noteScope = agentRegistry ? "agent" : "project"
+          model.noteTarget = id
+          model.section = .notes
+        }
+      }
+    }
+    if agentRegistry, let id = value.id, model.actor?.founder == true || id == model.actor?.id {
+      QueryInspector(
+        model: model, query: ReadQuery(.diagnostics, id: id),
+        title: "Saved diagnostics (not an on-demand target refresh)")
+    }
+  }
+}

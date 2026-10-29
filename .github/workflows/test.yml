@@ -1,0 +1,24 @@
+name: macOS app checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check Swift formatting
+        run: swift format lint --strict --recursive Package.swift Sources Tests
+      - name: Test native contracts and isolated UI
+        run: swift test
+      - name: Build development app
+        run: bash scripts/build-app.sh
+      - name: Verify development bundle
+        run: |
+          plutil -lint .build/Foundation.app/Contents/Info.plist
+          codesign --verify --strict .build/Foundation.app

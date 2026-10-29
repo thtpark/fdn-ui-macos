@@ -1,0 +1,334 @@
+import FoundationCore
+import SwiftUI
+
+struct InformationWorkspace: View {
+  let model: AppModel
+  let section: WorkspaceSection
+  @State private var lookupID = ""
+  @State private var lookupQuery: ReadQuery?
+  @State private var replayProposal: Proposal?
+  private var queries: [ReadQuery] {
+    switch section {
+    case .activity: [ReadQuery(.events), ReadQuery(.mentions)]
+    case .workspaces: [ReadQuery(.workspaces), ReadQuery(.inventory)]
+    case .providers: [ReadQuery(.preferences)]
+    case .sessions: [ReadQuery(.sessions), ReadQuery(.grants), ReadQuery(.screens)]
+    case .devices: [ReadQuery(.devices)]
+    case .diagnostics:
+      [
+        ReadQuery(.work), ReadQuery(.status), ReadQuery(.identity), ReadQuery(.configuration),
+        ReadQuery(.upgrade),
+      ]
+    case .help: [ReadQuery(.guides)]
+    default: []
+    }
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 22) {
+        PageHeading(title: section.title, subtitle: subtitle) {}
+        if section == .devices && model.actor?.founder != true {
+          ErrorNotice(
+            message:
+              "Device discovery is Founder-only. No second actor, mode or work slot is implied.")
+        } else if section == .help {
+          GuideBrowser(model: model)
+        } else {
+          ForEach(queries, id: \.self) { query in
+            WorkspaceCard {
+              HStack {
+                Text(label(query.kind)).font(.headline)
+                Spacer()
+                Button("Refresh") { Task { await model.load(query) } }.disabled(
+                  model.resource(query).loading)
+              }
+              ResourceContent(state: model.resource(query)) { value in
+                specialized(query, value)
+                JSONInspector(
+                  value: value, title: "Expand complete \(label(query.kind).lowercased())")
+                if model.resource(query).nextCursor != nil {
+                  Button("Load more") { Task { await model.load(query, more: true) } }
+                }
+              }
+            }
+          }
+          extras
+        }
+        if let lookupQuery {
+          QueryInspector(model: model, query: lookupQuery, title: "Explicit item lookup")
+        }
+      }.padding(32).frame(maxWidth: 1350, alignment: .leading).frame(maxWidth: .infinity)
+    }
+    .task(id: section) {
+      model.activeQueries = queries
+      if section == .devices && model.actor?.founder != true { return }
+      for query in queries { await model.load(query) }
+    }
+    .confirmationDialog(
+      "Explicitly reconcile this exact original action?",
+      isPresented: Binding(get: { replayProposal != nil }, set: { if !$0 { replayProposal = nil } })
+    ) {
+      if let proposal = replayProposal {
+        Button("Replay the same operation and proposal") {
+          Task {
+            do { try await model.replay(proposal) } catch {
+              model.notice = error.localizedDescription
+            }
+            replayProposal = nil
+          }
+        }
+        Button("Cancel", role: .cancel) { replayProposal = nil }
+      }
+    } message: {
+      Text(
+        "This is not a new action. The original operation ID, input and revision are preserved; the CLI/server determines its actual state."
+      )
+    }
+  }
+  private var subtitle: String {
+    switch section {
+    case .activity:
+      "Shared public changes and your own attention; private messages are not in public watch."
+    case .workspaces:
+      "Private local bindings and saved observations. Tool permission is explicit, never granted by assignment."
+    case .providers:
+      "Configured preferences and deliberate readiness probes. No inference or login UI."
+    case .sessions:
+      "Party-scoped metadata only. Inspecting a grant/session never opens remote access."
+    case .devices:
+      "Founder computers share one actor, mode and work slot. No per-device worker health is invented."
+    case .diagnostics:
+      "Saved safe observations, actual local state and retained exact human proposals."
+    default: "Version-matched information from the supported local CLI."
+    }
+  }
+  @ViewBuilder private func specialized(_ query: ReadQuery, _ value: JSONValue) -> some View {
+    if query.kind == .mentions {
+      if model.resource(query).items.isEmpty {
+        Text("No pending mentions in this page.").foregroundStyle(.secondary)
+      }
+      ForEach(Array(model.resource(query).items.enumerated()), id: \.offset) { _, mention in
+        HStack {
+          Text(mention["entry_id"]?.string ?? "Entry ID not supplied").font(
+            .system(.caption, design: .monospaced)
+          ).textSelection(.enabled)
+          Spacer()
+          if let task = mention["task_id"]?.string {
+            Button("Open task") {
+              model.selectedTaskID = task
+              model.section = .tasks
+            }
+          }
+          ManualButton(
+            title: "Handle / defer...", symbol: "at", model: model,
+            request: EditorRequest(
+              .mention, target: mention["entry_id"]?.string ?? "", basis: mention))
+        }
+      }
+    }
+    if query.kind == .workspaces, let items = value.array {
+      ManualButton(
+        title: "Bind owned folder with tool permission...", symbol: "folder.badge.plus",
+        model: model, request: EditorRequest(.workspaceBind))
+      ForEach(Array(items.enumerated()), id: \.offset) { _, binding in
+        if let ref = binding["ref"]?.string ?? binding["id"]?.string {
+          HStack {
+            Text(ref).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            Spacer()
+            ManualButton(
+              title: binding["enabled"]?.boolean == true ? "Disable..." : "Enable...",
+              symbol: "hand.raised",
+              model: model,
+              request: EditorRequest(
+                binding["enabled"]?.boolean == true ? .workspaceDisable : .workspaceEnable,
+                target: ref, basis: binding))
+          }
+        }
+      }
+    }
+    if query.kind == .preferences {
+      ManualButton(
+        title: "Edit reply preferences...", symbol: "slider.horizontal.3", model: model,
+        request: EditorRequest(.preferences, basis: value))
+    }
+  }
+  @ViewBuilder private var extras: some View {
+    if section == .providers {
+      WorkspaceCard {
+        Text("Check actual provider readiness").font(.headline)
+        Text(
+          "This explicitly runs bounded version/capability/auth probes, never inference. Login and protected credential input are not captured by this app."
+        ).font(.callout).foregroundStyle(.secondary)
+        Button("Check readiness now") { Task { await model.load(ReadQuery(.provider)) } }
+        ResourceContent(state: model.resource(ReadQuery(.provider))) { value in
+          JSONInspector(value: value)
+        }
+      }
+    }
+    if section == .workspaces {
+      WorkspaceCard {
+        Text("Fresh native inventory").font(.headline)
+        Text("Explicit local OS/provider-path observations, not network scanning or inference.")
+          .font(.callout).foregroundStyle(.secondary)
+        Button("Refresh inventory now") {
+          Task {
+            await model.load(ReadQuery(.inventoryRefresh))
+            await model.load(ReadQuery(.inventory))
+          }
+        }
+        ResourceContent(state: model.resource(ReadQuery(.inventoryRefresh))) { value in
+          JSONInspector(value: value)
+        }
+      }
+    }
+    if section == .sessions {
+      WorkspaceCard {
+        Text("Inspect a specific retained session or grant").font(.headline)
+        TextField("Session or grant ID", text: $lookupID).textFieldStyle(.roundedBorder)
+        HStack {
+          Button("Inspect session") { lookupQuery = ReadQuery(.session, id: lookupID) }
+          Button("Inspect assistance grant") { lookupQuery = ReadQuery(.grant, id: lookupID) }
+        }.disabled(lookupID.isEmpty)
+        Text(
+          "Protected terminals, VNC viewers and consent/authorization changes are deliberately not included."
+        ).font(.caption).foregroundStyle(.secondary)
+      }
+    }
+    if section == .diagnostics {
+      WorkspaceCard {
+        Text("Saved diagnostics and protected operation results").font(.headline)
+        TextField("Agent ID or operation request ID", text: $lookupID).textFieldStyle(
+          .roundedBorder)
+        HStack {
+          if model.actor?.founder == true {
+            Button("Saved agent diagnosis") { lookupQuery = ReadQuery(.diagnostics, id: lookupID) }
+          }
+          Button("Operation result") { lookupQuery = ReadQuery(.operation, id: lookupID) }
+          Button("Local connection doctor (read-only)") { lookupQuery = ReadQuery(.doctor) }
+        }
+        Text(
+          "No fresh target diagnostic, reset, repair, upgrade, retry or native restart is submitted."
+        ).font(.caption).foregroundStyle(.secondary)
+      }
+      proposals
+    }
+  }
+  private var proposals: some View {
+    WorkspaceCard {
+      Text("Human action receipts and unresolved proposals").font(.headline)
+      if model.proposals.isEmpty {
+        Text("No retained human proposals for this identity/device/key generation.")
+          .foregroundStyle(.secondary)
+      }
+      ForEach(model.proposals) { proposal in
+        VStack(alignment: .leading, spacing: 12) {
+          HStack {
+            Text(proposal.mutation.kind.rawValue).font(.headline)
+            StateBadge(text: proposal.state.rawValue)
+            Spacer()
+            Text(proposal.createdAt, style: .date).font(.caption).foregroundStyle(.secondary)
+          }
+          Text(proposal.id).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+          if let fault = proposal.failure { ErrorNotice(message: fault.localizedDescription) }
+          ForEach(Array((proposal.warnings ?? []).enumerated()), id: \.offset) { _, warning in
+            ErrorNotice(message: "CLI warning: " + warning)
+          }
+          JSONInspector(
+            value: proposal.mutation.body,
+            title: "Original private proposal (never share automatically)")
+          if let result = proposal.result {
+            JSONInspector(value: result, title: "Actual CLI result")
+          }
+          if [.prepared, .sending, .uncertain].contains(proposal.state) {
+            if proposal.mutation.exactReplaySupported {
+              Button("Explicitly reconcile exact original proposal...") {
+                replayProposal = proposal
+              }.disabled(!model.manualAvailable && !proposal.mutation.isPause)
+            } else {
+              Text(
+                "This local command has no server operation receipt. Inspect current local state; automatic or exact-receipt replay is unavailable."
+              ).font(.callout).foregroundStyle(.orange)
+            }
+          }
+        }.padding(.vertical, 12)
+        Divider()
+      }
+    }
+  }
+  private func label(_ kind: ReadQuery.Kind) -> String {
+    switch kind {
+    case .events: "Public event page"
+    case .mentions: "Your pending mentions"
+    case .workspaces: "Local workspace bindings"
+    case .inventory: "Saved computer inventory"
+    case .preferences: "Configured reply preferences"
+    case .sessions: "Your visible sessions"
+    case .grants: "Visible assistance grants"
+    case .screens: "Configured screen profiles"
+    case .devices: "Actual enrolled Founder bindings"
+    case .work: "Local runner, work, health and fences"
+    case .status: "Authoritative actor and local snapshot"
+    case .identity: "Current public identity binding"
+    case .configuration: "Local configuration (private paths; no export)"
+    case .upgrade: "Local upgrade receipts/status"
+    default: kind.rawValue.capitalized
+    }
+  }
+}
+
+struct GuideBrowser: View {
+  let model: AppModel
+  @State private var path: String?
+  var offline = false
+  var body: some View {
+    WorkspaceCard {
+      Text("Version-matched offline guide").font(.headline)
+      ResourceContent(state: model.resource(ReadQuery(.guides))) { value in
+        if let files = value["files"]?.array {
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 210))], alignment: .leading, spacing: 12)
+          {
+            ForEach(Array(files.enumerated()), id: \.offset) { _, file in
+              if let name = file["path"]?.string {
+                Button(name) { path = name }.frame(maxWidth: .infinity, alignment: .leading)
+              }
+            }
+          }
+        } else {
+          ErrorNotice(message: "The CLI guide catalog has no valid files list.")
+        }
+      }
+      if let path {
+        let query = ReadQuery(.guide, id: path)
+        ResourceContent(state: model.resource(query)) { value in
+          FullTextSection(title: path, text: value["content"]?.string)
+          JSONInspector(value: value, title: "Guide version, source and content hash")
+        }.task(id: path) {
+          if offline { await model.loadOffline(query) } else { await model.load(query) }
+        }
+      }
+    }.task {
+      if offline {
+        await model.loadOffline(ReadQuery(.guides))
+      } else {
+        await model.load(ReadQuery(.guides))
+      }
+    }
+  }
+}
+
+struct OfflineHelpView: View {
+  let model: AppModel
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 22) {
+        PageHeading(
+          title: "Help, without enrollment.",
+          subtitle:
+            "The selected CLI's embedded guide works offline. No identity connection or installation is attempted."
+        ) {}
+        GuideBrowser(model: model, offline: true)
+      }.padding(32)
+    }
+  }
+}

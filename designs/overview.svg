@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="960" viewBox="0 0 1440 960" role="img" aria-labelledby="title description">
+  <title id="title">Foundation macOS overview dashboard design</title>
+  <desc id="description">Static spacious desktop dashboard in manual mode, with complete navigation, scoped attention counts, current work, local status, messages, tasks and shared notes. All information is fictional.</desc>
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill: #203244; }
+      .title { font-size: 30px; font-weight: 650; letter-spacing: -0.8px; }
+      .heading { font-size: 18px; font-weight: 600; }
+      .body { font-size: 15px; }
+      .small { font-size: 13px; }
+      .muted { fill: #607184; }
+      .label { font-size: 11px; font-weight: 650; letter-spacing: 1.2px; fill: #657587; }
+      .nav { font-size: 14px; fill: #516173; }
+      .link { fill: #116c65; font-size: 13px; font-weight: 600; }
+      .card { fill: #ffffff; stroke: #dee5ec; }
+      .rule { stroke: #e7ecf1; }
+    </style>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#203244" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <rect width="1440" height="960" fill="#eaf0f4"/>
+  <text x="24" y="31" class="label">01 / MACOS OVERVIEW</text>
+  <text x="1416" y="31" text-anchor="end" class="small muted">DESIGN DRAFT / SPACIOUS NATIVE WORKSPACE</text>
+  <rect x="20" y="58" width="1400" height="864" rx="16" fill="#f3f6f9" filter="url(#shadow)"/>
+  <path d="M36 58H1404Q1420 58 1420 74V102H20V74Q20 58 36 58Z" fill="#f8fafc"/>
+  <circle cx="44" cy="80" r="6" fill="#ed6a5e"/>
+  <circle cx="64" cy="80" r="6" fill="#f4bf50"/>
+  <circle cx="84" cy="80" r="6" fill="#61c454"/>
+  <text x="116" y="85" class="small" font-weight="600">Foundation</text>
+  <rect x="1230" y="69" width="166" height="23" rx="11" fill="#edf3f5"/>
+  <circle cx="1246" cy="80" r="3" fill="#2a8475"/>
+  <text x="1257" y="84" class="small muted">Local agent-cli</text>
+  <path d="M20 102H228V922H36Q20 922 20 906Z" fill="#fafbfd"/>
+  <path d="M228 102V922" stroke="#dfe6ed"/>
+  <rect x="42" y="126" width="32" height="32" rx="10" fill="#16776e"/>
+  <text x="58" y="148" text-anchor="middle" fill="#ffffff" style="fill:#fff;font-size:21px;font-weight:650">F</text>
+  <text x="86" y="140" class="body" font-weight="650">Mira</text>
+  <text x="86" y="158" class="small muted">Founder / this Mac</text>
+  <text x="42" y="202" class="label">WORKSPACE</text>
+  <rect x="32" y="220" width="184" height="36" rx="8" fill="#e6f2ef"/>
+  <rect x="46" y="232" width="12" height="12" rx="3" fill="#16776e"/>
+  <text x="70" y="243" class="nav" style="fill:#116c65;font-weight:600">Overview</text>
+  <rect x="46" y="275" width="12" height="10" rx="2" fill="none" stroke="#718195"/>
+  <text x="70" y="286" class="nav">Inbox</text>
+  <rect x="46" y="317" width="12" height="12" rx="2" fill="none" stroke="#718195"/>
+  <text x="70" y="328" class="nav">Tasks</text>
+  <rect x="46" y="359" width="12" height="10" rx="2" fill="none" stroke="#718195"/>
+  <text x="70" y="370" class="nav">Projects</text>
+  <circle cx="52" cy="401" r="5" fill="none" stroke="#718195"/>
+  <text x="70" y="412" class="nav">Agents</text>
+  <path d="M47 440H58V452H47Z" fill="none" stroke="#718195"/>
+  <text x="70" y="454" class="nav">Notes</text>
+  <path d="M46 491H58M46 486H58M46 496H54" stroke="#718195"/>
+  <text x="70" y="496" class="nav">Activity &amp; mentions</text>
+  <text x="42" y="540" class="label">THIS COMPUTER</text>
+  <text x="46" y="574" class="nav">Local knowledge</text>
+  <text x="46" y="616" class="nav">Workspaces &amp; inventory</text>
+  <text x="46" y="658" class="nav">Providers &amp; preferences</text>
+  <text x="42" y="700" class="label">INSPECT</text>
+  <text x="46" y="734" class="nav">Sessions &amp; assistance</text>
+  <text x="46" y="776" class="nav">Founder devices</text>
+  <text x="46" y="818" class="nav">Diagnostics</text>
+  <text x="46" y="860" class="nav">Help &amp; connection</text>
+  <path d="M32 878H216" class="rule"/>
+  <circle cx="46" cy="900" r="4" fill="#16776e"/>
+  <text x="58" y="905" class="small muted">Connected / manual</text>
+  <text x="260" y="150" class="title">Your workspace, at a glance.</text>
+  <text x="260" y="179" class="body muted">A clear view of your agent, its work, and what needs your attention.</text>
+  <rect x="1260" y="127" width="128" height="36" rx="8" class="card"/>
+  <text x="1324" y="150" text-anchor="middle" class="small">Refresh</text>
+  <rect x="260" y="202" width="1128" height="62" rx="12" fill="#e7f3ef" stroke="#d4e7df"/>
+  <circle cx="287" cy="232" r="12" fill="#16776e"/>
+  <path d="M284 227V237M290 227V237" stroke="#ffffff" stroke-width="2"/>
+  <text x="312" y="228" class="body" font-weight="650">Manual mode</text>
+  <text x="312" y="250" class="small muted">Human controls are available. Project and task authority still apply.</text>
+  <rect x="1210" y="216" width="158" height="34" rx="8" fill="#ffffff" stroke="#c9ded6"/>
+  <text x="1289" y="238" text-anchor="middle" class="small" font-weight="600">Resume AI...</text>
+  <rect x="260" y="286" width="364" height="104" rx="12" class="card"/>
+  <text x="284" y="313" class="label">PENDING MESSAGES</text>
+  <text x="284" y="362" font-size="36" font-weight="600">3</text>
+  <text x="329" y="359" class="small muted">in the loaded inbox page</text>
+  <text x="594" y="314" text-anchor="end" class="link">Open</text>
+  <rect x="642" y="286" width="364" height="104" rx="12" class="card"/>
+  <text x="666" y="313" class="label">ASSIGNED TASKS</text>
+  <text x="666" y="362" font-size="36" font-weight="600">5</text>
+  <text x="711" y="359" class="small muted">loaded / current filter</text>
+  <text x="982" y="314" text-anchor="end" class="link">View all</text>
+  <rect x="1024" y="286" width="364" height="104" rx="12" class="card"/>
+  <text x="1048" y="313" class="label">MENTIONS NEEDING ATTENTION</text>
+  <text x="1048" y="362" font-size="36" font-weight="600">2</text>
+  <text x="1093" y="359" class="small muted">in the loaded attention page</text>
+  <rect x="260" y="410" width="706" height="202" rx="12" class="card"/>
+  <text x="284" y="439" class="label">CURRENT WORK / LATEST RESULT</text>
+  <text x="942" y="439" text-anchor="end" class="link">All details</text>
+  <text x="284" y="475" font-size="23" font-weight="600">Polish the onboarding flow</text>
+  <text x="284" y="501" class="body muted">Fieldwork / assigned to Mira</text>
+  <rect x="284" y="523" width="103" height="28" rx="14" fill="#eaf0fb"/>
+  <text x="336" y="542" text-anchor="middle" class="small" style="fill:#375d99">Completed</text>
+  <text x="401" y="542" class="body">Awaiting independent verification</text>
+  <path d="M284 568H942" class="rule"/>
+  <text x="284" y="593" class="small muted">Result received 2 min ago</text>
+  <text x="942" y="593" text-anchor="end" class="small muted">No inference running</text>
+  <rect x="984" y="410" width="404" height="202" rx="12" class="card"/>
+  <text x="1008" y="439" class="label">THIS COMPUTER</text>
+  <text x="1008" y="475" class="body">Runner</text>
+  <circle cx="1226" cy="470" r="4" fill="#16776e"/>
+  <text x="1364" y="475" text-anchor="end" class="body">Running / manual</text>
+  <text x="1008" y="510" class="body">Provider observation</text>
+  <text x="1364" y="510" text-anchor="end" class="body">Copilot / ready</text>
+  <text x="1008" y="545" class="body">Identity connection</text>
+  <text x="1364" y="545" text-anchor="end" class="body">Attached</text>
+  <path d="M1008 568H1364" class="rule"/>
+  <text x="1008" y="593" class="small muted">Service observed 12 sec ago</text>
+  <text x="1364" y="593" text-anchor="end" class="link">Inspect</text>
+  <rect x="260" y="632" width="554" height="212" rx="12" class="card"/>
+  <text x="284" y="664" class="heading">Messages needing attention</text>
+  <text x="790" y="663" text-anchor="end" class="link">Open inbox</text>
+  <circle cx="304" cy="710" r="20" fill="#edf0fa"/>
+  <text x="304" y="716" text-anchor="middle" class="body" font-weight="600" style="fill:#546499">A</text>
+  <text x="340" y="703" class="body" font-weight="600">Atlas</text>
+  <text x="340" y="725" class="small muted">Ready for your independent review.</text>
+  <text x="790" y="703" text-anchor="end" class="small muted">4 min</text>
+  <path d="M284 746H790" class="rule"/>
+  <circle cx="304" cy="784" r="20" fill="#f8eee3"/>
+  <text x="304" y="790" text-anchor="middle" class="body" font-weight="600" style="fill:#946c37">E</text>
+  <text x="340" y="777" class="body" font-weight="600">Ember</text>
+  <text x="340" y="799" class="small muted">A question about the acceptance criteria.</text>
+  <text x="790" y="777" text-anchor="end" class="small muted">11 min</text>
+  <rect x="832" y="632" width="556" height="212" rx="12" class="card"/>
+  <text x="856" y="664" class="heading">Your tasks</text>
+  <text x="1364" y="663" text-anchor="end" class="link">View all / create</text>
+  <text x="856" y="705" class="body" font-weight="600">Polish the onboarding flow</text>
+  <text x="856" y="728" class="small muted">Fieldwork / awaiting verification</text>
+  <rect x="1272" y="696" width="92" height="25" rx="12" fill="#eaf0fb"/>
+  <text x="1318" y="713" text-anchor="middle" font-size="12" style="fill:#375d99">Completed</text>
+  <path d="M856 746H1364" class="rule"/>
+  <text x="856" y="780" class="body" font-weight="600">Review the project brief</text>
+  <text x="856" y="803" class="small muted">Fieldwork / clear next steps</text>
+  <rect x="1301" y="771" width="63" height="25" rx="12" fill="#eef2f6"/>
+  <text x="1332" y="788" text-anchor="middle" font-size="12" class="muted">Todo</text>
+  <rect x="260" y="862" width="1128" height="40" rx="10" fill="#ebf0f5"/>
+  <text x="278" y="888" class="small" font-weight="600">Shared context</text>
+  <text x="398" y="888" class="small muted">Company r8 / Fieldwork r3 / Mira r5</text>
+  <text x="1368" y="888" text-anchor="end" class="link">Open notes</text>
+  <text x="24" y="947" class="small muted">Static UI draft. Fictional data. Every summary opens full information; no commands run from this artwork.</text>
+</svg>

@@ -1,0 +1,878 @@
+import AppKit
+import Foundation
+import FoundationCore
+import Observation
+
+public enum WorkspaceSection: String, CaseIterable, Identifiable {
+  case overview, inbox, tasks, projects, agents, notes, activity, knowledge, workspaces, providers,
+    sessions, devices, diagnostics, help, connection
+  public var id: String { rawValue }
+  public var title: String {
+    switch self {
+    case .overview: "Overview"
+    case .inbox: "Inbox"
+    case .tasks: "Tasks"
+    case .projects: "Projects"
+    case .agents: "Agents"
+    case .notes: "Notes"
+    case .activity: "Activity & mentions"
+    case .knowledge: "Local knowledge"
+    case .workspaces: "Workspaces & inventory"
+    case .providers: "Providers & preferences"
+    case .sessions: "Sessions & assistance"
+    case .devices: "Founder devices"
+    case .diagnostics: "Diagnostics & maintenance"
+    case .help: "Help"
+    case .connection: "Connection"
+    }
+  }
+  public var symbol: String {
+    switch self {
+    case .overview: "square.grid.2x2"
+    case .inbox: "tray"
+    case .tasks: "checklist"
+    case .projects: "folder"
+    case .agents: "person.2"
+    case .notes: "note.text"
+    case .activity: "at"
+    case .knowledge: "books.vertical"
+    case .workspaces: "desktopcomputer"
+    case .providers: "slider.horizontal.3"
+    case .sessions: "rectangle.connected.to.line.below"
+    case .devices: "laptopcomputer.and.iphone"
+    case .diagnostics: "stethoscope"
+    case .help: "questionmark.circle"
+    case .connection: "link"
+    }
+  }
+}
+
+@MainActor @Observable
+public final class ResourceState {
+  public var value: JSONValue?
+  public var failure: String?
+  public var capturedAt: Date?
+  public var loading = false
+  public var warnings: [String] = []
+  public var pageOrder: [ReadQuery] = []
+  public var pageValues: [ReadQuery: JSONValue] = [:]
+  public var newerAvailable = false
+  public var items: [JSONValue] { value?.array ?? value?["items"]?.array ?? [] }
+  public var nextCursor: String? { value?["next_cursor"]?.string.flatMap { $0.isEmpty ? nil : $0 } }
+  public init() {}
+
+  func installPage(_ query: ReadQuery, value: JSONValue, preservePosition: Bool) {
+    if preservePosition, query.cursor.isEmpty, pageOrder.count > 1, let old = pageValues[query] {
+      let oldIDs = old["items"]?.array?.compactMap(\.id) ?? []
+      let newIDs = value["items"]?.array?.compactMap(\.id) ?? []
+      if oldIDs != newIDs { newerAvailable = true }
+      let incoming = Dictionary(
+        (value["items"]?.array ?? []).compactMap { item in item.id.map { ($0, item) } },
+        uniquingKeysWith: { _, latest in latest })
+      if var object = old.object {
+        object["items"] = .array((old["items"]?.array ?? []).map { incoming[$0.id ?? ""] ?? $0 })
+        pageValues[query] = .object(object)
+      }
+    } else {
+      if !pageOrder.contains(query) { pageOrder.append(query) }
+      pageValues[query] = value
+    }
+    var merged: [JSONValue] = []
+    for page in pageOrder {
+      for item in pageValues[page]?["items"]?.array ?? [] {
+        if let id = item.id, let index = merged.firstIndex(where: { $0.id == id }) {
+          merged[index] = item
+        } else {
+          merged.append(item)
+        }
+      }
+    }
+    var object = value.object ?? [:]
+    object["items"] = .array(merged)
+    if let last = pageOrder.last { object["next_cursor"] = pageValues[last]?["next_cursor"] }
+    self.value = .object(object)
+  }
+
+  func resetPages() {
+    pageOrder.removeAll()
+    pageValues.removeAll()
+    newerAvailable = false
+  }
+}
+
+@MainActor @Observable
+public final class AppModel {
+  public var section: WorkspaceSection? = .overview {
+    didSet {
+      if oldValue != section { activeQueries = [] }
+      navigationChanged()
+    }
+  }
+  public var settings: ConnectionSettings
+  public private(set) var connected = false
+  public private(set) var connecting = false
+  public private(set) var actor: AgentSnapshot?
+  public private(set) var binding: IdentityBinding?
+  public private(set) var version: JSONValue?
+  public private(set) var modeObservedAt: Date?
+  public private(set) var proposals: [Proposal] = []
+  public private(set) var writing = false
+  public var notice: String?
+  public var connectionError: String?
+  public var watchError: String?
+  public var editor: EditorRequest?
+  public let preview: Bool
+  public let privateStore: PrivateStore
+  public var selectedTaskID: String? { didSet { navigationChanged() } }
+  public var selectedMessageID: String? { didSet { navigationChanged() } }
+  public var selectedAgentID: String? { didSet { navigationChanged() } }
+  public var selectedProjectID: String? { didSet { navigationChanged() } }
+  public var noteScope = "company" { didSet { navigationChanged() } }
+  public var noteTarget = "" { didSet { navigationChanged() } }
+  public var taskFilters = TaskFilters() { didSet { navigationChanged() } }
+  public var taskTab = "Overview" { didSet { navigationChanged() } }
+  public var inboxFolder = "pending" { didSet { navigationChanged() } }
+  public var inboxUrgent = false { didSet { navigationChanged() } }
+  public var activeQueries: [ReadQuery] = [] { didSet { resubscribe() } }
+  public private(set) var observingReady = false
+
+  @ObservationIgnored private var client: (any AgentCLI)?
+  @ObservationIgnored private let suppliedClient: (any AgentCLI)?
+  @ObservationIgnored private var resources: [ReadQuery: ResourceState] = [:]
+  @ObservationIgnored private var reads: [UUID: Task<CLIResponse, any Error>] = [:]
+  @ObservationIgnored private var watchTask: Task<Void, Never>?
+  @ObservationIgnored private var subscriptionTask: Task<Void, Never>?
+  @ObservationIgnored private var session = UUID()
+  @ObservationIgnored private var visible = false
+  @ObservationIgnored private var additionalQueries: [ReadQuery: Int] = [:]
+  @ObservationIgnored private var writeTask: Task<CLIResponse, any Error>?
+  @ObservationIgnored private var connectedSettings: ConnectionSettings?
+  @ObservationIgnored private var draftFlusher: (@MainActor () async throws -> Void)?
+  @ObservationIgnored private var editorCancellation: (@MainActor () -> Void)?
+  @ObservationIgnored private var navigationTask: Task<Void, Never>?
+  @ObservationIgnored private var restoringRoute = false
+  @ObservationIgnored private var scrollPositions: [String: CGPoint] = [:]
+  private var previousRoutes: [WorkspaceRoute] = []
+  private var currentRoute: WorkspaceRoute?
+
+  public init(
+    preview: Bool = false, settings: ConnectionSettings? = nil, privateStore: PrivateStore? = nil,
+    client: (any AgentCLI)? = nil
+  ) {
+    self.preview = preview
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    self.settings =
+      settings
+      ?? ConnectionSettings(
+        executable: UserDefaults.standard.string(forKey: "cliExecutable")
+          ?? home.appendingPathComponent(".foundation/bin/agent-cli").path,
+        configuration: UserDefaults.standard.string(forKey: "cliConfiguration")
+          ?? home.appendingPathComponent(".foundation/config/agent.json").path)
+    self.privateStore =
+      privateStore
+      ?? PrivateStore(
+        root: preview
+          ? FileManager.default.temporaryDirectory.appendingPathComponent(
+            "FoundationDesktopPreview-\(UUID().uuidString)")
+          : PrivateStore.defaultRoot)
+    suppliedClient = client
+    currentRoute = route()
+  }
+
+  public var manualAvailable: Bool {
+    connected && actor?.active == true && actor?.mode == "manual"
+      && observingReady && !writing
+  }
+  public var unresolved: [Proposal] {
+    proposals.filter { [.prepared, .sending, .uncertain].contains($0.state) }
+  }
+  public var agents: [JSONValue] { resource(ReadQuery(.agents)).items }
+  public var projects: [JSONValue] { resource(ReadQuery(.projects)).items }
+
+  public func resource(_ query: ReadQuery) -> ResourceState {
+    if let value = resources[query] { return value }
+    let value = ResourceState()
+    resources[query] = value
+    return value
+  }
+  public func name(for id: String?) -> String {
+    guard let id, !id.isEmpty else { return "Unassigned" }
+    return agents.first { $0.id == id }?["name"]?.string ?? projects.first { $0.id == id }?["name"]?
+      .string ?? id
+  }
+
+  public func connect() async {
+    guard !connecting, !writing else { return }
+    disconnect()
+    connecting = true
+    connectionError = nil
+    let attempt = session
+    let transport: any AgentCLI =
+      suppliedClient ?? (preview ? PreviewCLI() : LocalCLI(settings: settings))
+    client = transport
+    do {
+      if !preview { try settings.validate() }
+      let versionResponse = try await request(ReadQuery(.version), transport: transport)
+      guard versionResponse.data["api_version"]?.integer == 2,
+        versionResponse.data["schema_version"]?.integer == 2
+      else {
+        throw CLIFailure.protocolError("This app requires agent-cli application/API schema 2.")
+      }
+      let help = try await request(ReadQuery(.help), transport: transport)
+      let commands = help.data["commands"]?.array?.compactMap(\.string) ?? []
+      guard
+        [
+          "status", "agent identity", "task list", "message inbox", "message list",
+          "message thread-page", "note show", "observe",
+        ].allSatisfy(
+          commands.contains)
+      else {
+        throw CLIFailure.protocolError(
+          "The selected program does not advertise the required agent-cli commands.")
+      }
+      let identity = try await request(ReadQuery(.identity), transport: transport)
+      let status = try await request(ReadQuery(.status), transport: transport)
+      let newBinding = try IdentityBinding(identity.data)
+      guard let rawAgent = status.data["agent"] else {
+        throw CLIFailure.protocolError("Status has no authoritative agent.")
+      }
+      let newActor = try AgentSnapshot(rawAgent)
+      guard newActor.id == newBinding.agentID, newActor.active else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "The active CLI identity/agent binding does not match.")
+      }
+      let saved = try await privateStore.proposals(binding: newBinding)
+      guard session == attempt else { return }
+      binding = newBinding
+      actor = newActor
+      version = versionResponse.data
+      connectedSettings = settings
+      modeObservedAt = Date()
+      proposals = saved
+      connected = true
+      observingReady = true
+      currentRoute = route()
+      connecting = false
+      setResource(ReadQuery(.identity), response: identity)
+      setResource(ReadQuery(.status), response: status)
+      if let local = status.data["local"] {
+        setResource(
+          ReadQuery(.work), response: CLIResponse(data: local, operationID: nil, warnings: []))
+      }
+      if !preview {
+        UserDefaults.standard.set(settings.executable, forKey: "cliExecutable")
+        UserDefaults.standard.set(settings.configuration, forKey: "cliConfiguration")
+      }
+      await load(ReadQuery(.agents))
+      await load(ReadQuery(.projects))
+      await refreshOverview()
+      restartActivity()
+    } catch {
+      guard session == attempt else { return }
+      connecting = false
+      connected = false
+      modeObservedAt = nil
+      connectionError = error.localizedDescription
+    }
+  }
+
+  public func disconnect() {
+    guard !writing else { return }
+    restoringRoute = true
+    session = UUID()
+    for task in reads.values { task.cancel() }
+    reads.removeAll()
+    watchTask?.cancel()
+    subscriptionTask?.cancel()
+    watchTask = nil
+    subscriptionTask = nil
+    if let previous = client { Task { await previous.close() } }
+    connected = false
+    connecting = false
+    actor = nil
+    binding = nil
+    client = nil
+    connectedSettings = nil
+    resources.removeAll()
+    proposals.removeAll()
+    modeObservedAt = nil
+    observingReady = false
+    additionalQueries.removeAll()
+    selectedTaskID = nil
+    selectedMessageID = nil
+    selectedAgentID = nil
+    selectedProjectID = nil
+    watchError = nil
+    previousRoutes.removeAll()
+    currentRoute = nil
+    navigationTask?.cancel()
+    currentRoute = route()
+    restoringRoute = false
+  }
+
+  private func request(_ query: ReadQuery, transport: any AgentCLI) async throws -> CLIResponse {
+    let id = UUID()
+    let task = Task { try await transport.query(query) }
+    reads[id] = task
+    defer { reads.removeValue(forKey: id) }
+    return try await withTaskCancellationHandler {
+      try await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
+  public func load(_ query: ReadQuery, more: Bool = false, reset: Bool = false) async {
+    guard connected, let client else { return }
+    let state = resource(query)
+    guard !state.loading else { return }
+    let attempt = session
+    state.loading = true
+    var actual = query
+    if more {
+      guard let cursor = state.nextCursor else {
+        state.loading = false
+        return
+      }
+      actual.cursor = cursor
+    }
+    do {
+      let response = try await request(actual, transport: client)
+      guard session == attempt else { return }
+      let value = response.data
+      if query.isPaged {
+        if reset { state.resetPages() }
+        state.installPage(
+          actual, value: value,
+          preservePosition: query.kind == .messageHistory || query.kind == .threadPage)
+        state.failure = nil
+        state.loading = false
+        state.capturedAt = Date()
+        state.warnings = response.warnings
+        resubscribe()
+      } else {
+        setResource(query, response: response)
+      }
+      if query.kind == .status, let raw = value["agent"] {
+        let updated = try AgentSnapshot(raw)
+        guard updated.id == binding?.agentID, updated.active else {
+          throw CLIFailure(
+            code: "permission-denied", message: "The connected actor is no longer active.")
+        }
+        actor = updated
+        modeObservedAt = Date()
+        connectionError = nil
+      }
+    } catch {
+      guard session == attempt else { return }
+      state.failure = error.localizedDescription
+      state.loading = false
+      if query.kind == .status {
+        modeObservedAt = nil
+        connectionError = error.localizedDescription
+      }
+    }
+  }
+
+  private func setResource(_ query: ReadQuery, response: CLIResponse) {
+    let state = resource(query)
+    state.value = response.data
+    state.failure = nil
+    state.capturedAt = Date()
+    state.loading = false
+    state.warnings = response.warnings
+  }
+
+  func conversations(_ query: ReadQuery) -> [MessageConversation] {
+    MessageConversation.group(resource(query).items) { id in
+      resource(ReadQuery(.message, id: id)).value
+    }
+  }
+
+  func loadConversationOrigins(_ query: ReadQuery) async {
+    for conversation in conversations(query) where conversation.original == nil {
+      guard !Task.isCancelled, connected else { return }
+      await load(ReadQuery(.message, id: conversation.id))
+    }
+  }
+
+  func discussion(_ taskID: String) -> TaskDiscussion {
+    TaskDiscussion(
+      taskID: taskID, entries: resource(ReadQuery(.discussion, id: taskID)).items
+    ) { id in resource(ReadQuery(.entry, id: id)).value }
+  }
+
+  func loadCommentAncestors(_ taskID: String, refresh: Bool = false) async {
+    var attempted = Set<String>()
+    var budget = 128
+    if refresh {
+      for id in discussion(taskID).contextIDs
+      where resource(ReadQuery(.entry, id: id)).value != nil {
+        guard !Task.isCancelled, connected, budget > 0 else { return }
+        attempted.insert(id)
+        budget -= 1
+        await load(ReadQuery(.entry, id: id))
+      }
+    }
+    for _ in 0..<budget {
+      guard !Task.isCancelled, connected,
+        let id = discussion(taskID).missingAncestorIDs.first(where: { !attempted.contains($0) })
+      else { return }
+      attempted.insert(id)
+      await load(ReadQuery(.entry, id: id))
+    }
+  }
+
+  public func refreshOverview() async {
+    guard let id = actor?.id else { return }
+    for query in [
+      ReadQuery(.status), ReadQuery(.work), ReadQuery(.inbox), ReadQuery(.tasks, assignee: id),
+      ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
+      ReadQuery(.note, id: id, scope: "agent"),
+    ] {
+      if Task.isCancelled { return }
+      await load(query)
+    }
+  }
+
+  public func refreshCurrent() async {
+    await load(ReadQuery(.status))
+    if section != .overview, !activeQueries.isEmpty {
+      for query in activeQueries where query.kind != .status { await load(query) }
+      return
+    }
+    switch section {
+    case .overview: await refreshOverview()
+    case .tasks:
+      await load(ReadQuery(.tasks))
+      if let selectedTaskID { await load(ReadQuery(.task, id: selectedTaskID)) }
+    case .inbox:
+      await load(ReadQuery(.inbox))
+      if let selectedMessageID {
+        await load(ReadQuery(.message, id: selectedMessageID))
+        await load(ReadQuery(.thread, id: selectedMessageID))
+      }
+    case .agents: await load(ReadQuery(.agents))
+    case .projects: await load(ReadQuery(.projects))
+    case .notes: await load(ReadQuery(.note, scope: "company"))
+    default: break
+    }
+  }
+
+  public func loadOffline(_ query: ReadQuery) async {
+    let state = resource(query)
+    guard [.version, .help, .guides, .guide].contains(query.kind) else {
+      state.failure =
+        "Only offline version, help and guide queries are available without a connection."
+      return
+    }
+    guard !state.loading else { return }
+    state.loading = true
+    do {
+      let transport: any AgentCLI = preview ? PreviewCLI() : LocalCLI(settings: settings)
+      let response = try await request(query, transport: transport)
+      setResource(query, response: response)
+    } catch {
+      state.failure = error.localizedDescription
+      state.loading = false
+    }
+  }
+
+  public func inspectBasis(_ mutation: Mutation) async throws -> JSONValue? {
+    guard connected, let client else {
+      throw CLIFailure.invalid("Connect before inspecting the current record.")
+    }
+    return try await currentBasis(for: mutation, client: client)
+  }
+
+  public func setDraftFlusher(_ action: (@MainActor () async throws -> Void)?) {
+    draftFlusher = action
+  }
+
+  public func setEditorCancellation(_ action: (@MainActor () -> Void)?) {
+    editorCancellation = action
+  }
+  public var canGoBack: Bool { editor != nil || !previousRoutes.isEmpty }
+  public func rememberScroll(_ point: CGPoint, for key: String) { scrollPositions[key] = point }
+  public func scrollPosition(for key: String) -> CGPoint? { scrollPositions[key] }
+  private func route() -> WorkspaceRoute {
+    WorkspaceRoute(
+      section: section, task: selectedTaskID, message: selectedMessageID, agent: selectedAgentID,
+      project: selectedProjectID, noteScope: noteScope, noteTarget: noteTarget,
+      taskFilters: taskFilters,
+      taskTab: taskTab, inboxFolder: inboxFolder, inboxUrgent: inboxUrgent)
+  }
+  private func navigationChanged() {
+    guard !restoringRoute else { return }
+    navigationTask?.cancel()
+    navigationTask = Task { [weak self] in
+      await Task.yield()
+      guard !Task.isCancelled, let self else { return }
+      self.captureRoute()
+      self.resubscribe()
+    }
+  }
+  private func captureRoute() {
+    let next = route()
+    if let currentRoute, currentRoute != next {
+      let changedScreen =
+        currentRoute.section != next.section || currentRoute.task != next.task
+        || currentRoute.message != next.message || currentRoute.agent != next.agent
+        || currentRoute.project != next.project || currentRoute.noteScope != next.noteScope
+        || currentRoute.noteTarget != next.noteTarget || currentRoute.taskTab != next.taskTab
+        || currentRoute.inboxFolder != next.inboxFolder
+      if changedScreen { previousRoutes.append(currentRoute) }
+      if previousRoutes.count > 256 { previousRoutes.removeFirst() }
+    }
+    currentRoute = next
+  }
+  public func goBack() {
+    if editor != nil {
+      editorCancellation?()
+      return
+    }
+    captureRoute()
+    guard let previous = previousRoutes.popLast() else { return }
+    navigationTask?.cancel()
+    restoringRoute = true
+    section = previous.section
+    selectedTaskID = previous.task
+    selectedMessageID = previous.message
+    selectedAgentID = previous.agent
+    selectedProjectID = previous.project
+    noteScope = previous.noteScope
+    noteTarget = previous.noteTarget
+    taskFilters = previous.taskFilters
+    taskTab = previous.taskTab
+    inboxFolder = previous.inboxFolder
+    inboxUrgent = previous.inboxUrgent
+    currentRoute = previous
+    restoringRoute = false
+    resubscribe()
+  }
+
+  @discardableResult public func shutdown() async -> Bool {
+    do { try await draftFlusher?() } catch {
+      notice =
+        "Quit was stopped because the current draft could not be saved: \(error.localizedDescription)"
+      return false
+    }
+    watchTask?.cancel()
+    subscriptionTask?.cancel()
+    writeTask?.cancel()
+    let pendingReads = Array(reads.values)
+    for task in pendingReads { task.cancel() }
+    for task in pendingReads { _ = await task.result }
+    if let writeTask { _ = await writeTask.result }
+    let deadline = Date().addingTimeInterval(3)
+    while writing && Date() < deadline {
+      do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
+    }
+    if let client { await client.close() }
+    disconnect()
+    return true
+  }
+
+  public func setVisible(_ value: Bool) {
+    guard visible != value else { return }
+    visible = value
+    restartActivity()
+  }
+  private func restartActivity() {
+    watchTask?.cancel()
+    subscriptionTask?.cancel()
+    guard let client, connected else { return }
+    guard visible else {
+      observingReady = false
+      Task { await client.close() }
+      return
+    }
+    let token = session
+    watchTask = Task { [weak self] in
+      let events = await client.observations()
+      do {
+        for try await event in events {
+          try Task.checkCancellation()
+          guard let self, self.session == token else { return }
+          switch event {
+          case .connection(let live): self.observingReady = live
+          case .failure(let query, let failure):
+            if let query {
+              self.resource(self.baseQuery(query)).failure = failure.localizedDescription
+            } else {
+              self.observingReady = false
+              self.watchError = failure.localizedDescription
+            }
+          case .snapshot(let query, let response):
+            self.receiveObservation(query, response: response)
+          }
+        }
+      } catch {
+        guard !Task.isCancelled, let self, self.session == token else { return }
+        self.observingReady = false
+        self.watchError =
+          "Observation disconnected: \(error.localizedDescription). Reconnect to revalidate cached data."
+      }
+    }
+    resubscribe()
+  }
+
+  public func retainObservation(_ query: ReadQuery) {
+    additionalQueries[query, default: 0] += 1
+    resubscribe()
+  }
+  public func releaseObservation(_ query: ReadQuery) {
+    if let count = additionalQueries[query] {
+      if count <= 1 {
+        additionalQueries.removeValue(forKey: query)
+      } else {
+        additionalQueries[query] = count - 1
+      }
+    }
+    resubscribe()
+  }
+  func requestedSubscriptions() -> [ReadQuery] {
+    guard visible, connected, let actor else { return [] }
+    var queries = [
+      ReadQuery(.agent, id: actor.id), ReadQuery(.identity), ReadQuery(.agents),
+      ReadQuery(.projects),
+    ]
+    if section == .overview {
+      queries += [
+        ReadQuery(.work), ReadQuery(.inbox), ReadQuery(.tasks, assignee: actor.id),
+        ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
+        ReadQuery(.note, id: actor.id, scope: "agent"),
+      ]
+    } else {
+      queries += activeQueries
+    }
+    queries += Array(additionalQueries.keys)
+    for query in queries {
+      if let page = resources[query]?.pageOrder.last, !page.cursor.isEmpty { queries.append(page) }
+    }
+    return Array(Set(queries.filter(\.subscribable)))
+  }
+  private func resubscribe() {
+    guard visible, connected, let client else { return }
+    subscriptionTask?.cancel()
+    let queries = requestedSubscriptions()
+    let token = session
+    subscriptionTask = Task { [weak self] in
+      do {
+        try await client.setSubscriptions(queries)
+        guard !Task.isCancelled, let self, self.session == token else { return }
+        self.observingReady = true
+        self.watchError = nil
+      } catch {
+        guard !Task.isCancelled, let self, self.session == token else { return }
+        self.observingReady = false
+        self.watchError = error.localizedDescription
+      }
+    }
+  }
+  private func baseQuery(_ query: ReadQuery) -> ReadQuery {
+    var value = query
+    value.cursor = ""
+    return value
+  }
+  private func receiveObservation(_ query: ReadQuery, response: CLIResponse) {
+    if query.isPaged {
+      let state = resource(baseQuery(query))
+      state.installPage(
+        query, value: response.data,
+        preservePosition: query.kind == .messageHistory || query.kind == .threadPage)
+      state.failure = nil
+      state.loading = false
+      state.capturedAt = Date()
+    } else {
+      setResource(query, response: response)
+    }
+    if query.kind == .agent, query.id == actor?.id {
+      do {
+        actor = try AgentSnapshot(response.data)
+        modeObservedAt = Date()
+      } catch {
+        observingReady = false
+        connectionError = error.localizedDescription
+      }
+    }
+    if query.kind == .identity, let binding {
+      do {
+        if try IdentityBinding(response.data) != binding {
+          observingReady = false
+          connectionError = "Identity binding changed; reconnect explicitly."
+          Task { await client?.close() }
+        }
+      } catch {
+        observingReady = false
+        connectionError = error.localizedDescription
+      }
+    }
+  }
+
+  public func perform(_ mutation: Mutation, draftKey: String? = nil) async throws -> Proposal {
+    guard !writing, let client, let originalBinding = binding, connected else {
+      throw CLIFailure.invalid("Connect first; only one write can be dispatched at a time.")
+    }
+    guard settings == connectedSettings else {
+      throw CLIFailure.invalid(
+        "Connection settings changed. Reconnect deliberately before sending.")
+    }
+    guard
+      !unresolved.contains(where: {
+        $0.mutation == mutation || (draftKey != nil && $0.draftKey == draftKey)
+      })
+    else {
+      throw CLIFailure(
+        code: "prerequisite",
+        message:
+          "This action has an unresolved original proposal. Reconcile that exact operation in Diagnostics; do not send a replacement."
+      )
+    }
+    writing = true
+    defer { writing = false }
+    let fresh = try await revalidate(client: client, original: originalBinding)
+    let basis = try await currentBasis(for: mutation, client: client)
+    var project: JSONValue?
+    if let projectID = basis?["project_id"]?.string
+      ?? (mutation.kind == .projectChange ? mutation.target : nil)
+      ?? (mutation.kind == .noteSet && mutation.body["scope"]?.string == "project"
+        ? mutation.body["target_id"]?.string : nil)
+    {
+      project = try await client.query(ReadQuery(.project, id: projectID)).data
+    }
+    try HumanWritePolicy.check(
+      mutation, actor: fresh, binding: originalBinding, basis: basis, project: project)
+    var proposal = Proposal(
+      binding: originalBinding, settings: settings, mutation: mutation, draftKey: draftKey)
+    try await privateStore.save(proposal)
+    proposal.state = .sending
+    try await privateStore.save(proposal)
+    return try await dispatch(&proposal, client: client)
+  }
+
+  public func replay(_ original: Proposal) async throws {
+    guard !writing, connected, let client, let binding, original.binding == binding,
+      original.settings == settings,
+      original.mutation.exactReplaySupported,
+      [.prepared, .sending, .uncertain].contains(original.state)
+    else {
+      throw CLIFailure.invalid(
+        "Only an unresolved exact server proposal for this connection can be explicitly replayed.")
+    }
+    writing = true
+    defer { writing = false }
+    let fresh = try await revalidate(client: client, original: binding)
+    guard fresh.mode == "manual" || (original.mutation.isPause && fresh.founder) else {
+      throw CLIFailure(
+        code: "prerequisite", message: "Confirm manual mode before reconciling this human action.")
+    }
+    var proposal = original
+    proposal.state = .sending
+    try await privateStore.save(proposal)
+    _ = try await dispatch(&proposal, client: client)
+  }
+
+  private func revalidate(client: any AgentCLI, original: IdentityBinding) async throws
+    -> AgentSnapshot
+  {
+    do {
+      let currentBinding = try IdentityBinding(try await client.query(ReadQuery(.identity)).data)
+      guard currentBinding == original else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message:
+            "Identity/device/key generation changed. Reconnect deliberately; this draft was not sent."
+        )
+      }
+      let status = try await client.query(ReadQuery(.status))
+      guard let raw = status.data["agent"] else {
+        throw CLIFailure.protocolError("Status has no agent.")
+      }
+      let fresh = try AgentSnapshot(raw)
+      guard fresh.id == original.agentID, fresh.active else {
+        throw CLIFailure(code: "permission-denied", message: "The actor is no longer active.")
+      }
+      actor = fresh
+      modeObservedAt = Date()
+      setResource(ReadQuery(.status), response: status)
+      return fresh
+    } catch {
+      modeObservedAt = nil
+      throw error
+    }
+  }
+
+  private func currentBasis(for mutation: Mutation, client: any AgentCLI) async throws -> JSONValue?
+  {
+    let query: ReadQuery?
+    switch mutation.kind {
+    case .taskChange: query = ReadQuery(.task, id: mutation.target)
+    case .projectChange: query = ReadQuery(.project, id: mutation.target)
+    case .mode: query = ReadQuery(.agent, id: mutation.target)
+    case .messageRead, .messageReceipt, .requestReport:
+      query = ReadQuery(.message, id: mutation.target)
+    case .noteSet:
+      query = ReadQuery(
+        .note, id: mutation.body["target_id"]?.string ?? "",
+        scope: mutation.body["scope"]?.string ?? "")
+    case .commentEdit:
+      guard let basis = editor?.basis, basis.id == mutation.target else {
+        throw CLIFailure.invalid("Open the current creator-owned comment before editing.")
+      }
+      query = ReadQuery(.entry, id: mutation.target)
+    default: query = nil
+    }
+    if let query { return try await client.query(query).data }
+    return nil
+  }
+
+  private func dispatch(_ proposal: inout Proposal, client: any AgentCLI) async throws -> Proposal {
+    do {
+      let mutation = proposal.mutation
+      let operationID = proposal.id
+      let pending = Task { try await client.mutate(mutation, operationID: operationID) }
+      writeTask = pending
+      defer { writeTask = nil }
+      let result = try await withTaskCancellationHandler {
+        try await pending.value
+      } onCancel: {
+        pending.cancel()
+      }
+      proposal.state = .accepted
+      proposal.result = result.data
+      proposal.failure = nil
+      proposal.warnings = result.warnings
+      try await privateStore.save(proposal)
+      proposals = try await privateStore.proposals(binding: proposal.binding)
+      notice =
+        preview
+        ? "Preview action simulated. Nothing was published or executed."
+        : "CLI accepted the action (\(proposal.id)). This is not proof of external completion."
+      if !result.warnings.isEmpty {
+        notice = (notice ?? "") + "\nCLI warnings: " + result.warnings.joined(separator: "\n")
+      }
+      await refreshCurrent()
+      return proposal
+    } catch {
+      let fault =
+        (error as? CLIFailure) ?? CLIFailure(code: "internal", message: error.localizedDescription)
+      proposal.state = fault.outcomeMayBeUnknown ? .uncertain : .rejected
+      proposal.failure = fault
+      do {
+        try await privateStore.save(proposal)
+        proposals = try await privateStore.proposals(binding: proposal.binding)
+      } catch {
+        notice =
+          "The original proposal remains durable, but its result could not be saved: \(error.localizedDescription). Do not submit a replacement."
+        throw error
+      }
+      if proposal.state == .uncertain {
+        notice =
+          "Outcome unknown. Original action \(proposal.id) was retained; do not send a replacement."
+      }
+      throw fault
+    }
+  }
+}

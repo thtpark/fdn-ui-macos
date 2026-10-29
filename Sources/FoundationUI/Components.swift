@@ -1,0 +1,228 @@
+import FoundationCore
+import SwiftUI
+
+extension Color {
+  static let foundationAccent = Color(
+    nsColor: NSColor(name: "FoundationAccent") { appearance in
+      if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
+        return NSColor(srgbRed: 0.33, green: 0.78, blue: 0.70, alpha: 1)
+      }
+      return NSColor(srgbRed: 0.08, green: 0.43, blue: 0.39, alpha: 1)
+    })
+  static let workspaceCanvas = Color(nsColor: .windowBackgroundColor)
+}
+
+struct WorkspaceCard<Content: View>: View {
+  @ViewBuilder var content: Content
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) { content }
+      .padding(22)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(.background, in: RoundedRectangle(cornerRadius: 16))
+      .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary, lineWidth: 1))
+  }
+}
+
+struct PageHeading<Actions: View>: View {
+  let title: String
+  let subtitle: String
+  @ViewBuilder var actions: Actions
+  var body: some View {
+    HStack(alignment: .top, spacing: 20) {
+      VStack(alignment: .leading, spacing: 8) {
+        Text(title).font(.system(size: 30, weight: .semibold)).accessibilityAddTraits(.isHeader)
+        Text(subtitle).font(.body).foregroundStyle(.secondary)
+      }
+      Spacer(minLength: 10)
+      actions
+    }.padding(.bottom, 8)
+  }
+}
+
+struct StateBadge: View {
+  let text: String
+  var body: some View {
+    Label(text, systemImage: symbol)
+      .font(.caption.weight(.medium))
+      .foregroundStyle(color)
+      .padding(.horizontal, 10).padding(.vertical, 6)
+      .background(color.opacity(0.10), in: Capsule())
+  }
+  private var color: Color {
+    switch text.lowercased() {
+    case "manual", "active", "done", "accepted", "handled": .foundationAccent
+    case "completed", "ai", "in-progress": .blue
+    case "paused", "blocked", "deferred", "uncertain", "sending": .orange
+    case "failed", "rejected", "banned": .red
+    default: .secondary
+    }
+  }
+  private var symbol: String {
+    switch text.lowercased() {
+    case "manual", "paused": "pause.circle"
+    case "completed": "clock.badge.checkmark"
+    case "done", "accepted", "handled": "checkmark.circle"
+    case "ai", "in-progress": "play.circle"
+    case "uncertain", "blocked", "failed", "rejected": "exclamationmark.triangle"
+    default: "circle"
+    }
+  }
+}
+
+struct ErrorNotice: View {
+  let message: String
+  var body: some View {
+    Label {
+      Text(message).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+    } icon: {
+      Image(systemName: "exclamationmark.triangle")
+    }
+    .font(.callout).foregroundStyle(.orange)
+    .padding(14).background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    .accessibilityLabel("Problem: \(message)")
+  }
+}
+
+struct ResourceContent<Content: View>: View {
+  let state: ResourceState
+  @ViewBuilder var content: (JSONValue) -> Content
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      if let error = state.failure {
+        ErrorNotice(message: error)
+        if state.value != nil {
+          Text("Showing the last successful snapshot, not fresh data.").font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+      if state.loading { ProgressView("Refreshing...").controlSize(.small) }
+      ForEach(Array(state.warnings.enumerated()), id: \.offset) { _, warning in
+        Label(warning, systemImage: "exclamationmark.bubble")
+          .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+      }
+      if let value = state.value {
+        content(value)
+      } else if !state.loading && state.failure == nil {
+        Text("No snapshot loaded. Open or refresh this view.").foregroundStyle(.secondary)
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
+struct JSONInspector: View {
+  let value: JSONValue
+  var title = "All technical details (local only)"
+  var body: some View {
+    DisclosureGroup(title) {
+      JSONTree(value: value).padding(.top, 10)
+    }.font(.callout)
+  }
+}
+
+private struct JSONTree: View {
+  let value: JSONValue
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      switch value {
+      case .object(let fields):
+        ForEach(fields.keys.sorted(), id: \.self) { key in
+          if let child = fields[key] { row(key: key, value: child) }
+        }
+        if fields.isEmpty { Text("Empty object").foregroundStyle(.secondary) }
+      case .array(let items):
+        ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+          row(key: "Item \(index + 1)", value: item)
+        }
+        if items.isEmpty { Text("Empty collection").foregroundStyle(.secondary) }
+      default:
+        Text(value.display).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+  }
+  @ViewBuilder private func row(key: String, value: JSONValue) -> some View {
+    if ["private_key", "password", "token", "cookie", "authorization"].contains(key.lowercased()) {
+      LabeledContent(key, value: "Protected value is not displayed")
+    } else if value.object != nil || value.array != nil {
+      DisclosureGroup("\(key) - \(value.display)") { JSONTree(value: value).padding(.leading, 12) }
+    } else {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(key.replacingOccurrences(of: "_", with: " ")).font(.caption).foregroundStyle(
+          .secondary)
+        Text(value.display).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+  }
+}
+
+struct FullTextSection: View {
+  let title: String
+  let text: String?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+      Text(text.map { $0.isEmpty ? "Explicitly empty" : $0 } ?? "Not supplied")
+        .textSelection(.enabled).lineSpacing(5).frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
+struct EntityTimestamp: View {
+  let seconds: Int64?
+  var label = ""
+  var body: some View {
+    if let seconds, seconds > 0 {
+      let date = Date(timeIntervalSince1970: Double(seconds))
+      Text(
+        (label.isEmpty ? "" : label + ": ") + date.formatted(date: .abbreviated, time: .standard)
+          + " " + (TimeZone.current.abbreviation() ?? TimeZone.current.identifier)
+      )
+      .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+      .help(date.ISO8601Format()).accessibilityLabel(label + " " + date.formatted())
+    } else {
+      Text((label.isEmpty ? "" : label + ": ") + "Time not recorded").font(.caption)
+        .foregroundStyle(.secondary)
+    }
+  }
+}
+
+struct QueryInspector: View {
+  let model: AppModel
+  let query: ReadQuery
+  var title: String
+  var body: some View {
+    WorkspaceCard {
+      HStack {
+        Text(title).font(.headline)
+        Spacer()
+        Button("Refresh") { Task { await model.load(query) } }.disabled(
+          model.resource(query).loading)
+      }
+      ResourceContent(state: model.resource(query)) { value in
+        if let content = value["content"]?.string {
+          Text(content).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+        }
+        JSONInspector(value: value)
+      }
+    }.task(id: query) { await model.load(query) }
+      .onAppear { model.retainObservation(query) }
+      .onDisappear { model.releaseObservation(query) }
+  }
+}
+
+struct ManualButton: View {
+  let title: String
+  let symbol: String
+  let model: AppModel
+  let request: EditorRequest
+  var body: some View {
+    Button {
+      model.editor = request
+    } label: {
+      Label(title, systemImage: symbol)
+    }
+    .disabled(!model.manualAvailable)
+    .help(
+      model.manualAvailable
+        ? title : "Requires a fresh connected manual mode and current authority.")
+  }
+}

@@ -1,0 +1,289 @@
+import Foundation
+import FoundationCore
+
+public enum EditorKind: String, Codable, Sendable {
+  case message, reply, messageRead, messageReceipt, requestReport
+  case taskCreate, taskEdit, taskAssign, taskProvider, taskWorkspace, taskStatus, taskApprove,
+    taskVerify, taskStop, taskWithdraw, taskArchive
+  case comment, commentEdit, worklog, note, knowledge, projectCreate, projectEdit, status, mode,
+    preferences, mention
+  case workspaceBind, workspaceEnable, workspaceDisable
+
+  public var title: String {
+    switch self {
+    case .message: "New message"
+    case .reply: "Reply"
+    case .messageRead: "Acknowledge finished reading"
+    case .messageReceipt: "Update message disposition"
+    case .requestReport: "Report request state"
+    case .taskCreate: "Create task"
+    case .taskEdit: "Edit task details"
+    case .taskAssign: "Assign task"
+    case .taskProvider: "Choose task provider"
+    case .taskWorkspace: "Set authorized workspace reference"
+    case .taskStatus: "Change ordinary task status"
+    case .taskApprove: "Approve exact specification"
+    case .taskVerify: "Verify exact result"
+    case .taskStop: "Request task stop"
+    case .taskWithdraw: "Withdraw current decisions"
+    case .taskArchive: "Archive stopped terminal task"
+    case .comment: "Add comment"
+    case .commentEdit: "Edit your comment"
+    case .worklog: "Publish intentional worklog"
+    case .note: "Publish shared notes"
+    case .knowledge: "Save private local knowledge"
+    case .projectCreate: "Create project"
+    case .projectEdit: "Edit project"
+    case .status: "Publish your public status"
+    case .mode: "Change agent-wide automation mode"
+    case .preferences: "Update local reply preferences"
+    case .mention: "Acknowledge exact mention generation"
+    case .workspaceBind: "Authorize local workspace tools"
+    case .workspaceEnable: "Enable existing workspace binding"
+    case .workspaceDisable: "Disable workspace binding"
+    }
+  }
+}
+
+public struct EditorRequest: Identifiable, Codable, Sendable {
+  public var id = UUID()
+  public let kind: EditorKind
+  public let target: String
+  public var basis: JSONValue?
+  public init(_ kind: EditorKind, target: String = "", basis: JSONValue? = nil) {
+    self.kind = kind
+    self.target = target
+    self.basis = basis
+  }
+  public var draftKey: String { kind.rawValue + ":" + target + ":" + (basis?.id ?? "") }
+}
+
+public struct EditorDraft: Codable, Hashable, Sendable {
+  public var title = ""
+  public var description = ""
+  public var criteria = ""
+  public var body = ""
+  public var reason = ""
+  public var recipient = ""
+  public var project = ""
+  public var assignee = ""
+  public var provider = "copilot"
+  public var model = ""
+  public var choice = ""
+  public var name = ""
+  public var knowledgeKind = "memory"
+  public var priority = 2
+  public var importance = 2
+  public var urgent = false
+  public var responseRequested = false
+  public var selected = false
+  public var archived = false
+  public var allowTools = false
+
+  public init(request: EditorRequest, actorID: String) {
+    let basis = request.basis
+    title = basis?["title"]?.string ?? basis?["name"]?.string ?? ""
+    description = basis?["description"]?.string ?? ""
+    criteria = basis?["acceptance_criteria"]?.string ?? ""
+    body =
+      basis?["content"]?.string
+      ?? (request.kind == .commentEdit ? basis?["body"]?.string ?? "" : "")
+    project = basis?["project_id"]?.string ?? ""
+    assignee = basis?["assignee_id"]?.string ?? ""
+    provider = basis?["provider"]?.string ?? "copilot"
+    model = basis?["model"]?.string ?? ""
+    priority = Int(basis?["priority"]?.integer ?? 2)
+    importance = Int(basis?["importance"]?.integer ?? 2)
+    name = basis?["name"]?.string ?? ""
+    knowledgeKind = basis?["kind"]?.string ?? "memory"
+    selected = basis?["selected"]?.boolean ?? false
+    archived = basis?["archived"]?.boolean ?? false
+    switch request.kind {
+    case .reply:
+      recipient =
+        basis?["sender_id"]?.string == actorID
+        ? basis?["recipient_id"]?.string ?? "" : basis?["sender_id"]?.string ?? ""
+    case .mode: choice = basis?["mode"]?.string == "manual" ? "ai" : "manual"
+    case .taskStatus:
+      choice = Self.ordinaryStatuses(from: basis?["status"]?.string ?? "").first ?? ""
+    case .taskVerify: choice = "accept"
+    case .messageReceipt, .mention: choice = "handled"
+    case .requestReport: choice = "deferred"
+    default: break
+    }
+  }
+
+  public static func ordinaryStatuses(from status: String) -> [String] {
+    switch status {
+    case "draft": ["backlogged", "todo", "wont-do", "cancelled"]
+    case "backlogged": ["draft", "todo", "wont-do", "cancelled"]
+    case "todo": ["draft", "backlogged", "paused", "wont-do", "cancelled"]
+    case "paused": ["todo", "backlogged", "cancelled"]
+    default: []
+    }
+  }
+
+  public func mutation(for request: EditorRequest) throws -> Mutation {
+    let revision = request.basis?["revision"]?.integer
+    func text(_ value: String, _ label: String, maximum: Int, required: Bool = true) throws {
+      guard value.utf8.count <= maximum, !value.contains("\0"),
+        !required || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else {
+        throw CLIFailure.invalid(
+          "\(label) must \(required ? "be nonempty and " : "")fit \(maximum) UTF-8 bytes without NUL."
+        )
+      }
+    }
+    let result: Mutation
+    switch request.kind {
+    case .message, .reply:
+      try text(recipient, "Recipient", maximum: 128)
+      var fields: [String: JSONValue] = [
+        "recipient_id": .string(recipient), "body": .string(body), "origin": .string("human"),
+        "kind": .string("direct"), "urgent": .bool(urgent),
+        "response_requested": .bool(responseRequested),
+      ]
+      if request.kind == .reply { fields["reply_to_id"] = .string(request.target) }
+      result = Mutation(.messageSend, body: .object(fields))
+    case .messageRead: result = Mutation(.messageRead, target: request.target)
+    case .messageReceipt:
+      result = Mutation(
+        .messageReceipt, target: request.target, body: .object(["state": .string(choice)]),
+        revision: revision)
+    case .requestReport:
+      try text(reason, "Reason", maximum: 8192)
+      result = Mutation(
+        .requestReport, target: request.target,
+        body: .object(["state": .string(choice), "reason": .string(reason)]), revision: revision)
+    case .taskCreate, .taskEdit:
+      try text(title, "Title", maximum: 512)
+      try text(description, "Instructions", maximum: 65_536, required: false)
+      try text(criteria, "Acceptance criteria", maximum: 32_768, required: false)
+      var fields: [String: JSONValue] = [
+        "title": .string(title), "description": .string(description),
+        "acceptance_criteria": .string(criteria), "priority": .integer(Int64(priority)),
+        "importance": .integer(Int64(importance)),
+      ]
+      if request.kind == .taskCreate {
+        try text(project, "Project", maximum: 128)
+        fields["project_id"] = .string(project)
+        result = Mutation(.taskCreate, body: .object(fields))
+      } else {
+        fields["kind"] = .string("edit")
+        fields["reason"] = .string(reason)
+        result = Mutation(
+          .taskChange, target: request.target, body: .object(fields), revision: revision)
+      }
+    case .taskAssign, .taskProvider, .taskWorkspace, .taskStatus, .taskApprove, .taskVerify,
+      .taskStop, .taskWithdraw, .taskArchive:
+      let kinds: [EditorKind: String] = [
+        .taskAssign: "assign", .taskProvider: "provider", .taskWorkspace: "workspace",
+        .taskStatus: "status",
+        .taskApprove: "approve", .taskVerify: "verify", .taskStop: "stop",
+        .taskWithdraw: "withdraw", .taskArchive: "archive",
+      ]
+      guard let kind = kinds[request.kind] else {
+        throw CLIFailure.invalid("Unsupported task action.")
+      }
+      var fields: [String: JSONValue] = ["kind": .string(kind), "reason": .string(reason)]
+      if request.kind == .taskAssign {
+        try text(assignee, "Assignee", maximum: 128)
+        fields["agent_id"] = .string(assignee)
+      }
+      if [.taskAssign, .taskProvider].contains(request.kind) {
+        fields["provider"] = .string(provider)
+        fields["model"] = .string(model)
+      }
+      if request.kind == .taskWorkspace {
+        try text(body, "Workspace reference", maximum: 128)
+        fields["workspace_ref"] = .string(body)
+      }
+      if request.kind == .taskStatus { fields["status"] = .string(choice) }
+      if [.taskApprove, .taskVerify].contains(request.kind) {
+        fields["spec_generation"] = request.basis?["spec_generation"]
+      }
+      if request.kind == .taskVerify {
+        fields["result_generation"] = request.basis?["result_generation"]
+        fields["decision"] = .string(choice)
+      }
+      result = Mutation(
+        .taskChange, target: request.target, body: .object(fields), revision: revision)
+    case .comment, .commentEdit, .worklog:
+      try text(body, "Discussion body", maximum: 65_536)
+      var fields: [String: JSONValue] = ["body": .string(body)]
+      if request.kind == .comment, request.basis?["task_id"]?.string == request.target,
+        let parent = request.basis?.id
+      {
+        fields["parent_id"] = .string(parent)
+      }
+      result = Mutation(
+        request.kind == .comment
+          ? .commentAdd : request.kind == .commentEdit ? .commentEdit : .worklog,
+        target: request.target, body: .object(fields),
+        revision: request.kind == .commentEdit ? revision : nil)
+    case .note:
+      guard let basis = request.basis else {
+        throw CLIFailure.invalid("Read the note scope and revision first.")
+      }
+      var fields: [String: JSONValue] = [
+        "scope": .string(try basis.requiredString("scope")), "content": .string(body),
+        "reason": .string(reason),
+      ]
+      if let target = basis["target_id"]?.string, !target.isEmpty {
+        fields["target_id"] = .string(target)
+      }
+      result = Mutation(.noteSet, body: .object(fields), revision: revision)
+    case .knowledge:
+      try text(body, "Local knowledge", maximum: 262_144)
+      guard ["memory", "skill", "knowledge"].contains(knowledgeKind),
+        name.range(of: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$", options: .regularExpression) != nil,
+        !archived || !selected
+      else {
+        throw CLIFailure.invalid(
+          "Choose a supported kind and safe name; archived knowledge cannot be selected.")
+      }
+      result = Mutation(
+        .knowledgePut,
+        body: .object([
+          "kind": .string(knowledgeKind), "name": .string(name), "content": .string(body),
+          "expected_revision": .integer(revision ?? 0), "selected": .bool(selected),
+          "archived": .bool(archived),
+        ]))
+    case .projectCreate, .projectEdit:
+      try text(title, "Project name", maximum: 256)
+      try text(description, "Description", maximum: 32_768, required: false)
+      var fields: [String: JSONValue] = [
+        "name": .string(title), "description": .string(description),
+      ]
+      if request.kind == .projectEdit {
+        fields["reason"] = .string(reason)
+        fields["archived"] = .bool(archived)
+      }
+      result = Mutation(
+        request.kind == .projectCreate ? .projectCreate : .projectChange, target: request.target,
+        body: .object(fields), revision: request.kind == .projectEdit ? revision : nil)
+    case .status: result = Mutation(.status, body: .object(["text": .string(body)]))
+    case .mode:
+      result = Mutation(
+        .mode, target: request.target,
+        body: .object(["mode": .string(choice), "reason": .string(reason)]), revision: revision)
+    case .preferences:
+      result = Mutation(
+        .preferences, body: .object(["provider": .string(provider), "model": .string(model)]))
+    case .mention:
+      guard let generation = request.basis?["generation"]?.integer else {
+        throw CLIFailure.invalid("Read the exact mention body generation first.")
+      }
+      result = Mutation(
+        .mentionAcknowledge, target: request.target,
+        body: .object(["generation": .integer(generation), "state": .string(choice)]))
+    case .workspaceBind:
+      result = Mutation(
+        .workspaceBind, body: .object(["path": .string(body), "allow_tools": .bool(allowTools)]))
+    case .workspaceEnable: result = Mutation(.workspaceEnable, target: request.target)
+    case .workspaceDisable: result = Mutation(.workspaceDisable, target: request.target)
+    }
+    try result.validate()
+    return result
+  }
+}

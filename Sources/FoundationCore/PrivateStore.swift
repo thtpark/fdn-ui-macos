@@ -1,0 +1,188 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+public struct Proposal: Codable, Identifiable, Hashable, Sendable {
+  public enum State: String, Codable, Sendable {
+    case prepared, sending, accepted, rejected, uncertain
+  }
+  public let id: String
+  public let binding: IdentityBinding
+  public let settings: ConnectionSettings
+  public let mutation: Mutation
+  public let draftKey: String?
+  public let createdAt: Date
+  public var state: State
+  public var result: JSONValue?
+  public var failure: CLIFailure?
+  public var warnings: [String]?
+
+  public init(
+    binding: IdentityBinding, settings: ConnectionSettings, mutation: Mutation,
+    draftKey: String? = nil
+  ) {
+    self.id = "ui_" + UUID().uuidString.lowercased()
+    self.binding = binding
+    self.settings = settings
+    self.mutation = mutation
+    self.draftKey = draftKey
+    self.createdAt = Date()
+    self.state = .prepared
+  }
+}
+
+public actor PrivateStore {
+  private let root: URL
+  public init(root: URL) { self.root = root }
+
+  public static var defaultRoot: URL {
+    FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Application Support/FoundationDesktop", isDirectory: true)
+  }
+
+  public func save(_ proposal: Proposal) throws {
+    guard proposal.id.range(of: "^ui_[0-9a-f-]{36}$", options: .regularExpression) != nil else {
+      throw CLIFailure.invalid("Invalid local proposal identifier.")
+    }
+    try write(JSONEncoder().encode(proposal), name: "proposal_\(proposal.id).json")
+  }
+
+  public func proposals(binding: IdentityBinding) throws -> [Proposal] {
+    try ensureDirectory()
+    return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+      .filter { $0.lastPathComponent.hasPrefix("proposal_ui_") && $0.pathExtension == "json" }
+      .map { try JSONDecoder().decode(Proposal.self, from: read($0)) }
+      .filter { $0.binding == binding }
+      .sorted { $0.createdAt > $1.createdAt }
+  }
+
+  public func saveDraft(_ value: JSONValue, key: String, binding: IdentityBinding) throws {
+    try write(value.encoded(), name: draftName(key, binding))
+  }
+  public func draft(key: String, binding: IdentityBinding) throws -> JSONValue? {
+    try ensureDirectory()
+    let url = root.appendingPathComponent(try draftName(key, binding))
+    var info = stat()
+    if lstat(url.path, &info) != 0 {
+      if errno == ENOENT { return nil }
+      throw fileError("Inspect draft")
+    }
+    return try JSONDecoder().decode(JSONValue.self, from: read(url))
+  }
+  public func deleteDraft(key: String, binding: IdentityBinding) throws {
+    let url = root.appendingPathComponent(try draftName(key, binding))
+    try ensureDirectory()
+    if unlink(url.path) != 0 && errno != ENOENT { throw fileError("Remove saved draft") }
+  }
+  private func draftName(_ key: String, _ binding: IdentityBinding) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let bytes = try encoder.encode(binding) + Data(key.utf8)
+    return "draft_" + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() + ".json"
+  }
+
+  private func ensureDirectory() throws {
+    var info = stat()
+    if lstat(root.path, &info) != 0 {
+      guard errno == ENOENT else { throw fileError("Inspect private app directory") }
+      try FileManager.default.createDirectory(
+        at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      guard lstat(root.path, &info) == 0 else { throw fileError("Inspect created app directory") }
+    }
+    guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(), info.st_mode & 0o777 == 0o700
+    else {
+      throw CLIFailure(
+        code: "permission-denied",
+        message:
+          "The app data directory must be a real owner-only directory (0700). It was not adopted or chmodded."
+      )
+    }
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    var directory = root
+    try directory.setResourceValues(values)
+  }
+
+  private func read(_ url: URL) throws -> Data {
+    let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+    guard fd >= 0 else { throw fileError("Open private record") }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0 else { throw fileError("Inspect private record") }
+    guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(), info.st_mode & 0o777 == 0o600,
+      info.st_size <= 4 * 1024 * 1024
+    else {
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "Private records must be bounded, owner-only regular files (0600), not links.")
+    }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+    guard let data = try handle.readToEnd() else { return Data() }
+    guard data.count <= 4 * 1024 * 1024 else {
+      throw CLIFailure.invalid("Private record exceeded 4 MiB.")
+    }
+    return data
+  }
+
+  private func write(_ data: Data, name: String) throws {
+    try ensureDirectory()
+    guard data.count <= 4 * 1024 * 1024 else {
+      throw CLIFailure.invalid("Private record exceeded 4 MiB.")
+    }
+    let destination = root.appendingPathComponent(name)
+    var info = stat()
+    if lstat(destination.path, &info) == 0 {
+      guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+        info.st_mode & 0o777 == 0o600
+      else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Refusing to overwrite an unsafe private record.")
+      }
+    } else if errno != ENOENT {
+      throw fileError("Inspect private destination")
+    }
+    let temporary = root.appendingPathComponent(".write-\(UUID().uuidString)")
+    let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { throw fileError("Create private record") }
+    var descriptor: Int32? = fd
+    do {
+      try data.withUnsafeBytes { bytes in
+        guard let base = bytes.baseAddress else {
+          throw CLIFailure.invalid("Refusing to persist an empty private record.")
+        }
+        var offset = 0
+        while offset < bytes.count {
+          let count = Darwin.write(
+            fd, base.advanced(by: offset), bytes.count - offset)
+          if count < 0 && errno == EINTR { continue }
+          guard count > 0 else { throw fileError("Write private record") }
+          offset += count
+        }
+      }
+      guard fsync(fd) == 0 else { throw fileError("Persist private record") }
+      let closed = close(fd)
+      descriptor = nil
+      guard closed == 0 else { throw fileError("Close private record") }
+      guard rename(temporary.path, destination.path) == 0 else {
+        throw fileError("Commit private record")
+      }
+      let directory = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+      guard directory >= 0 else { throw fileError("Open app directory for persistence") }
+      let synced = fsync(directory)
+      close(directory)
+      guard synced == 0 else { throw fileError("Persist app directory") }
+    } catch {
+      if let descriptor { close(descriptor) }
+      if unlink(temporary.path) != 0 && errno != ENOENT {
+        throw CLIFailure(
+          code: "storage",
+          message: "Private record write failed and its exact temporary file could not be removed.")
+      }
+      throw error
+    }
+  }
+
+  private func fileError(_ action: String) -> CLIFailure {
+    .init(code: "storage", message: "\(action) failed: \(String(cString: strerror(errno))).")
+  }
+}

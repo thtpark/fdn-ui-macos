@@ -1,0 +1,417 @@
+import Foundation
+
+public struct ReadQuery: Codable, Hashable, Sendable {
+  public enum Kind: String, Codable, CaseIterable, Sendable {
+    case version, help, status, identity, work, agents, agent, projects, project, tasks, task,
+      taskHistory, runs
+    case discussion, entry, inbox, message, messageHistory, thread, threadPage, messageDiagnostics,
+      mentions, note, noteHistory,
+      noteContext
+    case knowledge, knowledgeItem, knowledgeHistory, workspaces, inventory, inventoryRefresh,
+      preferences, provider
+    case sessions, session, grants, grant, screens, devices, diagnostics, operation, upgrade,
+      configuration, guides, guide, doctor, events
+  }
+
+  public var kind: Kind
+  public var id: String
+  public var scope: String
+  public var project: String
+  public var assignee: String
+  public var status: String
+  public var cursor: String
+  public var archived: Bool
+  public var urgent: Bool
+  public var folder: String
+  public var state: String
+  public var peer: String
+  public var limit: Int
+
+  public init(
+    _ kind: Kind, id: String = "", scope: String = "", project: String = "", assignee: String = "",
+    status: String = "", cursor: String = "", archived: Bool = false, urgent: Bool = false,
+    folder: String = "received", state: String = "all", peer: String = "", limit: Int = 50
+  ) {
+    self.kind = kind
+    self.id = id
+    self.scope = scope
+    self.project = project
+    self.assignee = assignee
+    self.status = status
+    self.cursor = cursor
+    self.archived = archived
+    self.urgent = urgent
+    self.folder = folder
+    self.state = state
+    self.peer = peer
+    self.limit = limit
+  }
+
+  public var isPaged: Bool {
+    [.tasks, .inbox, .messageHistory, .threadPage, .discussion, .mentions, .events].contains(kind)
+  }
+
+  public var subscribable: Bool {
+    ![.provider, .inventoryRefresh, .doctor, .version, .help].contains(kind)
+  }
+
+  public init(observed value: JSONValue) throws {
+    guard let name = value["kind"]?.string, let kind = Kind(rawValue: name) else {
+      throw CLIFailure.protocolError("Unknown observer resource kind.")
+    }
+    self.init(
+      kind, id: value["id"]?.string ?? "", scope: value["scope"]?.string ?? "",
+      project: value["project"]?.string ?? "", assignee: value["assignee"]?.string ?? "",
+      status: value["status"]?.string ?? "", cursor: value["cursor"]?.string ?? "",
+      archived: value["archived"]?.boolean ?? false, urgent: value["urgent"]?.boolean ?? false,
+      folder: value["folder"]?.string ?? "received", state: value["state"]?.string ?? "all",
+      peer: value["peer"]?.string ?? "", limit: Int(value["limit"]?.integer ?? 50))
+  }
+
+  public func arguments() throws -> [String] {
+    func entity(_ prefix: [String]) throws -> [String] {
+      guard !id.isEmpty, !id.hasPrefix("-"), !id.contains("\0") else {
+        throw CLIFailure.invalid("Choose a valid item ID.")
+      }
+      return prefix + [id]
+    }
+    var args: [String]
+    guard (1...200).contains(limit) else { throw CLIFailure.invalid("Page size must be 1-200.") }
+    switch kind {
+    case .version: return ["--version"]
+    case .help: return ["help"]
+    case .status: return ["status"]
+    case .identity: return ["agent", "identity"]
+    case .work: return ["work", "status"]
+    case .agents: return ["agent", "list"]
+    case .agent: return try entity(["agent", "show"])
+    case .projects: return ["project", "list"]
+    case .project: return try entity(["project", "show"])
+    case .tasks:
+      args = ["task", "list"]
+      if !project.isEmpty { args += ["--project", project] }
+      if !assignee.isEmpty { args += ["--assignee", assignee] }
+      if !status.isEmpty { args += ["--status", status] }
+      if archived { args += ["--include-archived"] }
+    case .task: return try entity(["task", "show"])
+    case .taskHistory: return try entity(["task", "history"])
+    case .runs: return try entity(["task", "runs"])
+    case .discussion: args = try entity(["discussion", "list"])
+    case .entry: return try entity(["discussion", "show"])
+    case .inbox:
+      args = ["message", "inbox"]
+      if urgent { args += ["--urgent"] }
+    case .message: return try entity(["message", "show"])
+    case .messageHistory:
+      args = ["message", "list", "--folder", folder, "--state", state]
+      if !peer.isEmpty { args += ["--peer", peer] }
+    case .threadPage: args = try entity(["message", "thread-page"])
+    case .thread: return try entity(["message", "thread"])
+    case .messageDiagnostics: return try entity(["message", "diagnose"])
+    case .mentions: args = ["mention", "list"]
+    case .note, .noteHistory:
+      guard ["company", "project", "agent"].contains(scope) else {
+        throw CLIFailure.invalid("Choose a note scope.")
+      }
+      args = ["note", kind == .note ? "show" : "history", scope]
+      if scope != "company" { return try entity(args) }
+      guard id.isEmpty else { throw CLIFailure.invalid("Company notes have no target ID.") }
+      return args
+    case .noteContext:
+      return ["note", "context"] + (project.isEmpty ? [] : ["--project", project])
+    case .knowledge: return ["knowledge", "list"] + (archived ? ["--include-archived"] : [])
+    case .knowledgeItem: return try entity(["knowledge", "show"])
+    case .knowledgeHistory: return try entity(["knowledge", "history"])
+    case .workspaces: return ["workspace", "list"]
+    case .inventory: return ["inventory", "show"]
+    case .inventoryRefresh: return ["inventory", "refresh"]
+    case .preferences: return ["preferences", "show"]
+    case .provider: return ["provider", "status"]
+    case .sessions: return ["session", "list"]
+    case .session: return try entity(["session", "show"])
+    case .grants: return ["assistance", "list"]
+    case .grant: return try entity(["assistance", "show"])
+    case .screens: return ["screen", "list"]
+    case .devices: return ["device", "list"]
+    case .diagnostics: return try entity(["agent", "diagnose"])
+    case .operation: return try entity(["agent", "operation"])
+    case .upgrade: return ["upgrade", "status"]
+    case .configuration: return ["config", "show"]
+    case .guides: return ["guide", "list"]
+    case .guide: return try entity(["guide", "show"])
+    case .doctor: return ["doctor"]
+    case .events:
+      args = ["watch", "--once"]
+      if !project.isEmpty { args += ["--project", project] }
+    }
+    args += ["--limit", String(limit)]
+    if !cursor.isEmpty { args += [kind == .events ? "--since" : "--cursor", cursor] }
+    return args
+  }
+
+  public func validate(_ data: JSONValue) throws {
+    if isPaged {
+      guard data["items"]?.array != nil,
+        data["next_cursor"] == nil || data["next_cursor"]?.string != nil
+      else {
+        throw CLIFailure.protocolError("The CLI did not return a valid items/next_cursor page.")
+      }
+    }
+    let arrayKinds: [Kind] = [
+      .agents, .projects, .taskHistory, .runs, .thread, .noteHistory, .noteContext, .knowledge,
+      .knowledgeHistory, .workspaces, .sessions, .grants, .screens, .devices,
+    ]
+    if arrayKinds.contains(kind), data.array == nil {
+      throw CLIFailure.protocolError(
+        "Expected an array for \(kind.rawValue), not an empty fallback.")
+    }
+    let records = isPaged ? data["items"]?.array ?? [] : data.array ?? [data]
+    for record in records {
+      if [.tasks, .task].contains(kind) {
+        _ = try record.requiredString("id")
+        _ = try record.requiredString("title")
+        _ = try record.requiredString("project_id")
+        _ = try record.requiredString("status")
+        guard try record.requiredInteger("revision") > 0 else {
+          throw CLIFailure.protocolError("Task revision must be positive.")
+        }
+        if [.entry, .discussion].contains(kind) {
+          _ = try record.requiredString("id")
+          _ = try record.requiredString("task_id")
+          _ = try record.requiredString("author_id")
+          guard ["comment", "worklog"].contains(record["kind"]?.string ?? ""),
+            record["body"]?.string != nil,
+            try record.requiredInteger("revision") > 0,
+            try record.requiredInteger("generation") > 0,
+            try record.requiredInteger("created_at") > 0,
+            kind == .entry ? record.id == id : record["task_id"]?.string == id
+          else { throw CLIFailure.protocolError("The discussion entry is incomplete.") }
+        }
+      }
+      if [.inbox, .message, .messageHistory, .thread, .threadPage].contains(kind) {
+        _ = try record.requiredString("id")
+        _ = try record.requiredString("sender_id")
+        _ = try record.requiredString("recipient_id")
+        guard record["body"]?.string != nil else {
+          throw CLIFailure.protocolError("Message body is missing.")
+        }
+      }
+      if [.agents, .agent].contains(kind) { _ = try AgentSnapshot(record) }
+      if [.projects, .project].contains(kind) {
+        _ = try record.requiredString("id")
+        _ = try record.requiredString("name")
+      }
+    }
+    if kind == .note {
+      _ = try data.requiredString("scope")
+      guard data["content"]?.string != nil, try data.requiredInteger("revision") >= 0 else {
+        throw CLIFailure.protocolError(
+          "A note must contain explicit content and a nonnegative revision.")
+      }
+    }
+    if kind == .status {
+      guard let agent = data["agent"] else {
+        throw CLIFailure.protocolError("Status is missing its authoritative agent.")
+      }
+      _ = try AgentSnapshot(agent)
+    }
+    if kind == .identity { _ = try IdentityBinding(data) }
+  }
+}
+
+public struct Mutation: Codable, Hashable, Sendable {
+  public enum Kind: String, Codable, Sendable {
+    case taskCreate, taskChange, commentAdd, commentEdit, worklog, messageSend, messageRead,
+      messageReceipt
+    case projectCreate, projectChange, noteSet, knowledgePut, status, mode, preferences,
+      mentionAcknowledge, requestReport
+    case workspaceBind, workspaceEnable, workspaceDisable
+  }
+  public let kind: Kind
+  public let target: String
+  public let body: JSONValue
+  public let revision: Int64?
+
+  public init(
+    _ kind: Kind, target: String = "", body: JSONValue = .object([:]), revision: Int64? = nil
+  ) {
+    self.kind = kind
+    self.target = target
+    self.body = body
+    self.revision = revision
+  }
+  public var exactReplaySupported: Bool {
+    ![.knowledgePut, .preferences, .workspaceBind, .workspaceEnable, .workspaceDisable].contains(
+      kind)
+  }
+  public var isPause: Bool { kind == .mode && body["mode"]?.string == "manual" }
+
+  public func arguments() throws -> [String] {
+    let prefix: [String]
+    var needsTarget = false
+    var input = true
+    switch kind {
+    case .taskCreate: prefix = ["task", "create"]
+    case .taskChange:
+      prefix = ["task", "change"]
+      needsTarget = true
+    case .commentAdd:
+      prefix = ["comment", "add"]
+      needsTarget = true
+    case .commentEdit:
+      prefix = ["comment", "edit"]
+      needsTarget = true
+    case .worklog:
+      prefix = ["worklog", "add"]
+      needsTarget = true
+    case .messageSend: prefix = ["message", "send"]
+    case .messageRead:
+      prefix = ["message", "read"]
+      needsTarget = true
+      input = false
+    case .messageReceipt:
+      prefix = ["message", "receipt"]
+      needsTarget = true
+    case .projectCreate: prefix = ["project", "create"]
+    case .projectChange:
+      prefix = ["project", "change"]
+      needsTarget = true
+    case .noteSet: prefix = ["note", "set"]
+    case .knowledgePut: prefix = ["knowledge", "put"]
+    case .status: prefix = ["agent", "status"]
+    case .mode:
+      prefix = ["agent", "mode"]
+      needsTarget = true
+    case .preferences: prefix = ["preferences", "set"]
+    case .mentionAcknowledge:
+      prefix = ["mention", "acknowledge"]
+      needsTarget = true
+    case .requestReport:
+      prefix = ["message", "request-report"]
+      needsTarget = true
+    case .workspaceBind:
+      guard let path = body["path"]?.string, path.hasPrefix("/"),
+        body["allow_tools"]?.boolean == true
+      else {
+        throw CLIFailure.invalid(
+          "Workspace binding requires an absolute owned folder and explicit tool permission.")
+      }
+      return ["workspace", "bind", "--path", path, "--allow-tools"]
+    case .workspaceEnable:
+      prefix = ["workspace", "enable"]
+      needsTarget = true
+      input = false
+    case .workspaceDisable:
+      prefix = ["workspace", "disable"]
+      needsTarget = true
+      input = false
+    }
+    if needsTarget && (target.isEmpty || target.hasPrefix("-") || target.contains("\0")) {
+      throw CLIFailure.invalid("A valid target ID is required.")
+    }
+    return prefix + (needsTarget ? [target] : []) + (input ? ["--input", "-"] : [])
+  }
+
+  public func validate() throws {
+    _ = try arguments()
+    guard body.object != nil, (revision ?? 0) >= 0 else {
+      throw CLIFailure.invalid("Invalid mutation or revision.")
+    }
+    guard try body.encoded().count <= 1_048_576 else {
+      throw CLIFailure.invalid("The CLI input exceeds 1 MiB.")
+    }
+    let needsRevision: [Kind] = [
+      .taskChange, .commentEdit, .messageReceipt, .projectChange, .noteSet, .mode, .requestReport,
+    ]
+    if needsRevision.contains(kind), revision == nil {
+      throw CLIFailure.invalid("Read and review the current revision before editing.")
+    }
+    if kind == .noteSet {
+      guard let content = body["content"]?.string, content.utf8.count <= 65_536,
+        !content.contains("\0")
+      else {
+        throw CLIFailure.invalid(
+          "Notes require explicit content, up to 65,536 UTF-8 bytes without NUL.")
+      }
+    }
+    if kind == .messageSend {
+      guard let content = body["body"]?.string,
+        !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        content.utf8.count <= 32_768, !content.contains("\0")
+      else {
+        throw CLIFailure.invalid("Messages require 1-32,768 UTF-8 bytes without NUL.")
+      }
+      guard body["origin"]?.string == "human", body["kind"]?.string == "direct" else {
+        throw CLIFailure.invalid(
+          "The human composer sends direct messages, not protected controls.")
+      }
+    }
+    if kind == .status {
+      guard let text = body["text"]?.string, text.unicodeScalars.count <= 160,
+        !text.contains("\n"), !text.contains("\r"), !text.contains("\0")
+      else {
+        throw CLIFailure.invalid("Public status must be one line, up to 160 Unicode characters.")
+      }
+    }
+    if [.taskChange, .projectChange, .noteSet, .mode].contains(kind) {
+      guard let reason = body["reason"]?.string,
+        !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        reason.utf8.count <= 8192, !reason.contains("\0")
+      else {
+        throw CLIFailure.invalid(
+          "Provide an intentional nonempty change reason (at most 8,192 UTF-8 bytes).")
+      }
+    }
+    if kind == .taskChange {
+      guard let change = body["kind"]?.string,
+        [
+          "edit", "assign", "provider", "workspace", "status", "approve", "verify", "stop",
+          "withdraw", "archive",
+        ].contains(change)
+      else {
+        throw CLIFailure.invalid("Unsupported task action.")
+      }
+      if change == "status",
+        ["in-progress", "completed", "done"].contains(body["status"]?.string ?? "")
+      {
+        throw CLIFailure.invalid(
+          "Execution/completion/acceptance cannot be synthesized by a status edit.")
+      }
+    }
+  }
+}
+
+public struct Invocation: Sendable {
+  public let settings: ConnectionSettings
+  public let arguments: [String]
+  public let input: Data
+  public let timeout: Int
+  public let streaming: Bool
+
+  public init(
+    settings: ConnectionSettings, command: [String], input: Data = Data(), timeout: Int = 30,
+    operationID: String? = nil, revision: Int64? = nil, streaming: Bool = false
+  ) throws {
+    try settings.validate()
+    guard (1...300).contains(timeout), input.count <= 1_048_576 else {
+      throw CLIFailure.invalid("Invalid timeout/input limit.")
+    }
+    var prefix = ["--json", "--non-interactive", "--timeout", String(timeout)]
+    if !settings.configuration.isEmpty { prefix += ["--config", settings.configuration] }
+    if let operationID {
+      guard
+        operationID.range(of: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$", options: .regularExpression)
+          != nil
+      else {
+        throw CLIFailure.invalid("Invalid operation ID.")
+      }
+      prefix += ["--operation-id", operationID]
+    }
+    if let revision { prefix += ["--expected-rev", String(revision)] }
+    self.settings = settings
+    self.arguments = prefix + command
+    self.input = input
+    self.timeout = timeout
+    self.streaming = streaming
+  }
+}

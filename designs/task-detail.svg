@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="960" viewBox="0 0 1440 960" role="img" aria-labelledby="title description">
+  <title id="title">Foundation macOS task detail and manual editing design</title>
+  <desc id="description">Static task screen showing complete-detail navigation, instructions, criteria, a manual comment composer and a draft task editor with reason and basis revision. Completed is explicitly awaiting verification. All data is fictional.</desc>
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill: #203244; }
+      .title { font-size: 29px; font-weight: 650; letter-spacing: -0.7px; }
+      .heading { font-size: 18px; font-weight: 600; }
+      .body { font-size: 15px; }
+      .small { font-size: 13px; }
+      .muted { fill: #607184; }
+      .label { font-size: 11px; font-weight: 650; letter-spacing: 1.1px; fill: #657587; }
+      .nav { font-size: 14px; fill: #516173; }
+      .link { fill: #116c65; font-size: 13px; font-weight: 600; }
+      .card { fill: #ffffff; stroke: #dee5ec; }
+      .input { fill: #fbfcfe; stroke: #d6dfe8; }
+      .rule { stroke: #e7ecf1; }
+    </style>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#203244" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+  <rect width="1440" height="960" fill="#eaf0f4"/>
+  <text x="24" y="31" class="label">02 / TASK DETAILS + MANUAL INPUT</text>
+  <text x="1416" y="31" text-anchor="end" class="small muted">DESIGN DRAFT / CONTENT FIRST, FULL DETAILS AVAILABLE</text>
+  <rect x="20" y="58" width="1400" height="864" rx="16" fill="#f3f6f9" filter="url(#shadow)"/>
+  <path d="M36 58H1404Q1420 58 1420 74V102H20V74Q20 58 36 58Z" fill="#f8fafc"/>
+  <circle cx="44" cy="80" r="6" fill="#ed6a5e"/>
+  <circle cx="64" cy="80" r="6" fill="#f4bf50"/>
+  <circle cx="84" cy="80" r="6" fill="#61c454"/>
+  <text x="116" y="85" class="small" font-weight="600">Foundation</text>
+  <text x="1396" y="85" text-anchor="end" class="small muted">Local agent-cli / Mira / manual</text>
+  <path d="M20 102H228V922H36Q20 922 20 906Z" fill="#fafbfd"/>
+  <path d="M228 102V922" stroke="#dfe6ed"/>
+  <rect x="42" y="126" width="32" height="32" rx="10" fill="#16776e"/>
+  <text x="58" y="148" text-anchor="middle" style="fill:#fff;font-size:21px;font-weight:650">F</text>
+  <text x="86" y="140" class="body" font-weight="650">Mira</text>
+  <text x="86" y="158" class="small muted">Founder / this Mac</text>
+  <text x="42" y="202" class="label">WORKSPACE</text>
+  <text x="46" y="243" class="nav">Overview</text>
+  <text x="46" y="286" class="nav">Inbox</text>
+  <rect x="32" y="305" width="184" height="36" rx="8" fill="#e6f2ef"/>
+  <rect x="46" y="317" width="12" height="12" rx="2" fill="#16776e"/>
+  <text x="70" y="328" class="nav" style="fill:#116c65;font-weight:600">Tasks</text>
+  <text x="46" y="370" class="nav">Projects</text>
+  <text x="46" y="412" class="nav">Agents</text>
+  <text x="46" y="454" class="nav">Notes</text>
+  <text x="46" y="496" class="nav">Activity &amp; mentions</text>
+  <text x="42" y="540" class="label">THIS COMPUTER</text>
+  <text x="46" y="574" class="nav">Local knowledge</text>
+  <text x="46" y="616" class="nav">Workspaces &amp; inventory</text>
+  <text x="46" y="658" class="nav">Providers &amp; preferences</text>
+  <text x="42" y="700" class="label">INSPECT</text>
+  <text x="46" y="734" class="nav">Sessions &amp; assistance</text>
+  <text x="46" y="776" class="nav">Founder devices</text>
+  <text x="46" y="818" class="nav">Diagnostics</text>
+  <text x="46" y="860" class="nav">Help &amp; connection</text>
+  <path d="M32 878H216" class="rule"/>
+  <circle cx="46" cy="900" r="4" fill="#16776e"/>
+  <text x="58" y="905" class="small muted">Connected / manual</text>
+  <text x="260" y="133" class="small muted">Tasks / Fieldwork / Task detail</text>
+  <text x="260" y="176" class="title">Polish the onboarding flow</text>
+  <text x="260" y="203" class="body muted">Keep instructions, discussion, decisions and evidence together.</text>
+  <rect x="1260" y="146" width="128" height="36" rx="8" fill="#16776e"/>
+  <text x="1324" y="169" text-anchor="middle" class="small" style="fill:#fff;font-weight:600">Edit details</text>
+  <rect x="260" y="222" width="102" height="27" rx="13" fill="#eaf0fb"/>
+  <text x="311" y="240" text-anchor="middle" class="small" style="fill:#375d99">Completed</text>
+  <text x="376" y="241" class="body muted">Awaiting independent verification</text>
+  <text x="1388" y="241" text-anchor="end" class="small muted">Spec 7 / Result 2 / Revision 12</text>
+  <path d="M260 296H1388" stroke="#dfe6ed"/>
+  <text x="260" y="280" class="body" style="fill:#116c65;font-weight:650">Overview</text>
+  <path d="M260 295H332" stroke="#16776e" stroke-width="3"/>
+  <text x="372" y="280" class="body muted">Discussion</text>
+  <text x="498" y="280" class="body muted">Runs &amp; result</text>
+  <text x="648" y="280" class="body muted">History</text>
+  <text x="750" y="280" class="body muted">Technical details</text>
+  <rect x="260" y="318" width="686" height="186" rx="12" class="card"/>
+  <text x="284" y="349" class="label">INSTRUCTIONS</text>
+  <text x="284" y="386" class="body">Make the first project experience clear and welcoming.</text>
+  <text x="284" y="412" class="body">Explain what the agent needs before work can begin, keep</text>
+  <text x="284" y="438" class="body">manual input easy to find, and preserve the full task context.</text>
+  <path d="M284 460H922" class="rule"/>
+  <text x="284" y="485" class="small muted">Assigned: Mira / Provider: Copilot / Workspace: authorized local ref</text>
+  <rect x="260" y="524" width="686" height="153" rx="12" class="card"/>
+  <text x="284" y="555" class="label">ACCEPTANCE CRITERIA</text>
+  <circle cx="290" cy="585" r="3" fill="#16776e"/>
+  <text x="306" y="590" class="body">Show empty, loading and blocked states explicitly.</text>
+  <circle cx="290" cy="614" r="3" fill="#16776e"/>
+  <text x="306" y="619" class="body">Keep all existing project and task information reachable.</text>
+  <circle cx="290" cy="643" r="3" fill="#16776e"/>
+  <text x="306" y="648" class="body">Verify the exact result through an independent reviewer.</text>
+  <rect x="260" y="697" width="686" height="188" rx="12" class="card"/>
+  <text x="284" y="729" class="heading">Add a comment</text>
+  <text x="922" y="728" text-anchor="end" class="small muted">Manual input</text>
+  <rect x="284" y="748" width="638" height="71" rx="8" class="input"/>
+  <text x="300" y="775" class="body">Please check the empty-state copy before accepting the result.</text>
+  <text x="300" y="801" class="small muted">Mention an agent with @{Name}; comments are shared task discussion.</text>
+  <text x="284" y="853" class="small muted">Local draft / not published</text>
+  <rect x="766" y="833" width="156" height="34" rx="8" fill="#16776e"/>
+  <text x="844" y="855" text-anchor="middle" class="small" style="fill:#fff;font-weight:600">Add comment</text>
+  <rect x="970" y="318" width="418" height="567" rx="12" fill="#fff" stroke="#c5d9d4" filter="url(#shadow)"/>
+  <text x="994" y="351" class="heading">Edit details</text>
+  <rect x="1288" y="332" width="76" height="24" rx="12" fill="#e6f2ef"/>
+  <text x="1326" y="349" text-anchor="middle" font-size="12" style="fill:#116c65">Draft</text>
+  <text x="994" y="384" class="small muted">Title</text>
+  <rect x="994" y="395" width="370" height="38" rx="7" class="input"/>
+  <text x="1008" y="419" class="body">Polish the onboarding flow</text>
+  <text x="994" y="462" class="small muted">Instructions</text>
+  <rect x="994" y="473" width="370" height="79" rx="7" class="input"/>
+  <text x="1008" y="499" class="small">Make the first project experience clear.</text>
+  <text x="1008" y="522" class="small">Preserve every detail and manual input.</text>
+  <text x="994" y="581" class="small muted">Acceptance criteria</text>
+  <rect x="994" y="592" width="370" height="62" rx="7" class="input"/>
+  <text x="1008" y="618" class="small">Explicit empty/loading/blocked states.</text>
+  <text x="1008" y="640" class="small">Independent verification of the result.</text>
+  <text x="994" y="684" class="small muted">Reason for this change</text>
+  <rect x="994" y="695" width="370" height="54" rx="7" class="input"/>
+  <text x="1008" y="723" class="small">Incorporate the agreed review feedback.</text>
+  <text x="994" y="777" class="small muted">Based on revision 12. Scope edits invalidate</text>
+  <text x="994" y="797" class="small muted">previous approval; changes are not auto-saved.</text>
+  <rect x="994" y="822" width="104" height="38" rx="8" class="card"/>
+  <text x="1046" y="846" text-anchor="middle" class="small">Cancel</text>
+  <rect x="1178" y="822" width="186" height="38" rx="8" fill="#16776e"/>
+  <text x="1271" y="846" text-anchor="middle" class="small" style="fill:#fff;font-weight:600">Review &amp; save changes</text>
+  <text x="260" y="910" class="small muted">Manual mode is necessary, not sufficient. Current authority, revisions and independent verification still apply.</text>
+  <text x="24" y="947" class="small muted">Static UI draft. Fictional task and draft text. No task, comment, approval or verification has been submitted.</text>
+</svg>

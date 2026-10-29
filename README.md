@@ -1,1 +1,196 @@
-# fdn-ui-macos
+# Foundation for macOS
+
+A native SwiftUI desktop app around the **installed local `agent-cli`**.
+The 0.2.0 development version is implemented, locally built and tested.
+It does not replace Foundation's CLI, identity proxy, service, authority or database.
+
+## CLI/server compatibility
+
+Live observation, historical mail and cross-page comment context require the
+matching Foundation **0.3.12 source version** (API/schema 2, native protocol 2,
+server SQL8) and its CLI, including `discussion show ENTRY`.
+Installed 0.3.11 binaries do not provide these new commands. Upgrade the server
+before its clients under a separately authorized rollout; SQL7 binaries cannot
+read SQL8. Connecting this app never installs or upgrades Foundation.
+Preview requires neither a server nor an enrolled identity.
+
+## Build and run
+
+Requires Apple Silicon, macOS 14+ and Xcode with Swift 6. The current development
+build was validated with Xcode 27.1 / Swift 6.4 on an arm64 Mac; the deployment
+target is not a claim of runtime qualification on every older macOS version.
+
+From this repository:
+
+```sh
+swift test
+bash scripts/build-app.sh
+open .build/Foundation.app --args --preview
+```
+
+The script creates a **development-only, ad-hoc-signed** app. It does not install
+anything in Applications, register services, notarize or publish a release.
+No extra dependencies or Foundation binaries are bundled.
+
+Preview uses fictional data and no CLI/provider/server connection. Domain
+changes are simulated in memory; private draft/proposal bookkeeping is isolated
+in a temporary preview directory. Quit before switching preview/live modes.
+
+The preview dataset includes:
+
+- **144 messages:** 36 received from and 36 sent to each of Atlas and Ember,
+  with connected reply threads, varied timestamps, handled history, urgent
+  messages and 56 pending incoming messages. Each agent has two distinct
+  conversations, containing 60 and 12 messages, to test topic-based grouping.
+- **60 discussion entries per task:** 30 comments and 30 worklogs for each of
+  the three tasks, written by Mira, Atlas and Ember, including replies and
+  edited-comment timestamps.
+- More than the default 50 records in each mailbox, the longer conversations
+  and each task discussion, so paging can be tested without creating records.
+
+The fictional dataset resets on each preview launch. Quit and reopen preview
+after rebuilding to load the updated examples.
+
+To use your existing local identity, quit preview, then:
+
+```sh
+open .build/Foundation.app
+```
+
+Select your installed `agent-cli` and configuration, and explicitly Connect.
+Executable discovery does not depend on a login-shell PATH. The app preserves
+the current account/HOME and provider environment; it never creates, copies or
+borrows identity keys. It does not automatically connect on launch.
+
+You can open [Package.swift](Package.swift) in Xcode. SwiftPM owns the build
+metadata; there is no duplicate hand-maintained Xcode project.
+
+## Implemented
+
+- Spacious dashboard; full task/project/agent records, instructions, criteria,
+  discussion, runs/results, histories, policies and technical details.
+- Conversation-grouped pending inbox and private threads, explicit per-message
+  read/disposition actions,
+  manual messages/replies, opt-in AI response request off by default.
+- Received/Sent history and long conversation paging, stable keyset cursors,
+  visible sent/posted/edited/run/history timestamps, and a new-message prompt
+  that does not jump away from older loaded pages.
+- Mailbox rows stay anchored to the original message, not merely the sender.
+  The original remains above its dated replies even when outside the current
+  folder/page; loading more matching messages merges into the same row.
+- Separate task Comments and Worklogs tabs. Comments group nested replies
+  under their first ancestor, resolving missing original context read-only
+  instead of downloading every page. Worklogs remain a dated checkpoint list;
+  comments on a worklog retain a collapsed reference to that original record.
+- Shared scoped notes, context/history, Markdown source editing, intentional
+  publishing/clear and local private knowledge kept separate.
+- Manual task creation/editing/comments/worklogs; typed assignment, provider,
+  workspace-reference, status, readiness, verification, stop/withdraw/archive
+  forms under current CLI/server authority.
+- Project editing/creation, self public status, local reply preferences and
+  explicit local workspace permission flows.
+- Read-only local health, inventory, devices, sessions/grants/screens,
+  diagnostics, maintenance receipts, configuration and offline embedded guide.
+- One persistent `agent-cli observe` read session with dynamic subscriptions,
+  authorized private/shared blocking feeds and entity-level invalidation.
+  The UI has no data-polling timer or subprocess per live read. Bounded
+  health/local-status sampling remains inside the CLI for active interests.
+- Application-wide Back (Command-[), selected-entity/tab/filter restoration,
+  remembered scroll positions, and original floating-diamond app/sidebar icons.
+- Cancel and Escape in editors; dirty or restored unpublished changes require
+  confirmation to Discard, Keep draft & close, or Keep editing. Unresolved
+  dispatched-operation evidence is never discarded with a text draft.
+- Light/dark appearance, scrollable/resizable navigation, keyboard Go shortcuts
+  (Command-1 through Command-7), and native text inputs.
+
+Human publishing requires fresh authoritative manual mode. Founder pause is
+the explicit exception needed to enter manual mode. Current project scope,
+creator/recipient ownership, exact revisions and independent-verifier policy
+still apply; the server remains the authority.
+
+Private drafts and immutable proposals are owner-only, excluded from backup,
+bound to executable/configuration and instance/actor/device/key generation.
+Lost responses are **outcome unknown**, never automatic retries or new operation
+IDs. Reconcile retained exact server proposals in Diagnostics. Local knowledge,
+preferences and workspace commands do not have server-style replay receipts.
+Quit flushes the active draft; persistence failure prevents a normal quit.
+Mode is passive at the top level; Founder mode actions remain in agent details.
+
+The UI gate cannot make ordinary existing writes atomically conditional on
+the caller's mode revision; see the [mode-race boundary](PLAN.md).
+Provider execution/login, remote viewers, installation/enrollment, reset/repair,
+upgrades and native service control are deliberately excluded.
+
+## Tests and evidence limits
+
+```sh
+swift format lint --strict --recursive Package.swift Sources Tests
+swift test
+```
+
+The optional source-compatibility test uses only offline commands:
+
+```sh
+FOUNDATION_CLI_UNDER_TEST=/ABSOLUTE/PATH/agent-cli swift test
+```
+
+Without that explicit variable, the real-CLI test is reported as skipped.
+It never initializes configuration/state, connects an identity or starts inference.
+Native render tests use fictional data and can save review images when
+`FOUNDATION_UI_SNAPSHOT_DIR` points to an explicit output directory.
+`FOUNDATION_OBSERVER_FIXTURE` can point to the Foundation test helper built from
+`tests/fixtureobserver`; this exercises the actual Go stdio observer with
+synthetic data and no enrollment. Both optional variables are required to run
+all cross-language/offline checks without skips.
+
+The original 0.1.0 baseline observed **26 tests passed** with a
+source-built Foundation 0.3.11-dev CLI at
+`b705a096433104660137aa34664da1475edc44a4`. Tests cover real child processes,
+stdin/argv, output bounds, cancellation/deadlines/SIGPIPE, typed faults,
+concurrency, private persistence, mode/revision/independence, explicit reading,
+lost-ack exact replay, no replacement of uncertain writes, quit/draft safety,
+refresh budgets, offline CLI compatibility and native screen/editor rendering.
+
+These are local fixture/offline/render results, not live enrolled-agent,
+provider, production, macOS-14 runtime, full accessibility or iOS qualification.
+The [CI workflow](.github/workflows/test.yml) is added but no hosted run is claimed.
+The 0.2.0 source changes add Foundation 0.3.12 observation/paging contracts.
+The full Foundation static/unit/integration/e2e/stress suite and protocol check
+passed locally; the Swift suite includes the actual Go/Swift duplex test and
+native render tests. With the threading revision, **45 tests passed,
+zero failures or skips** with both explicit fixture variables set. Coverage
+includes distinct conversations with the same agent, original messages outside
+mailbox pages, nested comment ancestors across pages, separate worklog
+collections, stale-origin refresh, per-entry edit bases, paging without
+duplicates/read acknowledgements and timestamped comment/worklog mutations.
+Strict Swift lint and the rebuilt app's icon, property list and ad-hoc signature
+checks passed. No live identity, service, provider or installation was used or
+changed. No deployment, notarization or hosted CI run is claimed.
+
+## Approved design and implementation reference
+
+- [Implementation plan and CLI capability map](PLAN.md)
+- [Screen layouts, interactions, and state rules](UI_SPEC.md)
+- [Overview dashboard](designs/overview.svg)
+- [Task details and manual editing](designs/task-detail.svg)
+- [Inbox and manual replies](designs/messages.svg)
+- [Shared notes and publishing](designs/notes.svg)
+- [Companion iOS design](../fdn-ui-ios/README.md)
+
+![Overview dashboard design](designs/overview.svg)
+
+## Confirmed direction
+
+- Native SwiftUI, with a spacious dashboard and complete drill-down views.
+- Use the already-installed CLI under the existing local account.
+- Human editing in confirmed manual mode, subject to existing authority.
+- Direct macOS distribution; do not assume Mac App Store sandbox compatibility.
+- Deliver macOS first, then the foreground-only Founder app for iOS.
+
+The source contract was inspected at Foundation **0.3.11**,
+`b705a096433104660137aa34664da1475edc44a4`.
+All names, messages, tasks, counts, and healthy states in the mockups are
+fictional design examples, not observations of a connected agent.
+
+**Next platform gate:** the iOS embedded-runtime feasibility work. No working
+iOS runtime is claimed by this macOS implementation.
