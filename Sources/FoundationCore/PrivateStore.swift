@@ -36,8 +36,13 @@ public actor PrivateStore {
   public init(root: URL) { self.root = root }
 
   public static var defaultRoot: URL {
-    FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Application Support/FoundationDesktop", isDirectory: true)
+    #if os(iOS)
+      URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).resolvingSymlinksInPath()
+        .appendingPathComponent("Library/Application Support/FoundationMobile", isDirectory: true)
+    #else
+      FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/FoundationDesktop", isDirectory: true)
+    #endif
   }
 
   public func save(_ proposal: Proposal) throws {
@@ -101,6 +106,11 @@ public actor PrivateStore {
     values.isExcludedFromBackup = true
     var directory = root
     try directory.setResourceValues(values)
+    #if os(iOS)
+      try FileManager.default.setAttributes(
+        [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+        ofItemAtPath: root.path)
+    #endif
   }
 
   private func read(_ url: URL) throws -> Data {

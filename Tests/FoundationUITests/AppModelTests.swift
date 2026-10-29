@@ -1,7 +1,7 @@
 import Foundation
-import FoundationCore
 import XCTest
 
+@testable import FoundationCore
 @testable import FoundationUI
 
 private actor LostAcknowledgementCLI: AgentCLI {

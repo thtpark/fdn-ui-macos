@@ -1,27 +1,25 @@
-import FoundationCore
+public struct MessageConversation: Identifiable {
+  public let id: String
+  public let original: JSONValue?
+  public let messages: [JSONValue]
 
-struct MessageConversation: Identifiable {
-  let id: String
-  let original: JSONValue?
-  let messages: [JSONValue]
-
-  var latest: JSONValue? { messages.last }
-  var urgent: Bool { messages.contains { $0["urgent"]?.boolean == true } }
-  var unacknowledged: Int {
+  public var latest: JSONValue? { messages.last }
+  public var urgent: Bool { messages.contains { $0["urgent"]?.boolean == true } }
+  public var unacknowledged: Int {
     messages.filter { ($0["read_at"]?.integer ?? 0) <= 0 }.count
   }
 
-  static func rootID(_ message: JSONValue) -> String? {
+  public static func rootID(_ message: JSONValue) -> String? {
     if let thread = message["thread_id"]?.string, !thread.isEmpty { return thread }
     return message.id
   }
 
-  static func otherParty(_ message: JSONValue?, actorID: String?) -> String? {
+  public static func otherParty(_ message: JSONValue?, actorID: String?) -> String? {
     message?["sender_id"]?.string == actorID
       ? message?["recipient_id"]?.string : message?["sender_id"]?.string
   }
 
-  static func group(
+  public static func group(
     _ messages: [JSONValue], original: (String) -> JSONValue?
   ) -> [MessageConversation] {
     let records = Dictionary(
@@ -40,22 +38,22 @@ struct MessageConversation: Identifiable {
   }
 }
 
-struct CommentThread: Identifiable {
-  let id: String
-  let original: JSONValue?
-  let comments: [JSONValue]
-  let loadedCount: Int
-  var replies: [JSONValue] { comments.filter { $0.id != id } }
+public struct CommentThread: Identifiable {
+  public let id: String
+  public let original: JSONValue?
+  public let comments: [JSONValue]
+  public let loadedCount: Int
+  public var replies: [JSONValue] { comments.filter { $0.id != id } }
 }
 
-struct TaskDiscussion {
-  let threads: [CommentThread]
-  let worklogs: [JSONValue]
-  let contextIDs: [String]
-  let missingAncestorIDs: [String]
-  let issues: [String]
+public struct TaskDiscussion {
+  public let threads: [CommentThread]
+  public let worklogs: [JSONValue]
+  public let contextIDs: [String]
+  public let missingAncestorIDs: [String]
+  public let issues: [String]
 
-  init(taskID: String, entries: [JSONValue], ancestor: (String) -> JSONValue?) {
+  public init(taskID: String, entries: [JSONValue], ancestor: (String) -> JSONValue?) {
     var known = Dictionary(
       entries.compactMap { entry in entry.id.map { ($0, entry) } },
       uniquingKeysWith: { _, latest in latest })
@@ -129,7 +127,7 @@ struct TaskDiscussion {
   }
 }
 
-func chronological(_ records: [JSONValue]) -> [JSONValue] {
+public func chronological(_ records: [JSONValue]) -> [JSONValue] {
   var unique: [String: JSONValue] = [:]
   for record in records {
     if let id = record.id { unique[id] = record }

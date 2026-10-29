@@ -4,6 +4,11 @@ A native SwiftUI desktop app around the **installed local `agent-cli`**.
 The 0.2.0 development version is implemented, locally built and tested.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
 
+The portable `FoundationCore` library is now shared with the sibling iOS app:
+DTOs, commands, editor drafts, thread projections, paging, manual policy and exact
+proposal storage have one implementation. macOS process adapters remain
+platform-gated; the native macOS app still uses its installed local CLI.
+
 ## CLI/server compatibility
 
 Live observation, historical mail and cross-page comment context require the
@@ -192,5 +197,6 @@ The source contract was inspected at Foundation **0.3.11**,
 All names, messages, tasks, counts, and healthy states in the mockups are
 fictional design examples, not observations of a connected agent.
 
-**Next platform gate:** the iOS embedded-runtime feasibility work. No working
-iOS runtime is claimed by this macOS implementation.
+The [iOS development app](../fdn-ui-ios/README.md) now links its own adapted
+foreground runtime. Physical phone enrollment, lifecycle and distribution
+qualification remain separate; this macOS implementation does not prove them.

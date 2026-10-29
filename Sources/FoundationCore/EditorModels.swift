@@ -1,5 +1,4 @@
 import Foundation
-import FoundationCore
 
 public enum EditorKind: String, Codable, Sendable {
   case message, reply, messageRead, messageReceipt, requestReport

@@ -1,6 +1,4 @@
-import AppKit
 import Foundation
-import FoundationCore
 import Observation
 
 public enum WorkspaceSection: String, CaseIterable, Identifiable {
@@ -48,59 +46,6 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
 }
 
 @MainActor @Observable
-public final class ResourceState {
-  public var value: JSONValue?
-  public var failure: String?
-  public var capturedAt: Date?
-  public var loading = false
-  public var warnings: [String] = []
-  public var pageOrder: [ReadQuery] = []
-  public var pageValues: [ReadQuery: JSONValue] = [:]
-  public var newerAvailable = false
-  public var items: [JSONValue] { value?.array ?? value?["items"]?.array ?? [] }
-  public var nextCursor: String? { value?["next_cursor"]?.string.flatMap { $0.isEmpty ? nil : $0 } }
-  public init() {}
-
-  func installPage(_ query: ReadQuery, value: JSONValue, preservePosition: Bool) {
-    if preservePosition, query.cursor.isEmpty, pageOrder.count > 1, let old = pageValues[query] {
-      let oldIDs = old["items"]?.array?.compactMap(\.id) ?? []
-      let newIDs = value["items"]?.array?.compactMap(\.id) ?? []
-      if oldIDs != newIDs { newerAvailable = true }
-      let incoming = Dictionary(
-        (value["items"]?.array ?? []).compactMap { item in item.id.map { ($0, item) } },
-        uniquingKeysWith: { _, latest in latest })
-      if var object = old.object {
-        object["items"] = .array((old["items"]?.array ?? []).map { incoming[$0.id ?? ""] ?? $0 })
-        pageValues[query] = .object(object)
-      }
-    } else {
-      if !pageOrder.contains(query) { pageOrder.append(query) }
-      pageValues[query] = value
-    }
-    var merged: [JSONValue] = []
-    for page in pageOrder {
-      for item in pageValues[page]?["items"]?.array ?? [] {
-        if let id = item.id, let index = merged.firstIndex(where: { $0.id == id }) {
-          merged[index] = item
-        } else {
-          merged.append(item)
-        }
-      }
-    }
-    var object = value.object ?? [:]
-    object["items"] = .array(merged)
-    if let last = pageOrder.last { object["next_cursor"] = pageValues[last]?["next_cursor"] }
-    self.value = .object(object)
-  }
-
-  func resetPages() {
-    pageOrder.removeAll()
-    pageValues.removeAll()
-    newerAvailable = false
-  }
-}
-
-@MainActor @Observable
 public final class AppModel {
   public var section: WorkspaceSection? = .overview {
     didSet {
@@ -142,6 +87,7 @@ public final class AppModel {
   @ObservationIgnored private var reads: [UUID: Task<CLIResponse, any Error>] = [:]
   @ObservationIgnored private var watchTask: Task<Void, Never>?
   @ObservationIgnored private var subscriptionTask: Task<Void, Never>?
+  @ObservationIgnored private var closingClient: Task<Void, Never>?
   @ObservationIgnored private var session = UUID()
   @ObservationIgnored private var visible = false
   @ObservationIgnored private var additionalQueries: [ReadQuery: Int] = [:]
@@ -160,7 +106,11 @@ public final class AppModel {
     client: (any AgentCLI)? = nil
   ) {
     self.preview = preview
-    let home = FileManager.default.homeDirectoryForCurrentUser
+    #if os(iOS)
+      let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+    #else
+      let home = FileManager.default.homeDirectoryForCurrentUser
+    #endif
     self.settings =
       settings
       ?? ConnectionSettings(
@@ -207,10 +157,11 @@ public final class AppModel {
     connecting = true
     connectionError = nil
     let attempt = session
-    let transport: any AgentCLI =
-      suppliedClient ?? (preview ? PreviewCLI() : LocalCLI(settings: settings))
-    client = transport
+    await waitForDisconnect()
+    guard session == attempt else { return }
     do {
+      let transport = try makeClient()
+      client = transport
       if !preview { try settings.validate() }
       let versionResponse = try await request(ReadQuery(.version), transport: transport)
       guard versionResponse.data["api_version"]?.integer == 2,
@@ -261,8 +212,10 @@ public final class AppModel {
           ReadQuery(.work), response: CLIResponse(data: local, operationID: nil, warnings: []))
       }
       if !preview {
-        UserDefaults.standard.set(settings.executable, forKey: "cliExecutable")
-        UserDefaults.standard.set(settings.configuration, forKey: "cliConfiguration")
+        #if os(macOS)
+          UserDefaults.standard.set(settings.executable, forKey: "cliExecutable")
+          UserDefaults.standard.set(settings.configuration, forKey: "cliConfiguration")
+        #endif
       }
       await load(ReadQuery(.agents))
       await load(ReadQuery(.projects))
@@ -287,7 +240,13 @@ public final class AppModel {
     subscriptionTask?.cancel()
     watchTask = nil
     subscriptionTask = nil
-    if let previous = client { Task { await previous.close() } }
+    if let previous = client {
+      let preceding = closingClient
+      closingClient = Task {
+        await preceding?.value
+        await previous.close()
+      }
+    }
     connected = false
     connecting = false
     actor = nil
@@ -384,26 +343,26 @@ public final class AppModel {
     state.warnings = response.warnings
   }
 
-  func conversations(_ query: ReadQuery) -> [MessageConversation] {
+  public func conversations(_ query: ReadQuery) -> [MessageConversation] {
     MessageConversation.group(resource(query).items) { id in
       resource(ReadQuery(.message, id: id)).value
     }
   }
 
-  func loadConversationOrigins(_ query: ReadQuery) async {
+  public func loadConversationOrigins(_ query: ReadQuery) async {
     for conversation in conversations(query) where conversation.original == nil {
       guard !Task.isCancelled, connected else { return }
       await load(ReadQuery(.message, id: conversation.id))
     }
   }
 
-  func discussion(_ taskID: String) -> TaskDiscussion {
+  public func discussion(_ taskID: String) -> TaskDiscussion {
     TaskDiscussion(
       taskID: taskID, entries: resource(ReadQuery(.discussion, id: taskID)).items
     ) { id in resource(ReadQuery(.entry, id: id)).value }
   }
 
-  func loadCommentAncestors(_ taskID: String, refresh: Bool = false) async {
+  public func loadCommentAncestors(_ taskID: String, refresh: Bool = false) async {
     var attempted = Set<String>()
     var budget = 128
     if refresh {
@@ -470,7 +429,7 @@ public final class AppModel {
     guard !state.loading else { return }
     state.loading = true
     do {
-      let transport: any AgentCLI = preview ? PreviewCLI() : LocalCLI(settings: settings)
+      let transport = try makeClient()
       let response = try await request(query, transport: transport)
       setResource(query, response: response)
     } catch {
@@ -484,6 +443,23 @@ public final class AppModel {
       throw CLIFailure.invalid("Connect before inspecting the current record.")
     }
     return try await currentBasis(for: mutation, client: client)
+  }
+
+  private func makeClient() throws -> any AgentCLI {
+    if let suppliedClient { return suppliedClient }
+    if preview { return PreviewCLI() }
+    #if os(macOS)
+      return LocalCLI(settings: settings)
+    #else
+      throw CLIFailure(
+        code: "prerequisite",
+        message: "This platform requires its app-linked, foreground identity adapter.")
+    #endif
+  }
+
+  public func waitForDisconnect() async {
+    await closingClient?.value
+    closingClient = nil
   }
 
   public func setDraftFlusher(_ action: (@MainActor () async throws -> Void)?) {
@@ -570,7 +546,9 @@ public final class AppModel {
       do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
     }
     if let client { await client.close() }
+    self.client = nil
     disconnect()
+    await waitForDisconnect()
     return true
   }
 
@@ -585,7 +563,11 @@ public final class AppModel {
     guard let client, connected else { return }
     guard visible else {
       observingReady = false
-      Task { await client.close() }
+      let preceding = closingClient
+      closingClient = Task {
+        await preceding?.value
+        await client.close()
+      }
       return
     }
     let token = session
