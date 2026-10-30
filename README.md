@@ -20,6 +20,14 @@ before its clients under a separately authorized rollout; SQL7 binaries cannot
 read SQL8. Connecting this app never installs or upgrades Foundation.
 Preview requires neither a server nor an enrolled identity.
 
+The 0.3.10-to-0.3.13 Foundation cutover changes the locked native payload-schema
+fingerprint. Old identity proxies/control receivers cannot communicate with the
+new server merely because API/protocol version numbers remain 2. Coordinate
+compatible binaries for all four Foundation programs and their receivers with
+the authorized operator, preserving identity/state and native receipts. Do not
+blindly reapply an uncertain native rollout, downgrade SQL8, or recover keys to
+work around an ordinary software-compatibility denial.
+
 ## Build and run
 
 Requires Apple Silicon, macOS 14+ and Xcode with Swift 6. The current development
@@ -212,6 +220,14 @@ environment. Configure the approved team material there, never in source:
 
 The workflow uses an ephemeral Keychain and removes its imported material.
 No release is published without the signing/notarization checks.
+
+Live acceptance is a separate, explicit operator activity, never CI's default:
+`swift run FoundationLiveAcceptance CLI CONFIG QA_BASELINE PRIVATE_STATE OUTPUT`.
+It requires the retained, labeled unassigned draft QA records and an active
+manual Founder, uses the actual app model/native renderer, and verifies migrated
+records, rooted comments/worklogs, deliberate read acknowledgement and exact
+manual writes without inference. Its private proposal store must be new; retained
+accepted/uncertain operations are inspected, not automatically replaced.
 
 The original 0.1.0 baseline observed **26 tests passed** with a
 source-built Foundation 0.3.11-dev CLI at
