@@ -237,9 +237,9 @@ concurrency, private persistence, mode/revision/independence, explicit reading,
 lost-ack exact replay, no replacement of uncertain writes, quit/draft safety,
 refresh budgets, offline CLI compatibility and native screen/editor rendering.
 
-These are local fixture/offline/render results, not live enrolled-agent,
-provider, production, macOS-14 runtime, full accessibility or iOS qualification.
-The [CI workflow](.github/workflows/test.yml) is added but no hosted run is claimed.
+The preceding development checkpoint used local fixture/offline/render results,
+not live enrolled-agent, provider, production, macOS-14 runtime, full
+accessibility or iOS qualification.
 The 0.2.0 source changes add Foundation 0.3.12 observation/paging contracts.
 The full Foundation static/unit/integration/e2e/stress suite and protocol check
 passed locally; the Swift suite includes the actual Go/Swift duplex test and
@@ -250,8 +250,35 @@ mailbox pages, nested comment ancestors across pages, separate worklog
 collections, stale-origin refresh, per-entry edit bases, paging without
 duplicates/read acknowledgements and timestamped comment/worklog mutations.
 Strict Swift lint and the rebuilt app's icon, property list and ad-hoc signature
-checks passed. No live identity, service, provider or installation was used or
-changed. No deployment, notarization or hosted CI run is claimed.
+checks passed at that checkpoint; it did not include live deployment.
+
+### First-release acceptance
+
+The release candidate adds the native installation/update test: **46 local
+tests passed without skips**, and the pinned-Xcode hosted acceptance passed on
+the merged [release-preparation PR](https://github.com/thtpark/fdn-ui-macos/pull/1).
+The optimized arm64 candidate is built, but remains explicitly ad-hoc signed.
+
+Compatible [Foundation 0.3.13](https://github.com/thtpark/fdn/releases/tag/v0.3.13)
+was published through its exact-source acceptance/release gates. Authorized
+testing then used the existing server, Agent1 and this Mac, with labeled
+unassigned draft QA records and no requested AI replies. Actual app-model/
+observer reads, preserved migrated records, original-root discussions, separate
+worklogs, deliberate read acknowledgements, manual writes and native rendering
+passed. No provider inference or task execution was started.
+
+The live cutover exposed the old payload-schema incompatibility described above.
+The original automatic requests/receipts were preserved; failed/declined request
+outcomes are not reported as automatic installation success. The separately
+authorized operator bootstrap installed verified published binaries, preserved
+exact key/config bytes, verified encrypted backups and restored recognized native
+services. Both enrolled actors remain **manual**; resuming automation requires
+an explicit Founder action.
+
+Final Developer ID signing/notarization and signed app publication remain
+blocked on the owner-provided Apple prerequisites. No unsigned app release,
+Gatekeeper distribution qualification, accessibility qualification or tested
+macOS-14 runtime claim is made.
 
 ## Approved design and implementation reference
 
