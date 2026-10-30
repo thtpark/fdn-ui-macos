@@ -172,16 +172,21 @@ struct EntityTimestamp: View {
   var body: some View {
     if let seconds, seconds > 0 {
       let date = Date(timeIntervalSince1970: Double(seconds))
-      Text(
-        (label.isEmpty ? "" : label + ": ") + date.formatted(date: .abbreviated, time: .standard)
-          + " " + (TimeZone.current.abbreviation() ?? TimeZone.current.identifier)
-      )
-      .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-      .help(date.ISO8601Format()).accessibilityLabel(label + " " + date.formatted())
+      Text(displayText(for: date))
+        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        .help(date.ISO8601Format()).accessibilityLabel(label + " " + date.formatted())
     } else {
       Text((label.isEmpty ? "" : label + ": ") + "Time not recorded").font(.caption)
         .foregroundStyle(.secondary)
     }
+
+  }
+
+  private func displayText(for date: Date) -> String {
+    let prefix = label.isEmpty ? "" : label + ": "
+    let time = date.formatted(date: .abbreviated, time: .standard)
+    let zone = TimeZone.current.abbreviation(for: date) ?? TimeZone.current.identifier
+    return "\(prefix)\(time) \(zone)"
   }
 }
 

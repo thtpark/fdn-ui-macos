@@ -1,0 +1,10 @@
+Foundation for macOS is a local native interface to the separately installed
+Foundation CLI. It does not redistribute the Foundation Go executables or their
+third-party dependencies.
+
+This application uses Apple's system frameworks and the Swift toolchain.
+Apple platform components remain subject to their applicable terms.
+There are no third-party Swift package dependencies in this checkout.
+
+This notice does not grant an open-source license or change repository-owner
+distribution rights. The initial distribution is private.
