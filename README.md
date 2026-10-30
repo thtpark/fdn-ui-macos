@@ -12,12 +12,21 @@ platform-gated; the native macOS app still uses its installed local CLI.
 ## CLI/server compatibility
 
 Live observation, historical mail and cross-page comment context require the
-matching Foundation **0.3.12 source version** (API/schema 2, native protocol 2,
-server SQL8) and its CLI, including `discussion show ENTRY`.
+compatible Foundation CLI/server (API/schema 2, native protocol 2, server SQL8),
+including `discussion show ENTRY`. The release candidate pins tested
+Foundation **0.3.13** in [foundation-source.json](foundation-source.json).
 Installed 0.3.11 binaries do not provide these new commands. Upgrade the server
 before its clients under a separately authorized rollout; SQL7 binaries cannot
 read SQL8. Connecting this app never installs or upgrades Foundation.
 Preview requires neither a server nor an enrolled identity.
+
+The 0.3.10-to-0.3.13 Foundation cutover changes the locked native payload-schema
+fingerprint. Old identity proxies/control receivers cannot communicate with the
+new server merely because API/protocol version numbers remain 2. Coordinate
+compatible binaries for all four Foundation programs and their receivers with
+the authorized operator, preserving identity/state and native receipts. Do not
+blindly reapply an uncertain native rollout, downgrade SQL8, or recover keys to
+work around an ordinary software-compatibility denial.
 
 ## Build and run
 
@@ -36,6 +45,51 @@ open .build/Foundation.app --args --preview
 The script creates a **development-only, ad-hoc-signed** app. It does not install
 anything in Applications, register services, notarize or publish a release.
 No extra dependencies or Foundation binaries are bundled.
+
+For an optimized, explicitly development-only arm64 bundle:
+
+```sh
+bash scripts/build-app.sh --development-release
+```
+
+Distribution requires a clean source checkout and an approved Developer ID
+Application identity, not an Apple Development or iPhone Distribution identity:
+
+```sh
+bash scripts/build-app.sh --release \
+  --sign-identity 'Developer ID Application: YOUR APPROVED IDENTITY (TEAM)'
+bash scripts/package-release.sh "$PWD/.build/Foundation.app" \
+  "$PWD/.build/distribution" YOUR_NOTARYTOOL_KEYCHAIN_PROFILE
+```
+
+Use a fresh output path for distribution (`--output /ABSOLUTE/NEW/Foundation.app`).
+The packaging step requires accepted notarization, stapling, strict signature
+verification and Gatekeeper assessment before producing a ZIP, checksums and
+source manifest. It refuses ad-hoc builds and existing immutable ZIPs.
+Notarization evidence is retained privately; uncertain submissions are inspected,
+not automatically repeated. No signing credentials are stored in this repository.
+
+## Installation and manual updates
+
+The first release is private and Apple Silicon-only. Quit Foundation, unpack the
+verified signed/notarized ZIP, then copy `Foundation.app` into `~/Applications`
+or an already-authorized Applications directory. Verify the checksum against
+the release's independently trusted asset digest; do not bypass Gatekeeper.
+For updates, quit first, retain the previous app until the new one opens, and
+replace only the app bundle. There is no auto-updater in the first release.
+
+Settings, private drafts and exact original proposals live outside the bundle
+in the current account's Library. Replacement never installs/replaces the CLI,
+changes identity/services or deletes user data. Preserve unresolved proposals;
+an unknown write is reconciled with its original operation, not resent.
+An automated native installation test copies the real bundle into an owned
+temporary Applications directory, launches its fictional preview, replaces it,
+launches again and verifies settings, actual PrivateStore draft/proposal data
+and unrelated identity-state bytes are unchanged.
+
+Accessibility qualification and Intel support are deferred by the approved
+first-release scope. The existing in-flight mode-change behavior is accepted;
+no stronger atomic manual-only server condition is required for this release.
 
 Preview uses fictional data and no CLI/provider/server connection. Domain
 changes are simulated in memory; private draft/proposal bookkeeping is isolated
@@ -148,6 +202,33 @@ Native render tests use fictional data and can save review images when
 synthetic data and no enrollment. Both optional variables are required to run
 all cross-language/offline checks without skips.
 
+Release CI also sets `FOUNDATION_APP_UNDER_TEST` to the built app and
+`FOUNDATION_REQUIRE_CONTRACT_FIXTURES=1`; missing fixtures then fail rather than
+skip. It uses pinned Xcode 26.3 on the macOS 15 runner and the exact Foundation
+source lock, including the installation/update preservation test.
+
+The pinned Foundation source repository is public; contract CI uses the normal
+read-only Actions token and needs no additional cross-repository secret.
+Signed publication runs only after a merged PR into `release`,
+requires fresh exact-head acceptance, and uses the protected `macos-release`
+environment. Configure the approved team material there, never in source:
+
+- Secrets: `MACOS_DEVELOPER_ID_P12` (base64 certificate export),
+  `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_PRIVATE_KEY`.
+- Variables: `MACOS_SIGNING_IDENTITY`, `MACOS_NOTARY_KEY_ID`,
+  `MACOS_NOTARY_ISSUER_ID`.
+
+The workflow uses an ephemeral Keychain and removes its imported material.
+No release is published without the signing/notarization checks.
+
+Live acceptance is a separate, explicit operator activity, never CI's default:
+`swift run FoundationLiveAcceptance CLI CONFIG QA_BASELINE PRIVATE_STATE OUTPUT`.
+It requires the retained, labeled unassigned draft QA records and an active
+manual Founder, uses the actual app model/native renderer, and verifies migrated
+records, rooted comments/worklogs, deliberate read acknowledgement and exact
+manual writes without inference. Its private proposal store must be new; retained
+accepted/uncertain operations are inspected, not automatically replaced.
+
 The original 0.1.0 baseline observed **26 tests passed** with a
 source-built Foundation 0.3.11-dev CLI at
 `b705a096433104660137aa34664da1475edc44a4`. Tests cover real child processes,
@@ -156,9 +237,9 @@ concurrency, private persistence, mode/revision/independence, explicit reading,
 lost-ack exact replay, no replacement of uncertain writes, quit/draft safety,
 refresh budgets, offline CLI compatibility and native screen/editor rendering.
 
-These are local fixture/offline/render results, not live enrolled-agent,
-provider, production, macOS-14 runtime, full accessibility or iOS qualification.
-The [CI workflow](.github/workflows/test.yml) is added but no hosted run is claimed.
+The preceding development checkpoint used local fixture/offline/render results,
+not live enrolled-agent, provider, production, macOS-14 runtime, full
+accessibility or iOS qualification.
 The 0.2.0 source changes add Foundation 0.3.12 observation/paging contracts.
 The full Foundation static/unit/integration/e2e/stress suite and protocol check
 passed locally; the Swift suite includes the actual Go/Swift duplex test and
@@ -169,8 +250,35 @@ mailbox pages, nested comment ancestors across pages, separate worklog
 collections, stale-origin refresh, per-entry edit bases, paging without
 duplicates/read acknowledgements and timestamped comment/worklog mutations.
 Strict Swift lint and the rebuilt app's icon, property list and ad-hoc signature
-checks passed. No live identity, service, provider or installation was used or
-changed. No deployment, notarization or hosted CI run is claimed.
+checks passed at that checkpoint; it did not include live deployment.
+
+### First-release acceptance
+
+The release candidate adds the native installation/update test: **46 local
+tests passed without skips**, and the pinned-Xcode hosted acceptance passed on
+the merged [release-preparation PR](https://github.com/thtpark/fdn-ui-macos/pull/1).
+The optimized arm64 candidate is built, but remains explicitly ad-hoc signed.
+
+Compatible [Foundation 0.3.13](https://github.com/thtpark/fdn/releases/tag/v0.3.13)
+was published through its exact-source acceptance/release gates. Authorized
+testing then used the existing server, Agent1 and this Mac, with labeled
+unassigned draft QA records and no requested AI replies. Actual app-model/
+observer reads, preserved migrated records, original-root discussions, separate
+worklogs, deliberate read acknowledgements, manual writes and native rendering
+passed. No provider inference or task execution was started.
+
+The live cutover exposed the old payload-schema incompatibility described above.
+The original automatic requests/receipts were preserved; failed/declined request
+outcomes are not reported as automatic installation success. The separately
+authorized operator bootstrap installed verified published binaries, preserved
+exact key/config bytes, verified encrypted backups and restored recognized native
+services. Both enrolled actors remain **manual**; resuming automation requires
+an explicit Founder action.
+
+Final Developer ID signing/notarization and signed app publication remain
+blocked on the owner-provided Apple prerequisites. No unsigned app release,
+Gatekeeper distribution qualification, accessibility qualification or tested
+macOS-14 runtime claim is made.
 
 ## Approved design and implementation reference
 

@@ -9,15 +9,45 @@ permissions:
 
 jobs:
   native:
-    runs-on: macos-latest
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Require pinned toolchain
+        run: |
+          test -d "$DEVELOPER_DIR"
+          xcrun swift --version
       - name: Check Swift formatting
         run: swift format lint --strict --recursive Package.swift Sources Tests
+      - name: Build optimized development app
+        run: bash scripts/build-app.sh --development-release
+      - name: Resolve exact Foundation source
+        id: foundation
+        run: |
+          echo "repository=$(python3 -c 'import json; print(json.load(open("foundation-source.json"))["repository"])')" >> "$GITHUB_OUTPUT"
+          echo "commit=$(python3 -c 'import json; print(json.load(open("foundation-source.json"))["commit"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ${{ steps.foundation.outputs.repository }}
+          ref: ${{ steps.foundation.outputs.commit }}
+          path: .build/foundation-source
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: .build/foundation-source/go.mod
+          cache-dependency-path: .build/foundation-source/go.sum
+      - name: Build exact offline CLI and observer fixtures
+        run: bash scripts/build-contract-fixtures.sh .build/foundation-source
       - name: Test native contracts and isolated UI
+        env:
+          FOUNDATION_CLI_UNDER_TEST: ${{ github.workspace }}/.build/contract-fixtures/agent-cli
+          FOUNDATION_OBSERVER_FIXTURE: ${{ github.workspace }}/.build/contract-fixtures/fixtureobserver
+          FOUNDATION_REQUIRE_CONTRACT_FIXTURES: "1"
+          FOUNDATION_APP_UNDER_TEST: ${{ github.workspace }}/.build/Foundation.app
         run: swift test
-      - name: Build development app
-        run: bash scripts/build-app.sh
       - name: Verify development bundle
         run: |
           plutil -lint .build/Foundation.app/Contents/Info.plist

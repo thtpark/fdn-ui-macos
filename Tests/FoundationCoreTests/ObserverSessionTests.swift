@@ -7,6 +7,11 @@ import XCTest
 final class ObserverSessionTests: XCTestCase {
   func testActualGoObserverDuplexReadsSubscriptionsAndShutdown() async throws {
     guard let executable = ProcessInfo.processInfo.environment["FOUNDATION_OBSERVER_FIXTURE"] else {
+      if ProcessInfo.processInfo.environment["FOUNDATION_REQUIRE_CONTRACT_FIXTURES"] == "1" {
+        XCTFail(
+          "Release checks require FOUNDATION_OBSERVER_FIXTURE; this test must not be skipped.")
+        return
+      }
       throw XCTSkip("Set FOUNDATION_OBSERVER_FIXTURE to the isolated Go observer fixture.")
     }
     let session = ObserverSession(settings: .init(executable: executable))
