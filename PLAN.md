@@ -328,7 +328,7 @@ accessibility and live-device/release acceptance remain separate:
   limits, command-side denial, lost acknowledgement, crash/reopen, no auto replay,
   identity switching, stale/changed mode, and cross-window double submission.
 - Semantics: selection does not call `message read`; handled is not read;
-  response requested is opt-in; completed is not done; shared note scope/clear/
+  response requested defaults on with explicit opt-out; completed is not done; shared note scope/clear/
   revision and creator-only comment edits retain their actual contracts.
 - UI: all navigation destinations and technical details reachable; keyboard,
   VoiceOver, large text, light/dark, narrow windows, long IDs/content, retained

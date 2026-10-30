@@ -74,7 +74,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var priority = 2
   public var importance = 2
   public var urgent = false
-  public var responseRequested = false
+  public var responseRequested = true
   public var selected = false
   public var archived = false
   public var allowTools = false

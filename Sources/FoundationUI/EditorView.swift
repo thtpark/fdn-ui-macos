@@ -337,10 +337,10 @@ struct EditorView: View {
       multiline("Private message", text: $draft.body)
       HStack {
         Toggle("Urgent", isOn: $draft.urgent)
-        Toggle("Request an AI response", isOn: $draft.responseRequested)
+        Toggle("Request a response", isOn: $draft.responseRequested)
       }
       Text(
-        "AI response requests are off by default. Opting in may cause recipient inference under its own authority, mode and spending gates. It grants no task approval or external permission."
+        "A response is requested by default. In AI mode, the recipient's AI generates the reply under its authentication, work-slot and safety gates. In manual mode, a human replies. Turn this off when no response is needed; it grants no task approval or external permission."
       )
       .font(.caption).foregroundStyle(.secondary)
       Text("\(draft.body.utf8.count) / 32,768 UTF-8 bytes").font(.caption).foregroundStyle(

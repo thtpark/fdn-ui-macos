@@ -9,6 +9,12 @@ by `foundation-source.json`; Foundation binaries and identities are not bundled.
 - Rooted comment threads, separate Worklogs and visible record timestamps.
 - One read-only local observer, Back navigation and private draft/proposal recovery.
 - Cancel/Escape with explicit dirty-draft choices; no automatic retry of uncertain writes.
+- New messages and human replies request a response by default, with an explicit
+  opt-out. AI-mode recipients use their AI; manual-mode recipients await a human.
+  Existing drafts/proposals retain their original choice.
+- Align creator-only Adhoc readiness with Foundation 0.3.14 source policy.
+  Contextual thread/comment actions and non-interrupting loop warnings require
+  that separately deployed controller/server; the app remains a local wrapper.
 
 The current UI rechecks manual mode before publishing but an already-dispatched
 write can complete after a concurrent mode change. This accepted in-flight

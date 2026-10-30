@@ -130,7 +130,18 @@ metadata; there is no duplicate hand-maintained Xcode project.
   discussion, runs/results, histories, policies and technical details.
 - Conversation-grouped pending inbox and private threads, explicit per-message
   read/disposition actions,
-  manual messages/replies, opt-in AI response request off by default.
+  manual messages/replies with **Request a response** enabled by default.
+  AI-mode recipients use their AI to reply under existing gates; manual-mode
+  recipients await a human. Turn the option off when no response is needed.
+  Restored drafts and retained exact proposals keep their original choice.
+- Conversation automation in Foundation **0.3.14 source** lets AI replies request
+  further responses and answers later thread items with relevant context.
+  Actions/investigations become self-assigned **Adhoc** tasks, use matching
+  skills and granted tools, and report actual results to the source message or
+  assigned/mentioned comment. Private request text stays out of shared records.
+  After 100 AI round trips Founder receives a warning without pausing the loop.
+  These controller/server changes are not active on an older installed
+  Foundation until that version is separately released and deployed.
 - Received/Sent history and long conversation paging, stable keyset cursors,
   visible sent/posted/edited/run/history timestamps, and a new-message prompt
   that does not jump away from older loaded pages.

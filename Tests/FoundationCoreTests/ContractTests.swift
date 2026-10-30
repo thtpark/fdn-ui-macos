@@ -187,6 +187,54 @@ final class ContractTests: XCTestCase {
     XCTAssertFalse(Mutation(.preferences).exactReplaySupported)
     XCTAssertTrue(Mutation(.messageRead, target: "message_fixture").exactReplaySupported)
   }
+
+  func testOwnAdhocStandingReadinessDoesNotGrantOtherTaskOrVerificationAuthority() async throws {
+    let preview = PreviewCLI()
+    let original = try AgentSnapshot(
+      try await preview.query(ReadQuery(.agent, id: PreviewIDs.mira)).data)
+    var raw = try XCTUnwrap(original.raw.object)
+    raw["founder"] = .bool(false)
+    let actor = try AgentSnapshot(.object(raw))
+    let binding = try IdentityBinding(try await preview.query(ReadQuery(.identity)).data)
+    let project = JSONValue.object([
+      "id": .string("project_adhoc"), "name": .string("Adhoc"), "delegates": .array([]),
+    ])
+    var task: [String: JSONValue] = [
+      "id": .string("task_adhoc_fixture"), "project_id": .string("project_adhoc"),
+      "created_by": .string(actor.id), "assignee_id": .string(actor.id),
+      "revision": .integer(1), "spec_generation": .integer(1),
+      "policy": .object(["required_actors": .array([])]),
+    ]
+    let approve = Mutation(
+      .taskChange, target: "task_adhoc_fixture",
+      body: .object([
+        "kind": .string("approve"), "reason": .string("Standing Adhoc policy"),
+        "spec_generation": .integer(1),
+      ]), revision: 1)
+    XCTAssertNoThrow(
+      try HumanWritePolicy.check(
+        approve, actor: actor, binding: binding, basis: .object(task), project: project))
+    task["created_by"] = .string(PreviewIDs.atlas)
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        approve, actor: actor, binding: binding, basis: .object(task), project: project))
+    task["created_by"] = .string(actor.id)
+    task["project_id"] = .string("project_ordinary")
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        approve, actor: actor, binding: binding, basis: .object(task), project: project))
+    task["project_id"] = .string("project_adhoc")
+    let verify = Mutation(
+      .taskChange, target: "task_adhoc_fixture",
+      body: .object([
+        "kind": .string("verify"), "reason": .string("Not standing readiness"),
+        "spec_generation": .integer(1), "result_generation": .integer(1),
+        "decision": .string("accept"),
+      ]), revision: 1)
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        verify, actor: actor, binding: binding, basis: .object(task), project: project))
+  }
 }
 
 actor RecordingRunner: ProcessRunning {

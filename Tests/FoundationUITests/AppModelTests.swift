@@ -169,13 +169,31 @@ final class AppModelTests: XCTestCase {
   func testManualDraftShapesDefaultsAndReplyReferences() throws {
     let newMessage = EditorRequest(.message)
     var draft = EditorDraft(request: newMessage, actorID: PreviewIDs.mira)
-    XCTAssertFalse(draft.responseRequested)
+    XCTAssertTrue(draft.responseRequested)
     draft.body = "Hello"
     draft.recipient = PreviewIDs.atlas
     let message = try draft.mutation(for: newMessage)
-    XCTAssertEqual(message.body["response_requested"]?.boolean, false)
+    XCTAssertEqual(message.body["response_requested"]?.boolean, true)
     XCTAssertEqual(message.body["origin"]?.string, "human")
     XCTAssertEqual(message.body["kind"]?.string, "direct")
+    draft.responseRequested = false
+    XCTAssertEqual(try draft.mutation(for: newMessage).body["response_requested"]?.boolean, false)
+    let restored = try JSONDecoder().decode(EditorDraft.self, from: JSONEncoder().encode(draft))
+    XCTAssertFalse(
+      restored.responseRequested,
+      "An existing opt-out draft must not be changed by the new default.")
+    let originalMessage = JSONValue.object([
+      "id": .string("message_parent"), "sender_id": .string(PreviewIDs.atlas),
+      "recipient_id": .string(PreviewIDs.mira), "response_requested": .bool(false),
+    ])
+    let messageReply = EditorRequest(.reply, target: "message_parent", basis: originalMessage)
+    var replyDraft = EditorDraft(request: messageReply, actorID: PreviewIDs.mira)
+    XCTAssertTrue(
+      replyDraft.responseRequested, "A new human reply uses the default, not the parent's opt-out.")
+    replyDraft.body = "A new human conversational turn"
+    let replyMutation = try replyDraft.mutation(for: messageReply)
+    XCTAssertEqual(replyMutation.body["response_requested"]?.boolean, true)
+    XCTAssertEqual(replyMutation.body["reply_to_id"]?.string, "message_parent")
     let parent: JSONValue = .object([
       "id": .string("entry_parent"), "task_id": .string(PreviewIDs.task), "revision": .integer(2),
     ])

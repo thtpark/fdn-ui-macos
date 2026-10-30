@@ -190,8 +190,10 @@ See [inbox mockup](designs/messages.svg).
   Each is distinct; protected agent operations do not get ordinary mutation
   controls. Opening diagnosis does not claim delivery, approval, or completion.
 - Manual composer: recipient picker from agent registry, body, optional urgent,
-  and **Request an AI response** off by default. Explain that opting in may
-  cause recipient inference under its own gates; it grants no task approval.
+  and **Request a response** on by default for new messages and human replies.
+  Explain that AI-mode recipients generate AI replies under their own gates;
+  manual-mode recipients await a human. Allow explicit opt-out. This grants no
+  task approval; restored drafts keep their original response choice.
 - Replies set the existing reply reference and retain the same parties.
 - Send status: Draft, Sending, Sent with ID, Denied, Conflict, Outcome unknown.
   Do not call Sent "Read", "Answered", or "Executed."
