@@ -175,6 +175,7 @@ public final class AppModel {
         [
           "status", "agent identity", "task list", "message inbox", "message list",
           "message thread-page", "note show", "observe",
+          "discussion show",
         ].allSatisfy(
           commands.contains)
       else {

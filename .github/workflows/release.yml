@@ -1,0 +1,100 @@
+name: Publish signed macOS release
+
+on:
+  pull_request:
+    branches: [release]
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.event.pull_request.merged == true
+    runs-on: macos-15
+    environment: macos-release
+    permissions:
+      contents: write
+      actions: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          persist-credentials: false
+      - name: Require accepted exact source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          CREATED: ${{ github.event.pull_request.created_at }}
+          MERGED: ${{ github.event.pull_request.merged_at }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs?event=pull_request&head_sha=$HEAD&status=success&per_page=20" \
+            | jq -e --arg head "$HEAD" --arg created "$CREATED" --arg merged "$MERGED" \
+              '.workflow_runs | any(.head_sha == $head and .created_at >= $created and .updated_at <= $merged and .conclusion == "success")'
+      - name: Require protected signing inputs
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_PRIVATE_KEY }}
+          NOTARY_KEY_ID: ${{ vars.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ vars.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          test -d "$DEVELOPER_DIR"
+          for name in CERTIFICATE PASSWORD IDENTITY NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER; do
+            test -n "$(printenv "$name")" || { echo "Missing protected signing input: $name" >&2; exit 1; }
+          done
+      - name: Configure ephemeral signing keychain
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_PRIVATE_KEY }}
+          NOTARY_KEY_ID: ${{ vars.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ vars.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          umask 077
+          keychain="$RUNNER_TEMP/foundation-signing.keychain-db"
+          pass="$(openssl rand -hex 32)"
+          echo "::add-mask::$pass"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/foundation-signing.p12"
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/foundation-notary.p8"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security import "$RUNNER_TEMP/foundation-signing.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          xcrun notarytool store-credentials foundation-release --key "$RUNNER_TEMP/foundation-notary.p8" \
+            --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --keychain "$keychain"
+      - name: Build signed optimized arm64 app
+        env:
+          SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+        run: bash scripts/build-app.sh --release --sign-identity "$SIGNING_IDENTITY"
+      - name: Notarize, staple and verify Gatekeeper
+        env:
+          FOUNDATION_NOTARY_KEYCHAIN: ${{ runner.temp }}/foundation-signing.keychain-db
+        run: bash scripts/package-release.sh "$PWD/.build/Foundation.app" "$PWD/.build/distribution" foundation-release
+      - name: Publish immutable app release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          version="$(tr -d '\r\n' < VERSION)"
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo 'Release/tag already exists; immutable artifacts will not be overwritten.' >&2
+            exit 1
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_COMMIT" --draft \
+            --title "Foundation for macOS $version" --notes-file CHANGELOG.md \
+            .build/distribution/*.zip .build/distribution/SHA256SUMS .build/distribution/release.json
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+      - name: Remove ephemeral signing material
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/foundation-signing.keychain-db"
+          if test -f "$keychain"; then security delete-keychain "$keychain"; fi
+          rm -f -- "$RUNNER_TEMP/foundation-signing.p12" "$RUNNER_TEMP/foundation-notary.p8"

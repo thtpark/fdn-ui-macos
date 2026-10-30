@@ -7,6 +7,10 @@ import XCTest
 final class OfflineCLIIntegrationTests: XCTestCase {
   func testActualFoundationCLIVersionHelpGuideAndInvalidFlag() async throws {
     guard let executable = ProcessInfo.processInfo.environment["FOUNDATION_CLI_UNDER_TEST"] else {
+      if ProcessInfo.processInfo.environment["FOUNDATION_REQUIRE_CONTRACT_FIXTURES"] == "1" {
+        XCTFail("Release checks require FOUNDATION_CLI_UNDER_TEST; this test must not be skipped.")
+        return
+      }
       throw XCTSkip(
         "Set FOUNDATION_CLI_UNDER_TEST to an explicitly built CLI to run offline-only source compatibility checks."
       )
