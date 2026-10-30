@@ -199,8 +199,9 @@ Release CI also sets `FOUNDATION_APP_UNDER_TEST` to the built app and
 skip. It uses pinned Xcode 26.3 on the macOS 15 runner and the exact Foundation
 source lock, including the installation/update preservation test.
 
-Private cross-repository CI needs `FOUNDATION_REPO_TOKEN`, scoped read-only to
-`thtpark/fdn`. Signed publication runs only after a merged PR into `release`,
+The pinned Foundation source repository is public; contract CI uses the normal
+read-only Actions token and needs no additional cross-repository secret.
+Signed publication runs only after a merged PR into `release`,
 requires fresh exact-head acceptance, and uses the protected `macos-release`
 environment. Configure the approved team material there, never in source:
 

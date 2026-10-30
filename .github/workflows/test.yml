@@ -24,11 +24,6 @@ jobs:
         run: swift format lint --strict --recursive Package.swift Sources Tests
       - name: Build optimized development app
         run: bash scripts/build-app.sh --development-release
-      - name: Require private source access
-        env:
-          FOUNDATION_REPO_TOKEN: ${{ secrets.FOUNDATION_REPO_TOKEN }}
-        run: |
-          test -n "$FOUNDATION_REPO_TOKEN" || { echo 'Configure read-only FOUNDATION_REPO_TOKEN for thtpark/fdn.' >&2; exit 1; }
       - name: Resolve exact Foundation source
         id: foundation
         run: |
@@ -38,7 +33,6 @@ jobs:
         with:
           repository: ${{ steps.foundation.outputs.repository }}
           ref: ${{ steps.foundation.outputs.commit }}
-          token: ${{ secrets.FOUNDATION_REPO_TOKEN }}
           path: .build/foundation-source
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
