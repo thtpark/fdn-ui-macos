@@ -9,9 +9,17 @@ let package = Package(
     .executable(name: "FoundationDesktop", targets: ["FoundationDesktop"]),
     .executable(name: "FoundationLiveAcceptance", targets: ["FoundationLiveAcceptance"]),
   ],
+  dependencies: [
+    .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.10.1")
+  ],
   targets: [
     .target(name: "FoundationCore"),
-    .target(name: "FoundationUI", dependencies: ["FoundationCore"]),
+    .target(
+      name: "FoundationUI",
+      dependencies: [
+        "FoundationCore",
+        .product(name: "SwiftTerm", package: "SwiftTerm", condition: .when(platforms: [.macOS])),
+      ]),
     .executableTarget(name: "FoundationDesktop", dependencies: ["FoundationUI", "FoundationCore"]),
     .executableTarget(
       name: "FoundationLiveAcceptance", dependencies: ["FoundationUI", "FoundationCore"]),

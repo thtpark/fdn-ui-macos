@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.2.0 development version is implemented, locally built and tested.
+The 0.3.0 source adds Founder SSH onboarding and protected in-app sign-in clients.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
 
 The portable `FoundationCore` library is now shared with the sibling iOS app:
@@ -20,6 +20,14 @@ before its clients under a separately authorized rollout; SQL7 binaries cannot
 read SQL8. Connecting this app never installs or upgrades Foundation.
 Preview requires neither a server nor an enrolled identity.
 
+The new **Add agent** and protected viewer outcome-inspection flows require
+Foundation **0.3.15 or newer** on the Founder's selected local CLI. The older
+source lock above covers existing observation/content compatibility, not these
+new administrative commands. Missing capabilities fail explicitly; the app
+does not silently upgrade that CLI or fall back to a shell. New-worker setup
+selects the exact published running-server release and commit, not latest or a
+development build. Publication and live rollout remain separately authorized.
+
 The 0.3.10-to-0.3.13 Foundation cutover changes the locked native payload-schema
 fingerprint. Old identity proxies/control receivers cannot communicate with the
 new server merely because API/protocol version numbers remain 2. Coordinate
@@ -30,7 +38,7 @@ work around an ordinary software-compatibility denial.
 
 ## Build and run
 
-Requires Apple Silicon, macOS 14+ and Xcode with Swift 6. The current development
+Requires Apple Silicon, macOS 14+, npm and Xcode with Swift 6. The current development
 build was validated with Xcode 27.1 / Swift 6.4 on an arm64 Mac; the deployment
 target is not a claim of runtime qualification on every older macOS version.
 
@@ -44,7 +52,10 @@ open .build/Foundation.app --args --preview
 
 The script creates a **development-only, ad-hoc-signed** app. It does not install
 anything in Applications, register services, notarize or publish a release.
-No extra dependencies or Foundation binaries are bundled.
+No Foundation binaries are bundled. SwiftPM resolves the pinned SwiftTerm
+terminal dependency; the script uses `npm ci --ignore-scripts` to bundle pinned
+noVNC assets and their notices. The terminal uses CoreGraphics and does not
+require an extra Metal compiler component.
 
 For an optimized, explicitly development-only arm64 bundle:
 
@@ -119,10 +130,55 @@ open .build/Foundation.app
 Select your installed `agent-cli` and configuration, and explicitly Connect.
 Executable discovery does not depend on a login-shell PATH. The app preserves
 the current account/HOME and provider environment; it never creates, copies or
-borrows identity keys. It does not automatically connect on launch.
+borrows this Mac's identity keys. Explicit new-worker setup generates fresh
+keys on that target instead. It does not automatically connect on launch.
 
 You can open [Package.swift](Package.swift) in Xcode. SwiftPM owns the build
 metadata; there is no duplicate hand-maintained Xcode project.
+
+## Add agents and sign in without leaving the app
+
+In **Agents**, only an authenticated Founder sees **Add agent**. Confirm manual
+mode, provide an agent name, IP, existing non-root SSH username/port and
+optionally select your own SSH key. Password/passphrase and independent SSH
+host-key confirmation happen in the built-in protected terminal, not a saved
+form. The Founder's `agent-cli` handles verified installation, target-local key
+preparation, signed public registration, identity attachment and native user
+service verification. Existing Foundation state is never adopted or replaced.
+Linux needs an existing user manager; macOS needs that user's GUI login domain.
+There is no sudo, OS-account/desktop creation or direct provider install/login.
+New workers start in normal **AI mode** without an implicit pause; their runner
+retains the existing authentication, task, workspace and spending boundaries.
+
+Agent details and **Sessions & assistance** offer Founder **Request fresh
+sign-in** with provider, non-secret reason and optional project. The protected
+request lasts 15 minutes; queued/handled does not mean signed in. It starts no
+login/inference and changes no automation mode.
+
+In **Sessions & assistance**, Founder explicitly authorizes this requester's
+exact target/provider and terminal or VNC scope. Grants persist until revoked;
+**Open terminal** and **Open VNC** explicitly open five-minute connections under
+that grant without repeated target-human consent. VNC requires an actually
+advertised screen/configured application; whole-desktop fallback needs an
+explicit checkbox. A headless agent cannot use VNC. Founder can revoke grants
+and the requester can explicitly close its current session.
+
+Both clients stay in the app. A real PTY hosts `agent-cli`/tmux and SSH prompts.
+The VNC client uses bundled local noVNC, the existing SSH/mTLS relay and an
+ephemeral exact-loopback-origin web view; clipboard sharing is disabled.
+User-activated HTTPS sign-in links open a separate ephemeral in-app browser.
+No credentials, screenshots, transcripts or one-use viewer URL enter ordinary
+captured CLI results, drafts, shared messages or analytics. An embedded browser
+is not a promise that every external provider permits embedded sign-in; use the
+authorized remote browser/VNC flow when vendor consent requires it.
+
+The app retains only non-secret proposals/operation references. Interrupted
+native stages remain unknown and are not retried. **Inspect retained result**
+and Diagnostics inspect `agent add-status`/`assistance status`; verified
+completion/closure reconciles the original local proposal without reopening
+SSH/login. Existing uncertain native effects require operator inspection.
+Finishing a viewer is not provider-authentication, task-readiness, automation,
+spending or deployment acceptance.
 
 ## Implemented
 
@@ -188,8 +244,10 @@ Mode is passive at the top level; Founder mode actions remain in agent details.
 
 The UI gate cannot make ordinary existing writes atomically conditional on
 the caller's mode revision; see the [mode-race boundary](PLAN.md).
-Provider execution/login, remote viewers, installation/enrollment, reset/repair,
-upgrades and native service control are deliberately excluded.
+Arbitrary provider execution, local provider installation, Founder/server/device
+enrollment/recovery, reset/repair, upgrades and generic native service control
+remain excluded. The explicit new-worker and grant-backed authentication flows
+above are narrow exceptions, not a generic terminal/administrator command runner.
 
 ## Tests and evidence limits
 
@@ -206,6 +264,11 @@ FOUNDATION_CLI_UNDER_TEST=/ABSOLUTE/PATH/agent-cli swift test
 
 Without that explicit variable, the real-CLI test is reported as skipped.
 It never initializes configuration/state, connects an identity or starts inference.
+The new administrative tests also render both roles to verify the actual
+visible Add agent control, run an isolated fake CLI in a real PTY, and test
+read-only reconciliation without relaunching native work. Foundation's
+`BrowserInstalledNoVNC` test accepts an explicit `FOUNDATION_NOVNC_ASSETS` pointing
+to this built app's Resources/noVNC to validate the shipped module closure.
 Native render tests use fictional data and can save review images when
 `FOUNDATION_UI_SNAPSHOT_DIR` points to an explicit output directory.
 `FOUNDATION_OBSERVER_FIXTURE` can point to the Foundation test helper built from

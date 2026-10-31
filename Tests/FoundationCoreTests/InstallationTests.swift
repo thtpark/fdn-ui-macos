@@ -83,6 +83,16 @@
       let metadataURL = app.appendingPathComponent("Contents/Resources/FoundationBuild.json")
       let metadata = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: metadataURL))
       XCTAssertEqual(metadata["architecture"]?.string, "arm64")
+      for relative in [
+        "noVNC/core/rfb.js", "noVNC/LICENSE.txt", "SwiftTerm-LICENSE",
+      ] {
+        XCTAssertTrue(
+          FileManager.default.fileExists(
+            atPath: app.appendingPathComponent("Contents/Resources").appendingPathComponent(
+              relative
+            ).path),
+          "The installed app must contain its built-in viewer and notices.")
+      }
     }
 
     private func launchPreview(_ app: URL) async throws {

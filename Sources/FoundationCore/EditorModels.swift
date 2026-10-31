@@ -7,9 +7,11 @@ public enum EditorKind: String, Codable, Sendable {
   case comment, commentEdit, worklog, note, knowledge, projectCreate, projectEdit, status, mode,
     preferences, mention
   case workspaceBind, workspaceEnable, workspaceDisable
+  case signInRequest
 
   public var title: String {
     switch self {
+    case .signInRequest: "Request fresh sign-in"
     case .message: "New message"
     case .reply: "Reply"
     case .messageRead: "Acknowledge finished reading"
@@ -135,6 +137,11 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     }
     let result: Mutation
     switch request.kind {
+    case .signInRequest:
+      try text(reason, "Reason", maximum: 8192)
+      var fields: [String: JSONValue] = ["provider": .string(provider), "reason": .string(reason)]
+      if !project.isEmpty { fields["project_id"] = .string(project) }
+      result = Mutation(.signInRequest, target: request.target, body: .object(fields))
     case .message, .reply:
       try text(recipient, "Recipient", maximum: 128)
       var fields: [String: JSONValue] = [

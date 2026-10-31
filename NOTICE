@@ -4,7 +4,13 @@ third-party dependencies.
 
 This application uses Apple's system frameworks and the Swift toolchain.
 Apple platform components remain subject to their applicable terms.
-There are no third-party Swift package dependencies in this checkout.
+The native protected terminal uses SwiftTerm 1.10.1 (MIT); its license is
+included as SwiftTerm-LICENSE in the built app's Resources.
+The embedded VNC client uses unmodified noVNC 1.7.0 (MPL-2.0), including its
+distributed vendor code and notices. Its complete installed package, license
+and source modules are bundled under Resources/noVNC. Clipboard integration
+remains disabled by the separately installed Foundation CLI's viewer wrapper.
+These dependencies retain their own licenses and copyright notices.
 
 This notice does not grant an open-source license or change repository-owner
 distribution rights. The initial distribution is private.

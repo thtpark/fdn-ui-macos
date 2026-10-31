@@ -85,22 +85,30 @@ manual content editing, and eligible task/project decisions. Common actions have
 normal forms; technical information remains reachable through details, not a
 raw shell console.
 
-Not part of this app's first release:
+The 0.3 source revision adds Founder-only fresh-worker SSH onboarding, fresh
+sign-in requests and protected grant-backed terminal/VNC clients. It retains
+the original viewing/manual-content architecture and exact uncertainty rules.
+The original v1 exclusions below now apply except for these explicit flows.
 
-- Installing Foundation, registering host services, running another daemon,
-  enrolling/recovering identities, or silently updating the CLI.
-- Provider login terminals, credential entry/capture, provider execution,
-  `work run`, inference, VNC/tmux viewing, upgrades, reset, repair, or force-clear
-  buttons. Show their status and documented prerequisites where available.
+Not part of this app:
+
+- Installing a Foundation server, registering root/system services, running
+  another daemon, recovering identities, enrolling Founder devices or silently
+  updating the local CLI. Fresh workers use Founder's `agent add` under the
+  target's existing non-root user and exact published server release.
+- Capturing credential UI, arbitrary provider execution, `work run`, inference,
+  upgrades, reset, repair or force-clear buttons. Protected grant-backed
+  authentication terminals and VNC are explicit human-only views, not a shell
+  console or ordinary captured JSON process.
 - A new messaging archive, attachment store, cloud sync, remote filesystem
   browser, agent impersonation, or independent approval rules.
 - Access to another computer's private knowledge, workspace paths, or provider
   credentials. "All information" means information exposed to this local
   identity through the supported CLI.
 
-Read-only inspection of devices, sessions, grants, maintenance receipts, and
-diagnostics is in scope. Dangerous lifecycle/admin actions require a separately
-reviewed follow-on, not an unvalidated catch-all command runner.
+Devices and maintenance receipts remain read-only. Assistance grants may be
+explicitly issued/revoked by Founder; current requesters can open and close
+their scoped sessions. The CLI/server recheck authority and own target cleanup.
 
 ## 3. Architecture
 
@@ -121,7 +129,7 @@ Foundation authority and persistence
 ```
 
 Keep the implementation small: native views, a typed CLI adapter, and a private
-draft/operation store. No HTTP bridge, local web server, generic plugin layer,
+draft/operation store. No generic HTTP bridge, app-owned web server, generic plugin layer,
 or new authoritative database. Add a reusable Swift package only when both
 platforms have actual shared DTO/command code; do not copy business policy.
 
@@ -175,6 +183,16 @@ out of shared exports.
 Use one writer per connection, bounded read concurrency, and one shared watch
 child for visible windows. Quit stops only app-owned children, never the existing
 identity proxy, runner, provider process, or unrelated CLI sessions.
+
+Protected administration is a separate PTY lane: no `--json`,
+`--non-interactive`, captured output or transcript persistence. The native
+terminal renders bytes only to the human. For VNC, the existing CLI alone owns
+an authenticated loopback helper serving bundled trusted noVNC; its one-use URL
+stays in ephemeral UI memory and an exact-origin, nonpersistent web view.
+Explicit human HTTPS links use a separate ephemeral browser. Raw credential UI
+never enters the shared model/ordinary JSON transport or durable proposals.
+Keep original non-secret operations; outcome inspection never replays native
+installation, login or session creation.
 
 ## 4. Read freshness and human-write safety
 
@@ -270,13 +288,13 @@ ordinary invocations with the validated configuration and structured flags.
 | Task discussion | `discussion list TASK`, `mention list` | `comment add TASK --input -`, creator-only `comment edit COMMENT --input -`, `worklog add TASK --input -`, `mention acknowledge COMMENT --input -` |
 | Inbox / conversation | `message inbox`, `message show MESSAGE`, `message thread MESSAGE`, `message diagnose MESSAGE` | `message send --input -`, recipient-only `message read MESSAGE`, `message receipt MESSAGE --input -`; eligible request reporting in advanced details |
 | Projects | `project list`, `project show PROJECT` | `project create --input -`, authorized `project change PROJECT --input -`; delegation/creation grants remain a follow-on admin action |
-| Agents | `agent list`, `agent show AGENT`; authorized saved `agent diagnose AGENT` | Self status and Founder pause/resume; no impersonated status or arbitrary diagnosis access |
+| Agents | `agent list`, `agent show AGENT`; authorized saved `agent diagnose AGENT`; local `agent add-status OP` | Self status, Founder pause/resume, Founder-only `agent add` in a protected PTY and `agent request-sign-in AGENT --input -`; no non-Founder Add agent UI |
 | Shared notes | `note show company`, `note show project PROJECT`, `note show agent AGENT`; corresponding `note history`; `note context [--project PROJECT]` | `note set --input -`, complete document, reason, exact revision |
 | Local knowledge | `knowledge list`, `knowledge show KIND:NAME`, `knowledge history KIND:NAME` | `knowledge put --input -` for memory/skill/knowledge with revision/selection/archive controls |
 | Workspaces / computer | `workspace list`, `inventory show`; explicit `inventory refresh` | Workspace binding/enable/disable is a separately confirmed local tool-permission flow after content editing is stable |
 | Providers / preferences | `preferences show`; explicit `provider status [--provider ...]` without inference | `preferences set --input -`; provider install/login/update/exec excluded |
 | Activity | `watch [--project PROJECT --task TASK --since CURSOR --limit N --once]`, histories and mentions | Discussion/mention actions above; never an auto-published terminal transcript |
-| Sessions / grants | Party-scoped `session list`, `session show SESSION`, `assistance list`, `assistance show GRANT`; `screen list` | Read-only in v1; no protected terminal, viewer URL capture, or inferred consent |
+| Sessions / grants | Party-scoped `session list`, `session show SESSION`, `assistance list`, `assistance show GRANT`; advertised agent screens; `assistance status OP` | Founder `assistance grant/revoke`; own exact grant `assistance open` in protected built-in tmux/VNC; requester `session change` close; no inferred authorization |
 | Founder devices | `device list`, current `agent identity` | Read-only in v1; registration/revocation/recovery is separate |
 | Diagnostics / maintenance | `agent operation REQUEST`, `upgrade status`, redacted `config show` | Inspection only; refresh/reset/repair/upgrade actions excluded |
 | Help | Offline `guide list`, `guide show PATH`, supported command help | No automatic guide installation or reference fetching |

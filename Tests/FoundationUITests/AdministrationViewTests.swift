@@ -1,0 +1,134 @@
+import AppKit
+import Foundation
+import FoundationCore
+import SwiftUI
+import Vision
+import XCTest
+
+@testable import FoundationUI
+
+@MainActor
+final class AdministrationViewTests: XCTestCase {
+  private var directory: URL!
+  override func setUp() async throws {
+    _ = NSApplication.shared
+    directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationProtectedView-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(
+      at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  }
+  override func tearDown() async throws { try FileManager.default.removeItem(at: directory) }
+
+  func testViewerBootstrapIsChunkedBoundedAndStrictlyLoopback() throws {
+    let key = String(repeating: "a", count: 43)
+    let line = "http://127.0.0.1:12345/bootstrap?key=\(key)"
+    var parser = ViewerBootstrap()
+    XCTAssertNil(parser.receive(Array("Instructions\r\n\(line.prefix(30))".utf8)[...]))
+    let url = try XCTUnwrap(parser.receive(Array("\(line.dropFirst(30))\r\n".utf8)[...]))
+    XCTAssertEqual(url.host, "127.0.0.1")
+    XCTAssertEqual(url.port, 12345)
+    for invalid in [
+      line.replacingOccurrences(of: "127.0.0.1", with: "localhost"),
+      line.replacingOccurrences(of: "127.0.0.1", with: "192.0.2.1"),
+      line + "&extra=value", line + "#fragment",
+      line.replacingOccurrences(of: "/bootstrap", with: "/other"),
+      line.replacingOccurrences(of: "12345", with: "0"),
+    ] {
+      XCTAssertFalse(ViewerBootstrap.valid(try XCTUnwrap(URL(string: invalid))))
+    }
+    XCTAssertNil(parser.receive(Array(String(repeating: "x", count: 100_000).utf8)[...]))
+    XCTAssertNil(parser.receive(Array("\n".utf8)[...]))
+  }
+
+  func testVNCBrowserCannotNavigateOffItsExactLoopbackOrigin() throws {
+    let url = try XCTUnwrap(
+      URL(string: "http://127.0.0.1:12345/bootstrap?key=" + String(repeating: "a", count: 43)))
+    let browser = ProtectedBrowser(url: url, loopbackOnly: true, failed: {})
+    let coordinator = browser.makeCoordinator()
+    XCTAssertTrue(
+      coordinator.responds(
+        to: NSSelectorFromString("webView:decidePolicyForNavigationAction:decisionHandler:")))
+    XCTAssertTrue(
+      coordinator.allowed(try XCTUnwrap(URL(string: "http://127.0.0.1:12345/viewer/private/"))))
+    for address in [
+      "http://localhost:12345/", "http://127.0.0.1:54321/", "https://example.com/",
+      "file:///tmp/viewer",
+    ] {
+      XCTAssertFalse(coordinator.allowed(try XCTUnwrap(URL(string: address))))
+    }
+  }
+
+  func testActualNativeAgentAddControlIsAbsentForNonFounder() async throws {
+    for founder in [true, false] {
+      let model = AppModel(
+        preview: true, settings: .init(executable: "/preview"),
+        privateStore: PrivateStore(
+          root: directory.appendingPathComponent(founder ? "founder" : "worker")),
+        client: PreviewCLI(founder: founder))
+      model.setVisible(true)
+      await model.connect()
+      let view = NSHostingView(rootView: RegistryWorkspace(model: model, kind: .agents))
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+        styleMask: [.titled], backing: .buffered, defer: false)
+      window.contentView = view
+      view.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+      view.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(150))
+      let actual = try renderedText(view).lowercased()
+      XCTAssertTrue(
+        actual.contains("agents") && actual.contains("atlas"),
+        "The actual registry must render before checking role visibility.")
+      XCTAssertEqual(actual.contains("add agent"), founder, "Rendered registry text: \(actual)")
+      window.contentView = nil
+      await model.shutdown()
+    }
+  }
+
+  private func renderedText(_ view: NSView) throws -> String {
+    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    let image = try XCTUnwrap(bitmap.cgImage)
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["en-US"]
+    request.usesLanguageCorrection = false
+    try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
+      separator: " ")
+  }
+
+  func testProtectedCLIActuallyRunsWithPTYWithoutSavingTranscript() async throws {
+    let executable = directory.appendingPathComponent("fixture-cli")
+    let script = """
+      #!/bin/sh
+      case "$*" in
+        *"agent add-status"*)
+          printf '%s\\n' '{"ok":true,"data":{"operation_id":"op_pty_fixture","installed":true,"enrolled":true,"connected":true,"mode":"ai"},"warnings":[]}'
+          ;;
+        *)
+          test -t 0 && test -t 1 && test -t 2 || exit 6
+          printf '%s\\n' 'Fictional protected terminal, no credentials.'
+          ;;
+      esac
+      """
+    try Data(script.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    var draft = AgentAdditionDraft()
+    draft.name = "Fixture"
+    draft.host = "192.0.2.10"
+    draft.user = "worker"
+    let session = ProtectedTerminalSession()
+    let invocation = try ProtectedInvocation(
+      settings: .init(executable: executable.path), mutation: draft.mutation(),
+      operationID: "op_pty_fixture")
+    let result = try await session.run(invocation)
+    XCTAssertEqual(result.data["connected"]?.boolean, true)
+    XCTAssertEqual(result.operationID, "op_pty_fixture")
+    XCTAssertFalse(session.running)
+    XCTAssertNil(session.bootstrapURL)
+    session.erase()
+    XCTAssertEqual(
+      try FileManager.default.contentsOfDirectory(atPath: directory.path), ["fixture-cli"])
+  }
+}

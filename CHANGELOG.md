@@ -1,4 +1,21 @@
-# Foundation for macOS 0.2.0
+# Foundation for macOS 0.3.0
+
+- Founder-only Add agent form delegates fresh-worker SSH installation and
+  signed public enrollment to `agent-cli agent add`; passwords/passphrases
+  stay in a real protected human PTY. Non-Founders see no Add agent control.
+- Founder fresh sign-in requests with provider, reason, optional project and
+  explicit 15-minute request semantics.
+- Persistent scoped assistance grant authorization/revocation and built-in
+  tmux/terminal and noVNC clients, with temporary in-app sign-in browsers,
+  loopback-only VNC, explicit real-screen/desktop-fallback checks and no
+  transcript/credential/viewer-URL persistence.
+- Retained non-secret proposals and read-only native/session outcome inspection;
+  no automatic install/login/viewer retries after uncertain responses.
+- Requires Foundation 0.3.15 administrative CLI capabilities. Existing content/
+  observation compatibility remains separately pinned; no live rollout or
+  provider/desktop qualification is implied.
+
+## Foundation for macOS 0.2.0
 
 Initial private release candidate, Apple Silicon only, macOS 14 or newer.
 Requires the separately installed compatible Foundation CLI/server identified

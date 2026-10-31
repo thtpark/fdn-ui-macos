@@ -18,6 +18,7 @@ public actor PreviewCLI: AgentCLI {
   private var entries: [JSONValue]
   private var notes: [String: JSONValue] = [:]
   private var knowledge: [JSONValue]
+  private var grants: [JSONValue] = []
   private var receipts: [String: (Mutation, JSONValue)] = [:]
   private var sequence: Int64 = 1
   private var watchers: [UUID: AsyncThrowingStream<JSONValue, any Error>.Continuation] = [:]
@@ -25,7 +26,7 @@ public actor PreviewCLI: AgentCLI {
   private var subscriptions: [ReadQuery] = []
   private let timestamp: Int64
 
-  public init() {
+  public init(founder: Bool = true) {
     let now = Int64(Date().timeIntervalSince1970)
     timestamp = now
     func agent(_ id: String, _ name: String, _ founder: Bool) -> JSONValue {
@@ -40,7 +41,7 @@ public actor PreviewCLI: AgentCLI {
       ])
     }
     agents = [
-      agent(PreviewIDs.mira, "Mira", true), agent(PreviewIDs.atlas, "Atlas", false),
+      agent(PreviewIDs.mira, "Mira", founder), agent(PreviewIDs.atlas, "Atlas", false),
       agent(PreviewIDs.ember, "Ember", false),
     ]
     projects = [
@@ -327,6 +328,9 @@ public actor PreviewCLI: AgentCLI {
             "message thread-page", "note show",
             "discussion list", "discussion show",
             "watch", "observe",
+            "agent add", "agent add-status", "agent request-sign-in", "assistance grant",
+            "assistance list", "assistance show", "assistance open", "assistance status",
+            "assistance revoke",
           ].map(JSONValue.string))
       ])
     case .identity:
@@ -445,8 +449,13 @@ public actor PreviewCLI: AgentCLI {
         "provider": .string("copilot"), "authentication": .string("unknown"),
         "note": .string("No provider was probed in preview."),
       ])
-    case .sessions, .grants, .screens: data = .array([])
-    case .session, .grant, .operation:
+    case .sessions, .screens: data = .array([])
+    case .grants: data = .array(grants)
+    case .additionStatus, .assistanceStatus:
+      throw CLIFailure(
+        code: "prerequisite", message: "Preview has no native installation or viewer operation.")
+    case .grant: data = try find(grants, query.id)
+    case .session, .operation:
       throw CLIFailure(code: "not-found", message: "No such item exists in the fictional preview.")
     case .devices: data = .array([try await self.query(ReadQuery(.identity)).data])
     case .diagnostics:
@@ -498,6 +507,31 @@ public actor PreviewCLI: AgentCLI {
     var object = mutation.body.object ?? [:]
     let result: JSONValue
     switch mutation.kind {
+    case .agentAdd, .assistanceOpen, .sessionClose:
+      throw CLIFailure(
+        code: "prerequisite", message: "Preview never starts SSH, login or a viewer.")
+    case .assistanceGrant:
+      object["id"] = .string(
+        "grant_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+      object["active"] = .bool(true)
+      object["revision"] = .integer(1)
+      grants.append(.object(object))
+      result = .object(object)
+    case .assistanceRevoke:
+      let index = try index(grants, mutation.target)
+      var grant = grants[index].object!
+      grant["active"] = .bool(false)
+      grant["revision"] = .integer((grant["revision"]?.integer ?? 0) + 1)
+      grants[index] = .object(grant)
+      result = grants[index]
+    case .signInRequest:
+      result = .object([
+        "id": .string(
+          "message_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()),
+        "recipient_id": .string(mutation.target), "kind": .string("authentication-control"),
+        "response_requested": .bool(false),
+        "expires_at": .integer(Int64(Date().timeIntervalSince1970) + 900),
+      ])
     case .mode:
       var agent = agents[0].object!
       agent["mode"] = object["mode"]

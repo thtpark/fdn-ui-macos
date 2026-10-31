@@ -55,9 +55,10 @@ private actor PermitPool {
     }
 
     public func query(_ query: ReadQuery) async throws -> CLIResponse {
+      let direct = [.additionStatus, .assistanceStatus].contains(query.kind)
       let offline = [.version, .help, .guides, .guide].contains(query.kind)
       let started = await observer.started
-      if !offline || started {
+      if !direct && (!offline || started) {
         let response = try await observer.query(query)
         try query.validate(response.data)
         return response
@@ -86,6 +87,10 @@ private actor PermitPool {
 
     public func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
       try mutation.validate()
+      guard !mutation.requiresProtectedTerminal else {
+        throw CLIFailure.invalid(
+          "This action requires the app's explicit protected human terminal, never captured JSON.")
+      }
       let args = try mutation.arguments()
       let input = args.suffix(2) == ["--input", "-"] ? try mutation.body.encoded() : Data()
       let invocation = try Invocation(

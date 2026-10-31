@@ -5,6 +5,7 @@ struct RegistryWorkspace: View {
   @Bindable var model: AppModel
   let kind: ReadQuery.Kind
   @State private var search = ""
+  @State private var addingAgent = false
   private var query: ReadQuery { ReadQuery(kind) }
   private var agentRegistry: Bool { kind == .agents }
   private var selected: Binding<String?> {
@@ -20,6 +21,16 @@ struct RegistryWorkspace: View {
         HStack {
           Text(agentRegistry ? "Agents" : "Projects").font(.title2.bold())
           Spacer()
+          if agentRegistry && model.actor?.founder == true {
+            Button {
+              addingAgent = true
+            } label: {
+              Label("Add agent", systemImage: "plus")
+            }
+            .disabled(!model.founderAdministrationAvailable)
+            .accessibilityIdentifier("add-agent")
+            .help("Founder-only SSH installation and signed enrollment. Confirm manual mode first.")
+          }
           if !agentRegistry {
             ManualButton(
               title: "New", symbol: "plus", model: model, request: EditorRequest(.projectCreate))
@@ -72,6 +83,7 @@ struct RegistryWorkspace: View {
         }.padding(28)
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    .sheet(isPresented: $addingAgent) { AgentAdditionView(model: model) }
     .task(id: query) {
       model.activeQueries = [query]
       await model.load(query)
@@ -116,6 +128,13 @@ struct RegistryWorkspace: View {
           Button("Pause / resume this agent...") {
             model.editor = EditorRequest(.mode, target: value.id ?? "", basis: value)
           }.disabled(model.writing)
+          Button("Request fresh sign-in...") {
+            model.editor = EditorRequest(.signInRequest, target: value.id ?? "")
+          }.disabled(!model.founderAdministrationAvailable)
+          Button("Open sign-in assistance") {
+            model.selectedAgentID = value.id
+            model.section = .sessions
+          }
         }
       } else {
         FullTextSection(title: "Description", text: value["description"]?.string)

@@ -38,6 +38,23 @@ The native light/dark/editor render checks are distinct from these SVGs.
 
 ## 1. Experience
 
+### 0.3 administrative extension
+
+Only Founder sees Add agent in the agent registry. The normal account/manual
+gate is visible; non-Founders have no hidden-in-plain-sight disabled enrollment
+button. The form collects name/IP/existing SSH user/port and an optional key
+reference; actual SSH credentials and independent host-key confirmation stay
+in the built-in human terminal. The selected Founder CLI owns the exact
+published-server-release install/enrollment flow, never a UI-generated shell.
+
+Sign-in requests have ordinary typed provider/reason/project forms and visible
+15-minute semantics, distinct from successful authentication. Sessions show
+persistent revocable grants, explicit five-minute opens, real advertised
+screens/applications and labelled explicit whole-desktop fallback. Built-in
+tmux and VNC clients never persist or export credentials, transcripts or viewer
+URLs. Missing CLI capabilities/screens/managers fail explicitly. Native
+uncertainty retains original proposals; inspection is read-only, never retry.
+
 A calm, spacious workspace rather than a terminal skin or a wall of metrics.
 The overview answers "Who am I, what is happening, and what needs attention?"
 Every summary opens its full list/detail; no information is dashboard-only.
@@ -229,7 +246,8 @@ does not publish the content into shared notes.
   archive state, scoped task and note links. Eligible content editing is manual.
 - **Agents:** public role/mode/activity/last-seen, stale/unknown indicators and
   public details. General diagnostics are only Founder/self. Public status
-  never opens another actor's private inbox.
+  never opens another actor's private inbox. Founder-only Add agent and fresh
+  sign-in requests are subject to fresh authority/manual checks.
 - **Activity & mentions:** filterable shared events, stable sequence/source links,
   own pending mention references and exact-generation acknowledgements.
 - **Workspaces/inventory:** local bindings, enabled state, permitted tools and
@@ -238,7 +256,8 @@ does not publish the content into shared notes.
   authentication/capability observations and time, no inferred login success.
   Explicit readiness probes do not start inference.
 - **Sessions/assistance:** authorized parties, scope, state, expiry, retained grant
-  versus connection distinction. Read-only inspection in the first release.
+  versus connection distinction. Explicit grant issuance/revocation, requester
+  connection/closure and protected human-only built-in tmux/VNC clients.
 - **Devices:** Founder's actual enrolled bindings and revoked state; no fabricated
   per-device mode, worker health, or extra work slot.
 - **Diagnostics/maintenance:** saved safe observations, actual operation states,

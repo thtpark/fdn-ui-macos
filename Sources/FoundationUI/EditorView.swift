@@ -199,6 +199,21 @@ struct EditorView: View {
 
   @ViewBuilder private var fields: some View {
     switch request.kind {
+    case .signInRequest:
+      Text("Request a fresh sign-in check for \(model.name(for: request.target))").font(.headline)
+      Picker("Provider", selection: $draft.provider) {
+        Text("Codex").tag("codex")
+        Text("Copilot").tag("copilot")
+      }
+      Picker("Project scope", selection: $draft.project) {
+        Text("No project (Founder bootstrap)").tag("")
+        ForEach(model.projects.compactMap(\.id), id: \.self) { id in
+          Text(model.name(for: id)).tag(id)
+        }
+      }
+      Text(
+        "Founder-only protected request, valid for 15 minutes. This asks the unattended target to check authentication; it does not start login, inference, change mode or renew a grant. Open authorized assistance separately in Sessions & assistance."
+      ).font(.callout).foregroundStyle(.secondary)
     case .message, .reply: messageFields
     case .messageRead:
       Text(
@@ -437,6 +452,7 @@ struct EditorView: View {
     [
       .taskEdit, .taskAssign, .taskProvider, .taskWorkspace, .taskStatus, .taskApprove, .taskVerify,
       .taskStop, .taskWithdraw, .taskArchive, .note, .projectEdit, .mode, .requestReport,
+      .signInRequest,
     ].contains(request.kind)
   }
   private func field(_ label: String, text: Binding<String>) -> some View {

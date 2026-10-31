@@ -10,7 +10,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case knowledge, knowledgeItem, knowledgeHistory, workspaces, inventory, inventoryRefresh,
       preferences, provider
     case sessions, session, grants, grant, screens, devices, diagnostics, operation, upgrade,
-      configuration, guides, guide, doctor, events
+      configuration, guides, guide, doctor, events, additionStatus, assistanceStatus
   }
 
   public var kind: Kind
@@ -52,7 +52,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   }
 
   public var subscribable: Bool {
-    ![.provider, .inventoryRefresh, .doctor, .version, .help].contains(kind)
+    ![.provider, .inventoryRefresh, .doctor, .version, .help, .additionStatus, .assistanceStatus]
+      .contains(kind)
   }
 
   public init(observed value: JSONValue) throws {
@@ -85,6 +86,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .work: return ["work", "status"]
     case .agents: return ["agent", "list"]
     case .agent: return try entity(["agent", "show"])
+    case .additionStatus: return try entity(["agent", "add-status"])
+    case .assistanceStatus: return try entity(["assistance", "status"])
     case .projects: return ["project", "list"]
     case .project: return try entity(["project", "show"])
     case .tasks:
@@ -150,6 +153,25 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   }
 
   public func validate(_ data: JSONValue) throws {
+    if kind == .additionStatus {
+      guard data["operation_id"]?.string == id,
+        data["installed"]?.boolean != nil, data["enrolled"]?.boolean != nil,
+        data["connected"]?.boolean != nil,
+        data["connected"]?.boolean != true || ["ai", "manual"].contains(data["mode"]?.string ?? "")
+      else {
+        throw CLIFailure.protocolError(
+          "Addition status lacks exact operation and observed stage/mode fields.")
+      }
+    }
+    if kind == .assistanceStatus {
+      _ = try data.requiredString("id")
+      guard
+        ["requested", "consented", "active", "closed", "expired", "denied", "revoked", "failed"]
+          .contains(data["state"]?.string ?? "")
+      else {
+        throw CLIFailure.protocolError("Assistance status has no observed session state.")
+      }
+    }
     if isPaged {
       guard data["items"]?.array != nil,
         data["next_cursor"] == nil || data["next_cursor"]?.string != nil
@@ -226,6 +248,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     case projectCreate, projectChange, noteSet, knowledgePut, status, mode, preferences,
       mentionAcknowledge, requestReport
     case workspaceBind, workspaceEnable, workspaceDisable
+    case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
   }
   public let kind: Kind
   public let target: String
@@ -241,9 +264,13 @@ public struct Mutation: Codable, Hashable, Sendable {
     self.revision = revision
   }
   public var exactReplaySupported: Bool {
-    ![.knowledgePut, .preferences, .workspaceBind, .workspaceEnable, .workspaceDisable].contains(
+    ![
+      .knowledgePut, .preferences, .workspaceBind, .workspaceEnable, .workspaceDisable, .agentAdd,
+      .assistanceOpen,
+    ].contains(
       kind)
   }
+  public var requiresProtectedTerminal: Bool { [.agentAdd, .assistanceOpen].contains(kind) }
   public var isPause: Bool { kind == .mode && body["mode"]?.string == "manual" }
 
   public func arguments() throws -> [String] {
@@ -251,6 +278,46 @@ public struct Mutation: Codable, Hashable, Sendable {
     var needsTarget = false
     var input = true
     switch kind {
+    case .agentAdd:
+      guard let host = body["host"]?.string, let user = body["user"]?.string,
+        let name = body["name"]?.string, let port = body["port"]?.integer,
+        (1...65535).contains(port), !host.isEmpty, !user.isEmpty, !name.isEmpty,
+        ![host, user, name].contains(where: { $0.contains("\0") })
+      else { throw CLIFailure.invalid("Review the SSH target before adding an agent.") }
+      var args = [
+        "agent", "add", "--host", host, "--user", user, "--name", name, "--port", String(port),
+      ]
+      if let key = body["identity_file"]?.string, !key.isEmpty {
+        guard key.hasPrefix("/"), !key.contains("\0") else {
+          throw CLIFailure.invalid("Choose an absolute SSH key-file path.")
+        }
+        args += ["--identity-file", key]
+      }
+      return args
+    case .signInRequest:
+      prefix = ["agent", "request-sign-in"]
+      needsTarget = true
+    case .assistanceGrant: prefix = ["assistance", "grant"]
+    case .assistanceRevoke:
+      prefix = ["assistance", "revoke"]
+      needsTarget = true
+    case .sessionClose:
+      prefix = ["session", "change"]
+      needsTarget = true
+    case .assistanceOpen:
+      guard !target.isEmpty, !target.hasPrefix("-"), !target.contains("\0"),
+        ["tmux", "vnc"].contains(body["mode"]?.string ?? ""),
+        let provider = body["provider"]?.string, ["codex", "copilot"].contains(provider)
+      else { throw CLIFailure.invalid("Select an active authentication grant and provider.") }
+      var args = ["assistance", "open", target, "--provider", provider, "--ttl", "300"]
+      if body["mode"]?.string == "vnc" {
+        guard let assets = body["assets_dir"]?.string, assets.hasPrefix("/"), !assets.contains("\0")
+        else {
+          throw CLIFailure.invalid("The app's bundled trusted VNC assets are required.")
+        }
+        args += ["--viewer", "browser", "--listen", "127.0.0.1:0", "--assets-dir", assets]
+      }
+      return args
     case .taskCreate: prefix = ["task", "create"]
     case .taskChange:
       prefix = ["task", "change"]
@@ -320,11 +387,31 @@ public struct Mutation: Codable, Hashable, Sendable {
     guard try body.encoded().count <= 1_048_576 else {
       throw CLIFailure.invalid("The CLI input exceeds 1 MiB.")
     }
+    if [.signInRequest, .assistanceGrant].contains(kind) {
+      guard ["codex", "copilot"].contains(body["provider"]?.string ?? ""),
+        let reason = body["reason"]?.string,
+        !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        reason.utf8.count <= 8192, !reason.contains("\0")
+      else { throw CLIFailure.invalid("Choose Codex or Copilot and provide a non-secret reason.") }
+    }
+    if kind == .assistanceGrant {
+      guard let requester = body["requester_id"]?.string, !requester.isEmpty,
+        let target = body["target_id"]?.string, !target.isEmpty, target != requester,
+        ["tmux", "vnc"].contains(body["mode"]?.string ?? ""),
+        body["purpose"]?.string == "authentication"
+      else {
+        throw CLIFailure.invalid("Review the exact requester, target and authentication scope.")
+      }
+    }
     let needsRevision: [Kind] = [
       .taskChange, .commentEdit, .messageReceipt, .projectChange, .noteSet, .mode, .requestReport,
+      .sessionClose, .assistanceRevoke,
     ]
     if needsRevision.contains(kind), revision == nil {
       throw CLIFailure.invalid("Read and review the current revision before editing.")
+    }
+    if kind == .sessionClose && body != .object(["action": .string("close")]) {
+      throw CLIFailure.invalid("Only explicit session closure is supported by this action.")
     }
     if kind == .noteSet {
       guard let content = body["content"]?.string, content.utf8.count <= 65_536,
@@ -353,7 +440,7 @@ public struct Mutation: Codable, Hashable, Sendable {
         throw CLIFailure.invalid("Public status must be one line, up to 160 Unicode characters.")
       }
     }
-    if [.taskChange, .projectChange, .noteSet, .mode].contains(kind) {
+    if [.taskChange, .projectChange, .noteSet, .mode, .assistanceRevoke].contains(kind) {
       guard let reason = body["reason"]?.string,
         !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         reason.utf8.count <= 8192, !reason.contains("\0")

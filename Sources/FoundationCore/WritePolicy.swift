@@ -29,6 +29,25 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
+    case .sessionClose:
+      guard basis?["requester_id"]?.string == actor.id else {
+        throw denied("Only this session's requester may close it from this app.")
+      }
+    case .agentAdd, .signInRequest, .assistanceGrant, .assistanceRevoke:
+      guard actor.founder else {
+        throw denied("Only Founder may add agents, request fresh sign-in or authorize assistance.")
+      }
+      if mutation.kind == .assistanceGrant && mutation.body["requester_id"]?.string != actor.id {
+        throw denied("The app only authorizes assistance for its own enrolled requester.")
+      }
+    case .assistanceOpen:
+      guard basis?["active"]?.boolean == true, basis?["requester_id"]?.string == actor.id,
+        basis?["purpose"]?.string == "authentication", basis?["mode"] == mutation.body["mode"],
+        (basis?["provider"]?.string ?? "").isEmpty
+          || basis?["provider"] == mutation.body["provider"]
+      else {
+        throw denied("Only this active grant's exact authorized requester may open assistance.")
+      }
     case .mode:
       guard actor.founder else { throw denied("Only Founder may change automation mode.") }
     case .commentEdit:

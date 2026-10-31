@@ -37,6 +37,7 @@ if test "$DISTRIBUTION" = true && test "$DIRTY" = true; then
   echo 'Distribution requires a clean source checkout.' >&2
   exit 1
 fi
+npm ci --ignore-scripts --no-audit --no-fund
 swift build --configuration "$CONFIGURATION" --arch arm64 --product FoundationDesktop
 BIN_DIR="$(swift build --configuration "$CONFIGURATION" --arch arm64 --show-bin-path)"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -45,6 +46,10 @@ swift scripts/generate-icon.swift "$ROOT/.build/Foundation.iconset"
 /usr/bin/iconutil -c icns "$ROOT/.build/Foundation.iconset" -o "$APP/Contents/Resources/Foundation.icns"
 /usr/bin/ditto "$ROOT/NOTICE" "$APP/Contents/Resources/NOTICE"
 /usr/bin/ditto "$ROOT/CHANGELOG.md" "$APP/Contents/Resources/CHANGELOG.md"
+/usr/bin/ditto "$ROOT/.build/checkouts/SwiftTerm/LICENSE" "$APP/Contents/Resources/SwiftTerm-LICENSE"
+/usr/bin/ditto "$ROOT/node_modules/@novnc/novnc" "$APP/Contents/Resources/noVNC"
+test -f "$APP/Contents/Resources/noVNC/LICENSE.txt"
+test -f "$APP/Contents/Resources/noVNC/core/rfb.js"
 python3 - "$APP" "$ROOT" "$VERSION" "$COMMIT" "$DIRTY" "$CONFIGURATION" "$DISTRIBUTION" <<'PY'
 import json, pathlib, plistlib, subprocess, sys
 app, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
@@ -53,9 +58,10 @@ plist = {
     "CFBundleIdentifier": "dev.foundation.desktop", "CFBundleName": "Foundation",
     "CFBundleDisplayName": "Foundation", "CFBundleExecutable": "FoundationDesktop",
     "CFBundleIconFile": "Foundation.icns", "CFBundlePackageType": "APPL",
-    "CFBundleShortVersionString": version, "CFBundleVersion": "2",
+    "CFBundleShortVersionString": version, "CFBundleVersion": "3",
     "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True,
     "LSArchitecturePriority": ["arm64"], "LSRequiresNativeExecution": True,
+    "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
 }
 (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
 metadata = {

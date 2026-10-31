@@ -165,7 +165,8 @@ public struct WorkspaceView: View {
     case .projects: RegistryWorkspace(model: model, kind: .projects)
     case .agents: RegistryWorkspace(model: model, kind: .agents)
     case .knowledge: KnowledgeWorkspace(model: model)
-    case .activity, .workspaces, .providers, .sessions, .devices, .diagnostics, .help:
+    case .sessions: AssistanceWorkspace(model: model)
+    case .activity, .workspaces, .providers, .devices, .diagnostics, .help:
       InformationWorkspace(model: model, section: model.section ?? .help)
     case .connection: ConnectionView(model: model)
     }

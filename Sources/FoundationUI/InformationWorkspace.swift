@@ -7,6 +7,7 @@ struct InformationWorkspace: View {
   @State private var lookupID = ""
   @State private var lookupQuery: ReadQuery?
   @State private var replayProposal: Proposal?
+  @State private var protectedResult: JSONValue?
   private var queries: [ReadQuery] {
     switch section {
     case .activity: [ReadQuery(.events), ReadQuery(.mentions)]
@@ -58,6 +59,9 @@ struct InformationWorkspace: View {
         if let lookupQuery {
           QueryInspector(model: model, query: lookupQuery, title: "Explicit item lookup")
         }
+        if let protectedResult {
+          JSONInspector(value: protectedResult, title: "Read-only protected operation inspection")
+        }
       }.padding(32).frame(maxWidth: 1350, alignment: .leading).frame(maxWidth: .infinity)
     }
     .task(id: section) {
@@ -93,7 +97,7 @@ struct InformationWorkspace: View {
     case .workspaces:
       "Private local bindings and saved observations. Tool permission is explicit, never granted by assignment."
     case .providers:
-      "Configured preferences and deliberate readiness probes. No inference or login UI."
+      "Configured preferences, deliberate readiness probes and protected sign-in assistance. No inference."
     case .sessions:
       "Party-scoped metadata only. Inspecting a grant/session never opens remote access."
     case .devices:
@@ -158,9 +162,10 @@ struct InformationWorkspace: View {
       WorkspaceCard {
         Text("Check actual provider readiness").font(.headline)
         Text(
-          "This explicitly runs bounded version/capability/auth probes, never inference. Login and protected credential input are not captured by this app."
+          "This explicitly runs bounded version/capability/auth probes, never inference. Protected sign-in views do not save credentials or transcripts."
         ).font(.callout).foregroundStyle(.secondary)
         Button("Check readiness now") { Task { await model.load(ReadQuery(.provider)) } }
+        Button("Open sign-in requests & assistance") { model.section = .sessions }
         ResourceContent(state: model.resource(ReadQuery(.provider))) { value in
           JSONInspector(value: value)
         }
@@ -241,7 +246,19 @@ struct InformationWorkspace: View {
             JSONInspector(value: result, title: "Actual CLI result")
           }
           if [.prepared, .sending, .uncertain].contains(proposal.state) {
-            if proposal.mutation.exactReplaySupported {
+            if proposal.mutation.requiresProtectedTerminal {
+              Button("Inspect retained operation (no retry)") {
+                Task {
+                  do { protectedResult = try await model.inspectProtected(proposal) } catch {
+                    model.notice = error.localizedDescription
+                  }
+                }
+              }.disabled(model.writing)
+              Text(
+                "A verified finished installation or retired session reconciles this local proposal. Uncertain native stages remain blocked for operator inspection; this never reruns SSH, login or a viewer."
+              )
+              .font(.caption).foregroundStyle(.secondary)
+            } else if proposal.mutation.exactReplaySupported {
               Button("Explicitly reconcile exact original proposal...") {
                 replayProposal = proposal
               }.disabled(!model.manualAvailable && !proposal.mutation.isPause)

@@ -59,6 +59,7 @@ public final class AppModel {
   public private(set) var actor: AgentSnapshot?
   public private(set) var binding: IdentityBinding?
   public private(set) var version: JSONValue?
+  public private(set) var availableCommands: Set<String> = []
   public private(set) var modeObservedAt: Date?
   public private(set) var proposals: [Proposal] = []
   public private(set) var writing = false
@@ -133,6 +134,9 @@ public final class AppModel {
     connected && actor?.active == true && actor?.mode == "manual"
       && observingReady && !writing
   }
+  public var founderAdministrationAvailable: Bool {
+    manualAvailable && actor?.founder == true
+  }
   public var unresolved: [Proposal] {
     proposals.filter { [.prepared, .sending, .uncertain].contains($0.state) }
   }
@@ -203,6 +207,7 @@ public final class AppModel {
       modeObservedAt = Date()
       proposals = saved
       connected = true
+      availableCommands = Set(commands)
       observingReady = true
       currentRoute = route()
       connecting = false
@@ -226,6 +231,7 @@ public final class AppModel {
       guard session == attempt else { return }
       connecting = false
       connected = false
+      availableCommands = []
       modeObservedAt = nil
       connectionError = error.localizedDescription
     }
@@ -254,6 +260,7 @@ public final class AppModel {
     binding = nil
     client = nil
     connectedSettings = nil
+    availableCommands = []
     resources.removeAll()
     proposals.removeAll()
     modeObservedAt = nil
@@ -694,13 +701,45 @@ public final class AppModel {
     }
   }
 
-  public func perform(_ mutation: Mutation, draftKey: String? = nil) async throws -> Proposal {
+  public func perform(
+    _ mutation: Mutation, draftKey: String? = nil,
+    protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)? = nil
+  ) async throws -> Proposal {
     guard !writing, let client, let originalBinding = binding, connected else {
       throw CLIFailure.invalid("Connect first; only one write can be dispatched at a time.")
     }
     guard settings == connectedSettings else {
       throw CLIFailure.invalid(
         "Connection settings changed. Reconnect deliberately before sending.")
+    }
+    guard mutation.requiresProtectedTerminal == (protectedExecute != nil) else {
+      throw CLIFailure.invalid("Protected actions must use the explicit in-app human terminal.")
+    }
+    if protectedExecute != nil && preview {
+      throw CLIFailure(
+        code: "prerequisite", message: "Preview never starts SSH, login or a remote viewer.")
+    }
+    if [.agentAdd, .signInRequest, .assistanceGrant, .assistanceRevoke, .assistanceOpen].contains(
+      mutation.kind)
+    {
+      let command = try mutation.arguments().prefix(2).joined(separator: " ")
+      guard availableCommands.contains(command) else {
+        throw CLIFailure(
+          code: "prerequisite",
+          message:
+            "The selected agent-cli does not support \(command). A compatible CLI must be installed separately."
+        )
+      }
+      if mutation.requiresProtectedTerminal {
+        let inspection = mutation.kind == .agentAdd ? "agent add-status" : "assistance status"
+        guard availableCommands.contains(inspection) else {
+          throw CLIFailure(
+            code: "prerequisite",
+            message:
+              "The selected agent-cli must also support \(inspection) for read-only outcome reconciliation."
+          )
+        }
+      }
     }
     guard
       !unresolved.contains(where: {
@@ -732,7 +771,7 @@ public final class AppModel {
     try await privateStore.save(proposal)
     proposal.state = .sending
     try await privateStore.save(proposal)
-    return try await dispatch(&proposal, client: client)
+    return try await dispatch(&proposal, client: client, protectedExecute: protectedExecute)
   }
 
   public func replay(_ original: Proposal) async throws {
@@ -744,6 +783,7 @@ public final class AppModel {
       throw CLIFailure.invalid(
         "Only an unresolved exact server proposal for this connection can be explicitly replayed.")
     }
+
     writing = true
     defer { writing = false }
     let fresh = try await revalidate(client: client, original: binding)
@@ -755,6 +795,44 @@ public final class AppModel {
     proposal.state = .sending
     try await privateStore.save(proposal)
     _ = try await dispatch(&proposal, client: client)
+  }
+
+  @discardableResult
+  public func inspectProtected(_ original: Proposal) async throws -> JSONValue {
+    guard !writing, connected, let client, let binding, original.binding == binding,
+      original.settings == settings, original.mutation.requiresProtectedTerminal
+    else {
+      throw CLIFailure.invalid(
+        "Connect with the original identity to inspect this protected operation.")
+    }
+    _ = try await revalidate(client: client, original: binding)
+    let query = ReadQuery(
+      original.mutation.kind == .agentAdd ? .additionStatus : .assistanceStatus, id: original.id)
+    let response = try await client.query(query)
+    try query.validate(response.data)
+    if original.mutation.kind == .assistanceOpen {
+      guard response.data["grant_id"]?.string == original.mutation.target,
+        response.data["requester_id"]?.string == binding.agentID
+      else {
+        throw CLIFailure.protocolError(
+          "Assistance result belongs to a different grant or requester.")
+      }
+    }
+    let finished =
+      original.mutation.kind == .agentAdd
+      ? response.data["connected"]?.boolean == true && response.data["installed"]?.boolean == true
+        && response.data["enrolled"]?.boolean == true
+      : ["closed", "expired", "denied", "revoked", "failed"].contains(
+        response.data["state"]?.string ?? "")
+    if finished {
+      var proposal = original
+      proposal.state = .accepted
+      proposal.result = response.data
+      proposal.failure = nil
+      try await privateStore.save(proposal)
+      proposals = try await privateStore.proposals(binding: binding)
+    }
+    return response.data
   }
 
   private func revalidate(client: any AgentCLI, original: IdentityBinding) async throws
@@ -794,6 +872,8 @@ public final class AppModel {
     case .taskChange: query = ReadQuery(.task, id: mutation.target)
     case .projectChange: query = ReadQuery(.project, id: mutation.target)
     case .mode: query = ReadQuery(.agent, id: mutation.target)
+    case .assistanceOpen, .assistanceRevoke: query = ReadQuery(.grant, id: mutation.target)
+    case .sessionClose: query = ReadQuery(.session, id: mutation.target)
     case .messageRead, .messageReceipt, .requestReport:
       query = ReadQuery(.message, id: mutation.target)
     case .noteSet:
@@ -811,11 +891,17 @@ public final class AppModel {
     return nil
   }
 
-  private func dispatch(_ proposal: inout Proposal, client: any AgentCLI) async throws -> Proposal {
+  private func dispatch(
+    _ proposal: inout Proposal, client: any AgentCLI,
+    protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)? = nil
+  ) async throws -> Proposal {
     do {
       let mutation = proposal.mutation
       let operationID = proposal.id
-      let pending = Task { try await client.mutate(mutation, operationID: operationID) }
+      let pending = Task {
+        if let protectedExecute { return try await protectedExecute(operationID) }
+        return try await client.mutate(mutation, operationID: operationID)
+      }
       writeTask = pending
       defer { writeTask = nil }
       let result = try await withTaskCancellationHandler {
