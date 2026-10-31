@@ -21,6 +21,10 @@ struct RegistryWorkspace: View {
         HStack {
           Text(agentRegistry ? "Agents" : "Projects").font(.title2.bold())
           Spacer()
+          if agentRegistry && model.announcementAuthorityAvailable {
+            Button("Announce...") { model.announcement = AnnouncementRequest() }
+              .disabled(!model.manualAvailable)
+          }
           if agentRegistry && model.actor?.founder == true {
             Button {
               addingAgent = true
@@ -106,6 +110,13 @@ struct RegistryWorkspace: View {
         ManualButton(
           title: "Edit project", symbol: "pencil", model: model,
           request: EditorRequest(.projectEdit, target: value.id ?? "", basis: value))
+        if model.actor?.founder == true
+          || value["delegates"]?.array?.contains(.string(model.actor?.id ?? "")) == true
+        {
+          Button("Announce to project...") {
+            model.announcement = AnnouncementRequest(scope: "project", project: value.id ?? "")
+          }.disabled(!model.manualAvailable || value["archived"]?.boolean == true)
+        }
       }
     }
     WorkspaceCard {
@@ -151,6 +162,7 @@ struct RegistryWorkspace: View {
         }
       }
     }
+    if agentRegistry, let id = value.id { AgentEnvironmentView(model: model, agentID: id) }
     if agentRegistry, let id = value.id, model.actor?.founder == true || id == model.actor?.id {
       QueryInspector(
         model: model, query: ReadQuery(.diagnostics, id: id),

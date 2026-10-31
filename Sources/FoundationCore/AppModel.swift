@@ -67,6 +67,7 @@ public final class AppModel {
   public var connectionError: String?
   public var watchError: String?
   public var editor: EditorRequest?
+  public var announcement: AnnouncementRequest?
   public let preview: Bool
   public let privateStore: PrivateStore
   public var selectedTaskID: String? { didSet { navigationChanged() } }
@@ -136,6 +137,14 @@ public final class AppModel {
   }
   public var founderAdministrationAvailable: Bool {
     manualAvailable && actor?.founder == true
+  }
+  public var announcementAuthorityAvailable: Bool {
+    connected && actor?.active == true
+      && (actor?.founder == true
+        || projects.contains {
+          $0["archived"]?.boolean != true
+            && $0["delegates"]?.array?.contains(.string(actor?.id ?? "")) == true
+        })
   }
   public var unresolved: [Proposal] {
     proposals.filter { [.prepared, .sending, .uncertain].contains($0.state) }
@@ -730,6 +739,11 @@ public final class AppModel {
             "The selected agent-cli does not support \(command). A compatible CLI must be installed separately."
         )
       }
+      if mutation.kind == .announcementSend && !availableCommands.contains("announcement send") {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "A compatible CLI/runtime with announcement send support is required.")
+      }
       if mutation.requiresProtectedTerminal {
         let inspection = mutation.kind == .agentAdd ? "agent add-status" : "assistance status"
         guard availableCommands.contains(inspection) else {
@@ -759,8 +773,9 @@ public final class AppModel {
     var project: JSONValue?
     if let projectID = basis?["project_id"]?.string
       ?? (mutation.kind == .projectChange ? mutation.target : nil)
-      ?? (mutation.kind == .noteSet && mutation.body["scope"]?.string == "project"
-        ? mutation.body["target_id"]?.string : nil)
+        ?? (mutation.kind == .noteSet && mutation.body["scope"]?.string == "project"
+          ? mutation.body["target_id"]?.string : nil),
+      !projectID.isEmpty
     {
       project = try await client.query(ReadQuery(.project, id: projectID)).data
     }
@@ -872,6 +887,10 @@ public final class AppModel {
     case .taskChange: query = ReadQuery(.task, id: mutation.target)
     case .projectChange: query = ReadQuery(.project, id: mutation.target)
     case .mode: query = ReadQuery(.agent, id: mutation.target)
+    case .announcementSend:
+      query = ReadQuery(
+        .announcementAudience, scope: mutation.body["scope"]?.string ?? "",
+        project: mutation.body["project_id"]?.string ?? "")
     case .assistanceOpen, .assistanceRevoke: query = ReadQuery(.grant, id: mutation.target)
     case .sessionClose: query = ReadQuery(.session, id: mutation.target)
     case .messageRead, .messageReceipt, .requestReport:

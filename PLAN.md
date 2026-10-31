@@ -277,6 +277,14 @@ bodies, raw transcripts, keys, or private paths to analytics.
 
 ## 5. Current CLI capability map
 
+The 0.4 source revision adds `agent environment AGENT` observation interests
+and typed `announcement audience/send` flows. These require Foundation 0.3.16
+native-payload-compatible programs. Environment reads are sampled only for
+active interests by the existing observer; the UI does not spawn polling CLI
+processes. Audience preview is explicit and not automatically refreshed into a
+dispatched proposal. Broadcasts reuse private messages/exact receipts and the
+existing autonomous action controller, not another registry/controller/slot.
+
 These are existing Foundation commands mapped to the implemented app. Prefix
 ordinary invocations with the validated configuration and structured flags.
 `AGENT`, `TASK`, and other uppercase terms are placeholders.

@@ -29,6 +29,14 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
+    case .announcementSend:
+      guard basis?["actor_id"]?.string == actor.id, basis?["scope"] == mutation.body["scope"],
+        (basis?["project_id"]?.string ?? "") == (mutation.body["project_id"]?.string ?? ""),
+        (basis?["project_epoch"]?.integer ?? 0) == (mutation.body["project_epoch"]?.integer ?? 0),
+        let recipients = basis?["recipients"]?.array,
+        Set(recipients.compactMap { $0["agent_id"] })
+          == Set(mutation.body["recipient_ids"]?.array ?? [])
+      else { throw denied("Announcement requires this actor's exact current authorized audience.") }
     case .sessionClose:
       guard basis?["requester_id"]?.string == actor.id else {
         throw denied("Only this session's requester may close it from this app.")

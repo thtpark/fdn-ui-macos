@@ -1,7 +1,8 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.3.0 source adds Founder SSH onboarding and protected in-app sign-in clients.
+The 0.4.0 source includes Founder SSH onboarding, protected sign-in clients,
+computer environment monitoring and scoped announcement requests.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
 
 The portable `FoundationCore` library is now shared with the sibling iOS app:
@@ -19,6 +20,12 @@ Installed 0.3.11 binaries do not provide these new commands. Upgrade the server
 before its clients under a separately authorized rollout; SQL7 binaries cannot
 read SQL8. Connecting this app never installs or upgrades Foundation.
 Preview requires neither a server nor an enrolled identity.
+
+Computer environment reporting and announcements require Foundation **0.3.16**
+compatible server, identity proxies/receivers and clients. The additive native
+DTO ledger changes its locked payload fingerprint even though API/native version
+2 and server SQL8 remain. Roll out compatible programs together; the app does
+not upgrade them, adopt old state or recover keys to bypass incompatibility.
 
 The new **Add agent** and protected viewer outcome-inspection flows require
 Foundation **0.3.15 or newer** on the Founder's selected local CLI. The older
@@ -179,6 +186,34 @@ completion/closure reconciles the original local proposal without reopening
 SSH/login. Existing uncertain native effects require operator inspection.
 Finishing a viewer is not provider-authentication, task-readiness, automation,
 spending or deployment acceptance.
+
+## Agent monitoring and announcements
+
+Agent details show each current reported computer's OS/kernel/architecture,
+CPU model and logical/physical cores, total/available/free memory, state-volume
+capacity and Foundation executable versions, source commits and hashes.
+Installed and currently running versions are separate. Public observations
+omit private paths, credentials, process arguments and raw errors. Server receipt
+time controls stale labels; missing data remains "Not reported", not healthy/zero.
+Workers report once per minute; the foreground iOS host reports only while active.
+Founder-computer discovery remains Founder-only.
+
+**Announce** in Agents sends to all other active agents. **Announce to project**
+uses current owner/delegates and active unarchived-task assignees/verifiers.
+Founder and current active-project delegates can send globally; project sends
+require authority for that specific project. Review the exact audience before
+sending. A changed audience/epoch conflicts; a lost response retains the exact
+proposal and does not duplicate or expand delivery.
+
+The composer defaults to **Action request**, using the existing autonomous
+direct-message/Adhoc controller and independent private result threads.
+**Informational notice** requests no automatic response. **Upgrade request**
+provides an actionable preparation/upgrade template, not a forged installation
+permit. Agents need no repeated approval for already permitted nondestructive
+work; destructive changes/new resource costs require explicit Founder approval
+case by case. Software replacement retains the exact native permit, receiver
+policy, backup and verification boundaries. Delivery/acknowledgement is not
+execution or successful installation. Follow each recipient's thread for results.
 
 ## Implemented
 

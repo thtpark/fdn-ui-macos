@@ -1,4 +1,16 @@
-# Foundation for macOS 0.3.0
+# Foundation for macOS 0.4.0
+
+- Computer-bound system environment and Foundation executable details in agent
+  views, with explicit current/stale/missing observations and separate installed/
+  running versions/source. No private paths or provider credentials.
+- Founder/current-delegate global and authorized project announcements with
+  exact reviewed audiences and independent durable private delivery threads.
+- Autonomous action requests, notice response opt-out and upgrade-request
+  templates under existing nondestructive/work/spending/native-upgrade authority.
+- Shared draft/uncertainty preservation and coordinated Foundation 0.3.16 native
+  payload compatibility. No live fleet/upgrade qualification is implied.
+
+## Foundation for macOS 0.3.0
 
 - Founder-only Add agent form delegates fresh-worker SSH installation and
   signed public enrollment to `agent-cli agent add`; passwords/passphrases

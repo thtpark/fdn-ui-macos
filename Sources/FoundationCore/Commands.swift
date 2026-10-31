@@ -10,7 +10,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case knowledge, knowledgeItem, knowledgeHistory, workspaces, inventory, inventoryRefresh,
       preferences, provider
     case sessions, session, grants, grant, screens, devices, diagnostics, operation, upgrade,
-      configuration, guides, guide, doctor, events, additionStatus, assistanceStatus
+      configuration, guides, guide, doctor, events, additionStatus, assistanceStatus, environment,
+      announcementAudience
   }
 
   public var kind: Kind
@@ -52,8 +53,11 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   }
 
   public var subscribable: Bool {
-    ![.provider, .inventoryRefresh, .doctor, .version, .help, .additionStatus, .assistanceStatus]
-      .contains(kind)
+    ![
+      .provider, .inventoryRefresh, .doctor, .version, .help, .additionStatus, .assistanceStatus,
+      .announcementAudience,
+    ]
+    .contains(kind)
   }
 
   public init(observed value: JSONValue) throws {
@@ -86,6 +90,10 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .work: return ["work", "status"]
     case .agents: return ["agent", "list"]
     case .agent: return try entity(["agent", "show"])
+    case .environment: return try entity(["agent", "environment"])
+    case .announcementAudience:
+      return ["announcement", "audience", "--scope", scope]
+        + (project.isEmpty ? [] : ["--project", project])
     case .additionStatus: return try entity(["agent", "add-status"])
     case .assistanceStatus: return try entity(["assistance", "status"])
     case .projects: return ["project", "list"]
@@ -153,6 +161,30 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   }
 
   public func validate(_ data: JSONValue) throws {
+    if kind == .environment {
+      guard data["agent_id"]?.string == id, data["computers"]?.array != nil,
+        (data["server_observed_at"]?.integer ?? 0) > 0
+      else {
+        throw CLIFailure.protocolError(
+          "Agent environment lacks computer-bound observations and a server timestamp.")
+      }
+      for computer in data["computers"]?.array ?? [] {
+        _ = try computer.requiredString("binding_id")
+        guard (computer["generation"]?.integer ?? 0) > 0,
+          (computer["received_at"]?.integer ?? 0) > 0, computer["stale"]?.boolean != nil,
+          computer["observation"]?["system"]?.object != nil
+        else {
+          throw CLIFailure.protocolError(
+            "Computer environment has invalid generation, freshness or system fields.")
+        }
+      }
+    }
+    if kind == .announcementAudience {
+      _ = try data.requiredString("actor_id")
+      guard data["scope"]?.string == scope, data["recipients"]?.array != nil,
+        (data["project_id"]?.string ?? "") == project
+      else { throw CLIFailure.protocolError("Announcement audience belongs to another scope.") }
+    }
     if kind == .additionStatus {
       guard data["operation_id"]?.string == id,
         data["installed"]?.boolean != nil, data["enrolled"]?.boolean != nil,
@@ -249,6 +281,7 @@ public struct Mutation: Codable, Hashable, Sendable {
       mentionAcknowledge, requestReport
     case workspaceBind, workspaceEnable, workspaceDisable
     case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
+    case announcementSend
   }
   public let kind: Kind
   public let target: String
@@ -278,6 +311,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     var needsTarget = false
     var input = true
     switch kind {
+    case .announcementSend: prefix = ["announcement", "send"]
     case .agentAdd:
       guard let host = body["host"]?.string, let user = body["user"]?.string,
         let name = body["name"]?.string, let port = body["port"]?.integer,
@@ -386,6 +420,20 @@ public struct Mutation: Codable, Hashable, Sendable {
     }
     guard try body.encoded().count <= 1_048_576 else {
       throw CLIFailure.invalid("The CLI input exceeds 1 MiB.")
+    }
+    if kind == .announcementSend {
+      guard ["global", "project"].contains(body["scope"]?.string ?? ""),
+        ["notice", "request", "upgrade-request"].contains(body["kind"]?.string ?? ""),
+        let ids = body["recipient_ids"]?.array, !ids.isEmpty, ids.count <= 1000,
+        ids.allSatisfy({ $0.string != nil }), Set(ids).count == ids.count,
+        let title = body["title"]?.string, !title.isEmpty, title.utf8.count <= 160,
+        let text = body["body"]?.string,
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        (title + "\n\n" + text).utf8.count <= 32768,
+        !title.contains("\0"), !text.contains("\0")
+      else {
+        throw CLIFailure.invalid("Announcement requires reviewed recipients and bounded text.")
+      }
     }
     if [.signInRequest, .assistanceGrant].contains(kind) {
       guard ["codex", "copilot"].contains(body["provider"]?.string ?? ""),

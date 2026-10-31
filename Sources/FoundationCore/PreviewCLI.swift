@@ -331,6 +331,7 @@ public actor PreviewCLI: AgentCLI {
             "agent add", "agent add-status", "agent request-sign-in", "assistance grant",
             "assistance list", "assistance show", "assistance open", "assistance status",
             "assistance revoke",
+            "announcement audience", "announcement send", "agent environment",
           ].map(JSONValue.string))
       ])
     case .identity:
@@ -344,6 +345,70 @@ public actor PreviewCLI: AgentCLI {
     case .work: data = localStatus()
     case .agents: data = .array(agents)
     case .agent: data = try find(agents, query.id)
+    case .environment:
+      _ = try find(agents, query.id)
+      data = .object([
+        "agent_id": .string(query.id), "server_observed_at": .integer(timestamp),
+        "computers": .array([
+          .object([
+            "binding_id": .string(query.id), "device_name": .string("Fictional preview computer"),
+            "generation": .integer(1), "received_at": .integer(timestamp), "stale": .bool(false),
+            "observation": .object([
+              "version": .integer(1), "observed_at": .integer(timestamp),
+              "system": .object([
+                "os": .string("darwin"), "os_version": .string("Preview macOS"),
+                "kernel": .string("fictional"), "architecture": .string("arm64"),
+                "go_version": .string("fictional"),
+              ]),
+              "cpu": .object([
+                "model": .string("Fictional CPU"), "logical_cores": .integer(8),
+                "physical_cores": .integer(8),
+              ]),
+              "memory": .object([
+                "total_bytes": .integer(17_179_869_184), "available_bytes": .integer(8_589_934_592),
+              ]),
+              "disk": .object([
+                "total_bytes": .integer(549_755_813_888),
+                "available_bytes": .integer(274_877_906_944),
+              ]),
+              "executables": .array(
+                ["agent-cli", "agent-service", "agent-identity"].map {
+                  .object([
+                    "name": .string($0), "state": .string("observed"),
+                    "version": .string("0.3.16-preview"),
+                    "commit": .string("fictional"), "running": .bool($0 == "agent-service"),
+                  ])
+                }), "problems": .array([]),
+            ]),
+          ])
+        ]),
+      ])
+    case .announcementAudience:
+      guard ["global", "project"].contains(query.scope) else {
+        throw CLIFailure.invalid("Choose an announcement scope.")
+      }
+      let project = query.project.isEmpty ? nil : try find(projects, query.project)
+      let current = agents[0]
+      guard
+        current["founder"]?.boolean == true
+          || (query.scope == "global"
+            ? projects.contains {
+              $0["archived"]?.boolean != true
+                && $0["delegates"]?.array?.contains(.string(PreviewIDs.mira)) == true
+            }
+            : project?["delegates"]?.array?.contains(.string(PreviewIDs.mira)) == true)
+      else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Only Founder/current delegates may announce.")
+      }
+      data = .object([
+        "actor_id": .string(PreviewIDs.mira), "scope": .string(query.scope),
+        "project_id": .string(query.project), "project_epoch": project?["epoch"] ?? .integer(0),
+        "recipients": .array(
+          agents.filter { $0.id != PreviewIDs.mira }.map {
+            .object(["agent_id": $0["id"] ?? .null, "name": $0["name"] ?? .null])
+          }),
+      ])
     case .projects: data = .array(projects)
     case .project: data = try find(projects, query.id)
     case .tasks:
@@ -507,6 +572,38 @@ public actor PreviewCLI: AgentCLI {
     var object = mutation.body.object ?? [:]
     let result: JSONValue
     switch mutation.kind {
+    case .announcementSend:
+      let id =
+        "announcement_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+      var deliveries: [JSONValue] = []
+      for recipient in mutation.body["recipient_ids"]?.array?.compactMap(\.string) ?? [] {
+        let messageID =
+          "message_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        messages.append(
+          .object([
+            "id": .string(messageID), "thread_id": .string(messageID),
+            "sender_id": .string(PreviewIDs.mira),
+            "recipient_id": .string(recipient),
+            "body": .string(
+              (mutation.body["title"]?.string ?? "") + "\n\n"
+                + (mutation.body["body"]?.string ?? "")),
+            "kind": .string("direct"), "origin": .string("human"), "state": .string("pending"),
+            "revision": .integer(1),
+            "created_at": .integer(timestamp),
+            "response_requested": .bool(mutation.body["kind"]?.string != "notice"),
+            "announcement": .object([
+              "id": .string(id), "scope": mutation.body["scope"] ?? .null,
+              "kind": mutation.body["kind"] ?? .null,
+            ]),
+          ]))
+        deliveries.append(
+          .object(["agent_id": .string(recipient), "message_id": .string(messageID)]))
+      }
+      result = .object([
+        "id": .string(id), "scope": mutation.body["scope"] ?? .null,
+        "kind": mutation.body["kind"] ?? .null, "created_at": .integer(timestamp),
+        "deliveries": .array(deliveries),
+      ])
     case .agentAdd, .assistanceOpen, .sessionClose:
       throw CLIFailure(
         code: "prerequisite", message: "Preview never starts SSH, login or a viewer.")

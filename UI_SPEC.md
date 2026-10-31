@@ -248,6 +248,14 @@ does not publish the content into shared notes.
   public details. General diagnostics are only Founder/self. Public status
   never opens another actor's private inbox. Founder-only Add agent and fresh
   sign-in requests are subject to fresh authority/manual checks.
+  Current computer-bound OS/CPU/memory/storage and executable details have
+  separate installed/running source, server-received time and explicit stale/
+  missing labels. Private paths/credentials never enter this public projection.
+- **Announcements:** Founder/current delegates see global and authorized project
+  actions. The composer previews exact recipients and preserves private drafts/
+  uncertain proposals. Requests default to autonomous action, notices opt out
+  of responses, and upgrade intents retain destructive/spending/native-permit
+  boundaries. Each recipient has an independent private response/result thread.
 - **Activity & mentions:** filterable shared events, stable sequence/source links,
   own pending mention references and exact-generation acknowledgements.
 - **Workspaces/inventory:** local bindings, enabled state, permitted tools and

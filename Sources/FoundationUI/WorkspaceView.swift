@@ -62,6 +62,8 @@ public struct WorkspaceView: View {
     .frame(minWidth: 1000, minHeight: 700)
     .tint(.foundationAccent)
     .sheet(item: $model.editor) { request in EditorView(model: model, request: request) }
+    .sheet(item: $model.announcement) { request in AnnouncementView(model: model, request: request)
+    }
     .task { if model.preview && !model.connected { await model.connect() } }
     .onChange(of: scenePhase, initial: true) { _, phase in model.setVisible(phase == .active) }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) {
