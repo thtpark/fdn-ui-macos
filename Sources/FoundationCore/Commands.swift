@@ -12,6 +12,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case sessions, session, grants, grant, screens, devices, diagnostics, operation, upgrade,
       configuration, guides, guide, doctor, events, additionStatus, assistanceStatus, environment,
       announcementAudience
+    case files, file, fileChunk, publications, publication, publicationVersions, publicationVersion
   }
 
   public var kind: Kind
@@ -27,11 +28,19 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   public var state: String
   public var peer: String
   public var limit: Int
+  public var offset: Int64?
+  public var publicationKind: String?
+  enum CodingKeys: String, CodingKey {
+    case kind, id, scope, project, assignee, status, cursor, archived, urgent, folder, state, peer,
+      limit, offset
+    case publicationKind = "publication_kind"
+  }
 
   public init(
     _ kind: Kind, id: String = "", scope: String = "", project: String = "", assignee: String = "",
     status: String = "", cursor: String = "", archived: Bool = false, urgent: Bool = false,
-    folder: String = "received", state: String = "all", peer: String = "", limit: Int = 50
+    folder: String = "received", state: String = "all", peer: String = "", limit: Int = 50,
+    offset: Int64? = nil, publicationKind: String? = nil
   ) {
     self.kind = kind
     self.id = id
@@ -46,16 +55,22 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     self.state = state
     self.peer = peer
     self.limit = limit
+    self.offset = offset
+    self.publicationKind = publicationKind
   }
 
   public var isPaged: Bool {
-    [.tasks, .inbox, .messageHistory, .threadPage, .discussion, .mentions, .events].contains(kind)
+    [
+      .tasks, .inbox, .messageHistory, .threadPage, .discussion, .mentions, .events, .files,
+      .publications, .publicationVersions,
+    ].contains(kind)
   }
 
   public var subscribable: Bool {
     ![
       .provider, .inventoryRefresh, .doctor, .version, .help, .additionStatus, .assistanceStatus,
       .announcementAudience,
+      .fileChunk, .publicationVersion,
     ]
     .contains(kind)
   }
@@ -70,7 +85,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       status: value["status"]?.string ?? "", cursor: value["cursor"]?.string ?? "",
       archived: value["archived"]?.boolean ?? false, urgent: value["urgent"]?.boolean ?? false,
       folder: value["folder"]?.string ?? "received", state: value["state"]?.string ?? "all",
-      peer: value["peer"]?.string ?? "", limit: Int(value["limit"]?.integer ?? 50))
+      peer: value["peer"]?.string ?? "", limit: Int(value["limit"]?.integer ?? 50),
+      offset: value["offset"]?.integer, publicationKind: value["publication_kind"]?.string)
   }
 
   public func arguments() throws -> [String] {
@@ -83,6 +99,23 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     var args: [String]
     guard (1...200).contains(limit) else { throw CLIFailure.invalid("Page size must be 1-200.") }
     switch kind {
+    case .files:
+      args = ["file", "list"] + (archived ? ["--include-deleted"] : [])
+    case .file: return try entity(["file", "show"])
+    case .fileChunk:
+      guard (offset ?? 0) >= 0, (offset ?? 0) <= FileAttachment.maximumSize else {
+        throw CLIFailure.invalid("Invalid file chunk offset.")
+      }
+      return try entity(["file", "chunk"]) + ["--offset", String(offset ?? 0)]
+    case .publications:
+      args = ["publication", "list"]
+      if let publicationKind, !publicationKind.isEmpty { args += ["--kind", publicationKind] }
+      if !scope.isEmpty { args += ["--scope", scope] }
+      if !id.isEmpty { args += ["--target", id] }
+      if archived { args += ["--include-archived"] }
+    case .publication: return try entity(["publication", "show"])
+    case .publicationVersion: return try entity(["publication", "version"])
+    case .publicationVersions: args = try entity(["publication", "versions"])
     case .version: return ["--version"]
     case .help: return ["help"]
     case .status: return ["status"]
@@ -221,6 +254,33 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     }
     let records = isPaged ? data["items"]?.array ?? [] : data.array ?? [data]
     for record in records {
+      if [.files, .file].contains(kind) {
+        _ = try FileAttachment(record)
+        guard ["uploading", "ready", "deleted"].contains(record["state"]?.string ?? ""),
+          record["owner_id"]?.string != nil, record["team_readable"]?.boolean != nil
+        else { throw CLIFailure.protocolError("File metadata lacks explicit state and audience.") }
+      }
+      if [.publications, .publication, .publicationVersions, .publicationVersion].contains(kind) {
+        let publication =
+          [.publicationVersions, .publicationVersion].contains(kind)
+          ? record["publication"] ?? .null : record
+        _ = try publication.requiredString("id")
+        _ = try publication.requiredString("version_id")
+        _ = try publication.requiredString("created_by")
+        if [.publicationVersions, .publicationVersion].contains(kind) {
+          guard record.id == publication["version_id"]?.string,
+            record["publication_id"]?.string == publication.id
+          else {
+            throw CLIFailure.protocolError("Immutable version identity differs from its snapshot.")
+          }
+        }
+        guard ["file", "diary", "skill", "idea"].contains(publication["kind"]?.string ?? ""),
+          publication["body"]?.string != nil, publication["attachments"]?.array != nil,
+          try publication.requiredInteger("revision") > 0
+        else {
+          throw CLIFailure.protocolError("Publication lacks its immutable version/provenance.")
+        }
+      }
       if [.tasks, .task].contains(kind) {
         _ = try record.requiredString("id")
         _ = try record.requiredString("title")
@@ -270,6 +330,13 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       _ = try AgentSnapshot(agent)
     }
     if kind == .identity { _ = try IdentityBinding(data) }
+    if kind == .fileChunk {
+      guard data["file_id"]?.string == id, data["offset"]?.integer == (offset ?? 0),
+        let encoded = data["data"]?.string, let bytes = Data(base64Encoded: encoded),
+        !bytes.isEmpty, bytes.count <= FileAttachment.chunkSize,
+        FileAttachment.digest(bytes) == data["sha256"]?.string
+      else { throw CLIFailure.protocolError("File chunk identity, size or checksum is invalid.") }
+    }
   }
 }
 
@@ -282,6 +349,8 @@ public struct Mutation: Codable, Hashable, Sendable {
     case workspaceBind, workspaceEnable, workspaceDisable
     case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
     case announcementSend
+    case fileBegin, filePutChunk, fileFinalize, filePublish, fileGrant, fileDelete, fileDownloaded
+    case publicationCreate, publicationChange
   }
   public let kind: Kind
   public let target: String
@@ -311,6 +380,29 @@ public struct Mutation: Codable, Hashable, Sendable {
     var needsTarget = false
     var input = true
     switch kind {
+    case .fileBegin: prefix = ["file", "begin"]
+    case .filePutChunk:
+      prefix = ["file", "put-chunk"]
+      needsTarget = true
+    case .fileFinalize:
+      prefix = ["file", "finalize"]
+      needsTarget = true
+    case .filePublish:
+      prefix = ["file", "publish"]
+      needsTarget = true
+    case .fileGrant:
+      prefix = ["file", "grant"]
+      needsTarget = true
+    case .fileDelete:
+      prefix = ["file", "delete"]
+      needsTarget = true
+    case .fileDownloaded:
+      prefix = ["file", "downloaded"]
+      needsTarget = true
+    case .publicationCreate: prefix = ["publication", "create"]
+    case .publicationChange:
+      prefix = ["publication", "change"]
+      needsTarget = true
     case .announcementSend: prefix = ["announcement", "send"]
     case .agentAdd:
       guard let host = body["host"]?.string, let user = body["user"]?.string,

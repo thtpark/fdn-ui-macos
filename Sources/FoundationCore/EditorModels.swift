@@ -8,9 +8,12 @@ public enum EditorKind: String, Codable, Sendable {
     preferences, mention
   case workspaceBind, workspaceEnable, workspaceDisable
   case signInRequest
+  case publicationCreate, publicationEdit
 
   public var title: String {
     switch self {
+    case .publicationCreate: "Publish diary, skill or idea"
+    case .publicationEdit: "Edit your publication"
     case .signInRequest: "Request fresh sign-in"
     case .message: "New message"
     case .reply: "Reply"
@@ -80,6 +83,11 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var selected = false
   public var archived = false
   public var allowTools = false
+  public var attachmentIDs: [String]?
+  public var publicationKind: String?
+  public var publicationScope: String?
+  public var publicationTarget: String?
+  public var allowProjectEdits: Bool?
 
   public init(request: EditorRequest, actorID: String) {
     let basis = request.basis
@@ -88,7 +96,15 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     criteria = basis?["acceptance_criteria"]?.string ?? ""
     body =
       basis?["content"]?.string
-      ?? (request.kind == .commentEdit ? basis?["body"]?.string ?? "" : "")
+      ?? ([.commentEdit, .publicationEdit].contains(request.kind)
+        ? basis?["body"]?.string ?? "" : "")
+    attachmentIDs =
+      [.taskEdit, .commentEdit, .publicationEdit].contains(request.kind)
+      ? basis?["attachments"]?.array?.compactMap(\.id) ?? [] : []
+    publicationKind = request.kind == .publicationEdit ? basis?["kind"]?.string : "diary"
+    publicationScope = basis?["scope"]?.string ?? "company"
+    publicationTarget = basis?["target_id"]?.string ?? ""
+    allowProjectEdits = basis?["allow_project_edits"]?.boolean ?? false
     project = basis?["project_id"]?.string ?? ""
     assignee = basis?["assignee_id"]?.string ?? ""
     provider = basis?["provider"]?.string ?? "copilot"
@@ -148,6 +164,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         "recipient_id": .string(recipient), "body": .string(body), "origin": .string("human"),
         "kind": .string("direct"), "urgent": .bool(urgent),
         "response_requested": .bool(responseRequested),
+        "attachment_ids": .array((attachmentIDs ?? []).map(JSONValue.string)),
       ]
       if request.kind == .reply { fields["reply_to_id"] = .string(request.target) }
       result = Mutation(.messageSend, body: .object(fields))
@@ -169,12 +186,16 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         "title": .string(title), "description": .string(description),
         "acceptance_criteria": .string(criteria), "priority": .integer(Int64(priority)),
         "importance": .integer(Int64(importance)),
+        "attachment_ids": .array((attachmentIDs ?? []).map(JSONValue.string)),
       ]
       if request.kind == .taskCreate {
         try text(project, "Project", maximum: 128)
         fields["project_id"] = .string(project)
         result = Mutation(.taskCreate, body: .object(fields))
       } else {
+        if (attachmentIDs ?? []) == (request.basis?["attachments"]?.array?.compactMap(\.id) ?? []) {
+          fields.removeValue(forKey: "attachment_ids")
+        }
         fields["kind"] = .string("edit")
         fields["reason"] = .string(reason)
         result = Mutation(
@@ -215,8 +236,16 @@ public struct EditorDraft: Codable, Hashable, Sendable {
       result = Mutation(
         .taskChange, target: request.target, body: .object(fields), revision: revision)
     case .comment, .commentEdit, .worklog:
-      try text(body, "Discussion body", maximum: 65_536)
-      var fields: [String: JSONValue] = ["body": .string(body)]
+      try text(body, "Discussion body", maximum: 65_536, required: (attachmentIDs ?? []).isEmpty)
+      var fields: [String: JSONValue] = [
+        "body": .string(body),
+        "attachment_ids": .array((attachmentIDs ?? []).map(JSONValue.string)),
+      ]
+      if request.kind == .commentEdit
+        && (attachmentIDs ?? []) == (request.basis?["attachments"]?.array?.compactMap(\.id) ?? [])
+      {
+        fields.removeValue(forKey: "attachment_ids")
+      }
       if request.kind == .comment, request.basis?["task_id"]?.string == request.target,
         let parent = request.basis?.id
       {
@@ -227,6 +256,37 @@ public struct EditorDraft: Codable, Hashable, Sendable {
           ? .commentAdd : request.kind == .commentEdit ? .commentEdit : .worklog,
         target: request.target, body: .object(fields),
         revision: request.kind == .commentEdit ? revision : nil)
+    case .publicationCreate, .publicationEdit:
+      try text(title, "Publication title", maximum: 512)
+      try text(
+        body, "Publication Markdown", maximum: 65_536, required: (attachmentIDs ?? []).isEmpty)
+      var fields: [String: JSONValue] = [
+        "title": .string(title), "body": .string(body),
+        "attachment_ids": .array((attachmentIDs ?? []).map(JSONValue.string)),
+      ]
+      if request.kind == .publicationEdit
+        && (attachmentIDs ?? []) == (request.basis?["attachments"]?.array?.compactMap(\.id) ?? [])
+      {
+        fields.removeValue(forKey: "attachment_ids")
+      }
+      if request.kind == .publicationCreate {
+        fields["kind"] = .string(publicationKind ?? "diary")
+        fields["scope"] = .string(publicationScope ?? "company")
+        if !(publicationTarget ?? "").isEmpty {
+          fields["target_id"] = .string(publicationTarget ?? "")
+        }
+        fields["allow_project_edits"] = .bool(allowProjectEdits ?? false)
+      } else {
+        fields["reason"] = .string(reason)
+        fields["archived"] = .bool(archived)
+        if request.basis?["allow_project_edits"]?.boolean != (allowProjectEdits ?? false) {
+          fields["allow_project_edits"] = .bool(allowProjectEdits ?? false)
+        }
+      }
+      result = Mutation(
+        request.kind == .publicationCreate ? .publicationCreate : .publicationChange,
+        target: request.target, body: .object(fields),
+        revision: request.kind == .publicationEdit ? revision : nil)
     case .note:
       guard let basis = request.basis else {
         throw CLIFailure.invalid("Read the note scope and revision first.")

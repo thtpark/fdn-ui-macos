@@ -4,6 +4,7 @@ import Observation
 public enum WorkspaceSection: String, CaseIterable, Identifiable {
   case overview, inbox, tasks, projects, agents, notes, activity, knowledge, workspaces, providers,
     sessions, devices, diagnostics, help, connection
+  case files, publications
   public var id: String { rawValue }
   public var title: String {
     switch self {
@@ -13,6 +14,8 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     case .projects: "Projects"
     case .agents: "Agents"
     case .notes: "Notes"
+    case .files: "Files & transfers"
+    case .publications: "Diaries, skills & ideas"
     case .activity: "Activity & mentions"
     case .knowledge: "Local knowledge"
     case .workspaces: "Workspaces & inventory"
@@ -32,6 +35,8 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     case .projects: "folder"
     case .agents: "person.2"
     case .notes: "note.text"
+    case .files: "paperclip"
+    case .publications: "square.and.pencil"
     case .activity: "at"
     case .knowledge: "books.vertical"
     case .workspaces: "desktopcomputer"
@@ -62,6 +67,7 @@ public final class AppModel {
   public private(set) var availableCommands: Set<String> = []
   public private(set) var modeObservedAt: Date?
   public private(set) var proposals: [Proposal] = []
+  public private(set) var transferJournals: [FileTransferJournal] = []
   public private(set) var writing = false
   public var notice: String?
   public var connectionError: String?
@@ -94,6 +100,7 @@ public final class AppModel {
   @ObservationIgnored private var visible = false
   @ObservationIgnored private var additionalQueries: [ReadQuery: Int] = [:]
   @ObservationIgnored private var writeTask: Task<CLIResponse, any Error>?
+  @ObservationIgnored private var transferTask: Task<JSONValue, any Error>?
   @ObservationIgnored private var connectedSettings: ConnectionSettings?
   @ObservationIgnored private var draftFlusher: (@MainActor () async throws -> Void)?
   @ObservationIgnored private var editorCancellation: (@MainActor () -> Void)?
@@ -189,6 +196,7 @@ public final class AppModel {
           "status", "agent identity", "task list", "message inbox", "message list",
           "message thread-page", "note show", "observe",
           "discussion show",
+          "file list", "file begin", "file downloaded", "publication list",
         ].allSatisfy(
           commands.contains)
       else {
@@ -215,6 +223,7 @@ public final class AppModel {
       connectedSettings = settings
       modeObservedAt = Date()
       proposals = saved
+      transferJournals = try await privateStore.transfers(binding: newBinding)
       connected = true
       availableCommands = Set(commands)
       observingReady = true
@@ -432,6 +441,8 @@ public final class AppModel {
     case .agents: await load(ReadQuery(.agents))
     case .projects: await load(ReadQuery(.projects))
     case .notes: await load(ReadQuery(.note, scope: "company"))
+    case .files: await load(ReadQuery(.files))
+    case .publications: await load(ReadQuery(.publications))
     default: break
     }
   }
@@ -554,10 +565,12 @@ public final class AppModel {
     watchTask?.cancel()
     subscriptionTask?.cancel()
     writeTask?.cancel()
+    transferTask?.cancel()
     let pendingReads = Array(reads.values)
     for task in pendingReads { task.cancel() }
     for task in pendingReads { _ = await task.result }
     if let writeTask { _ = await writeTask.result }
+    if let transferTask { _ = await transferTask.result }
     let deadline = Date().addingTimeInterval(3)
     while writing && Date() < deadline {
       do { try await Task.sleep(for: .milliseconds(20)) } catch { break }
@@ -774,7 +787,9 @@ public final class AppModel {
     if let projectID = basis?["project_id"]?.string
       ?? (mutation.kind == .projectChange ? mutation.target : nil)
         ?? (mutation.kind == .noteSet && mutation.body["scope"]?.string == "project"
-          ? mutation.body["target_id"]?.string : nil),
+          ? mutation.body["target_id"]?.string : nil)
+          ?? (mutation.kind == .publicationChange && basis?["scope"]?.string == "project"
+            ? basis?["target_id"]?.string : nil),
       !projectID.isEmpty
     {
       project = try await client.query(ReadQuery(.project, id: projectID)).data
@@ -884,6 +899,10 @@ public final class AppModel {
   {
     let query: ReadQuery?
     switch mutation.kind {
+    case .fileFinalize, .filePublish, .fileGrant, .fileDelete:
+      query = ReadQuery(.file, id: mutation.target)
+    case .publicationChange:
+      query = ReadQuery(.publication, id: mutation.target)
     case .taskChange: query = ReadQuery(.task, id: mutation.target)
     case .projectChange: query = ReadQuery(.project, id: mutation.target)
     case .mode: query = ReadQuery(.agent, id: mutation.target)
@@ -908,6 +927,118 @@ public final class AppModel {
     }
     if let query { return try await client.query(query).data }
     return nil
+  }
+
+  public func refreshTransfers() async throws {
+    guard let binding else {
+      throw CLIFailure.invalid("Connect before reading this identity's transfers.")
+    }
+    transferJournals = try await privateStore.transfers(binding: binding)
+  }
+
+  private func transferDriver(client: any AgentCLI, binding: IdentityBinding, writing: Bool)
+    -> FileTransferDriver
+  {
+    FileTransferDriver(store: privateStore, client: client, binding: binding, settings: settings) {
+      guard self.connected, self.binding == binding, self.settings == self.connectedSettings else {
+        throw CLIFailure.invalid(
+          "Transfer connection or identity changed; retain the original journal.")
+      }
+      if writing {
+        let fresh = try await self.revalidate(client: client, original: binding)
+        guard fresh.mode == "manual" else {
+          throw CLIFailure.invalid("Human file transfers require freshly confirmed manual mode.")
+        }
+      }
+    }
+  }
+
+  private func runTransfer(
+    resume: Bool = false,
+    _ operation: @escaping @MainActor (FileTransferDriver) async throws -> JSONValue
+  ) async throws -> JSONValue {
+    guard !writing, connected, let client, let binding, !preview else {
+      throw CLIFailure.invalid("Connect in manual mode; preview never reads or sends local files.")
+    }
+    guard availableCommands.contains("file begin"), availableCommands.contains("file downloaded")
+    else {
+      throw CLIFailure.invalid(
+        "Install a compatible Foundation CLI/runtime with secure file transfer support.")
+    }
+    try await refreshTransfers()
+    if !resume && transferJournals.contains(where: { !$0.complete && $0.pending != nil }) {
+      throw CLIFailure.invalid("Reconcile the retained uncertain transfer before starting another.")
+    }
+    writing = true
+    defer {
+      writing = false
+      transferTask = nil
+    }
+    let driver = transferDriver(client: client, binding: binding, writing: true)
+    let task = Task { try await operation(driver) }
+    transferTask = task
+    do {
+      let value = try await withTaskCancellationHandler {
+        try await task.value
+      } onCancel: {
+        task.cancel()
+      }
+      try await refreshTransfers()
+      await refreshCurrent()
+      return value
+    } catch {
+      try await refreshTransfers()
+      throw error
+    }
+  }
+
+  public func uploadFile(
+    source: URL, mediaType: String, recipient: String = "",
+    deleteAfterDownload: Bool = false
+  ) async throws -> JSONValue {
+    let file = try await runTransfer {
+      try await $0.upload(
+        source: source, mediaType: mediaType, recipient: recipient,
+        deleteAfterDownload: deleteAfterDownload)
+    }
+    notice =
+      "File uploaded and verified in Foundation. It remains private unless you explicitly publish it."
+    return file
+  }
+
+  public func downloadFile(_ attachment: FileAttachment) async throws -> URL {
+    let result = try await runTransfer {
+      .string(try await $0.download(attachment).path)
+    }
+    guard let path = result.string else {
+      throw CLIFailure.protocolError("Download has no verified local file.")
+    }
+    let receipt = transferJournals.first {
+      $0.complete && $0.receipt?["file_id"]?.string == attachment.id
+    }?.receipt
+    notice = "Download verified and persisted privately; receipt recorded."
+    if !(receipt?["notification_id"]?.string ?? "").isEmpty {
+      notice = (notice ?? "") + " The owner was notified."
+    }
+    notice =
+      (notice ?? "")
+      + (receipt?["content_deleted"]?.boolean == true
+        ? " Private transfer content was deleted." : " Foundation content remains retained.")
+    return URL(fileURLWithPath: path)
+  }
+
+  public func resumeTransfer(_ journal: FileTransferJournal) async throws {
+    _ = try await runTransfer(resume: true) { try await $0.resume(journal) }
+    notice = "Exact retained transfer reconciled. No replacement operation was inferred."
+  }
+
+  public func previewAttachment(_ attachment: FileAttachment) async throws -> URL {
+    guard connected, let client, let binding, !preview else {
+      throw CLIFailure.invalid("Inline media requires an active authenticated connection.")
+    }
+    let driver = transferDriver(client: client, binding: binding, writing: false)
+    try await driver.validate()
+    return try await driver.cache(attachment)
   }
 
   private func dispatch(

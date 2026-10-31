@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 struct AnnouncementView: View {
@@ -27,6 +28,12 @@ struct AnnouncementView: View {
           TextField("Title", text: $composer.draft.title).textFieldStyle(.roundedBorder)
           TextEditor(text: $composer.draft.body).frame(minHeight: 220)
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+          AttachmentPicker(
+            model: composer.model, teamOnly: false,
+            selection: Binding(
+              get: { composer.draft.attachmentIDs ?? [] },
+              set: { composer.draft.attachmentIDs = $0 }),
+            markdown: $composer.draft.body)
           Text(
             composer.draft.kind == "notice"
               ? "A notice is delivered without an automatic response request."

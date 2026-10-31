@@ -315,6 +315,9 @@ public actor PreviewCLI: AgentCLI {
   public func query(_ query: ReadQuery) async throws -> CLIResponse {
     let data: JSONValue
     switch query.kind {
+    case .files, .publications, .publicationVersions: data = page([])
+    case .file, .fileChunk, .publication, .publicationVersion:
+      throw CLIFailure.invalid("No fictional file/publication selected in this preview.")
     case .version:
       data = .object([
         "version": .string("0.3.12-preview"), "commit": .string("fictional-preview"),
@@ -332,6 +335,8 @@ public actor PreviewCLI: AgentCLI {
             "assistance list", "assistance show", "assistance open", "assistance status",
             "assistance revoke",
             "announcement audience", "announcement send", "agent environment",
+            "file list", "file show", "file begin", "file downloaded", "publication list",
+            "publication create", "publication change",
           ].map(JSONValue.string))
       ])
     case .identity:
@@ -572,6 +577,21 @@ public actor PreviewCLI: AgentCLI {
     var object = mutation.body.object ?? [:]
     let result: JSONValue
     switch mutation.kind {
+    case .fileBegin, .filePutChunk, .fileFinalize, .filePublish, .fileGrant, .fileDelete,
+      .fileDownloaded:
+      throw CLIFailure.invalid("Preview never uploads, downloads, publishes or deletes real files.")
+    case .publicationCreate, .publicationChange:
+      object["id"] = .string(
+        mutation.target.isEmpty
+          ? "publication_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+          : mutation.target)
+      object["version_id"] = .string(
+        "publication_version_"
+          + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+      object["revision"] = .integer((mutation.revision ?? 0) + 1)
+      object["created_by"] = .string(PreviewIDs.mira)
+      object["attachments"] = .array([])
+      result = .object(object)
     case .announcementSend:
       let id =
         "announcement_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()

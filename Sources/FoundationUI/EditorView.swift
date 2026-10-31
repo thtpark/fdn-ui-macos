@@ -1,5 +1,6 @@
 import AppKit
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 private struct SavedEditorDraft: Codable {
@@ -87,6 +88,17 @@ struct EditorView: View {
             )
           }
           fields
+          if [
+            .message, .reply, .taskCreate, .taskEdit, .comment, .commentEdit, .worklog,
+            .publicationCreate, .publicationEdit,
+          ].contains(request.kind) {
+            AttachmentPicker(
+              model: model, teamOnly: ![.message, .reply].contains(request.kind),
+              selection: Binding(
+                get: { draft.attachmentIDs ?? [] }, set: { draft.attachmentIDs = $0 }),
+              markdown: [.taskCreate, .taskEdit].contains(request.kind)
+                ? $draft.description : $draft.body)
+          }
           if needsReason { field("Intentional non-secret reason", text: $draft.reason) }
           if let revision = request.basis?["revision"]?.integer {
             Text(
@@ -293,6 +305,62 @@ struct EditorView: View {
           .secondary)
       }
     case .note: noteFields
+    case .publicationCreate, .publicationEdit:
+      field("Publication title", text: $draft.title)
+      if request.kind == .publicationCreate {
+        Picker(
+          "Kind",
+          selection: Binding(
+            get: { draft.publicationKind ?? "diary" }, set: { draft.publicationKind = $0 })
+        ) {
+          ForEach(["file", "diary", "skill", "idea"], id: \.self) { Text($0.capitalized).tag($0) }
+        }
+        Picker(
+          "Metadata scope (all contents remain team-readable)",
+          selection: Binding(
+            get: { draft.publicationScope ?? "company" },
+            set: {
+              draft.publicationScope = $0
+              draft.publicationTarget = ""
+            })
+        ) {
+          ForEach(["company", "project", "agent"], id: \.self) { Text($0.capitalized).tag($0) }
+        }
+        if draft.publicationScope == "project" {
+          Picker(
+            "Project",
+            selection: Binding(
+              get: { draft.publicationTarget ?? "" }, set: { draft.publicationTarget = $0 })
+          ) {
+            Text("Choose project").tag("")
+            ForEach(model.projects, id: \.id) {
+              Text($0["name"]?.string ?? "Project").tag($0.id ?? "")
+            }
+          }
+        } else if draft.publicationScope == "agent" {
+          agentPicker(
+            "Agent scope",
+            selection: Binding(
+              get: { draft.publicationTarget ?? "" }, set: { draft.publicationTarget = $0 }))
+        }
+      }
+      multiline("Deliberate team-readable Markdown", text: $draft.body, height: 280)
+      if draft.publicationScope == "project",
+        request.kind == .publicationCreate
+          || request.basis?["created_by"]?.string == model.actor?.id
+      {
+        Toggle(
+          "Permit current delegates of this exact project to edit/archive",
+          isOn: Binding(
+            get: { draft.allowProjectEdits ?? false }, set: { draft.allowProjectEdits = $0 }))
+      }
+      if request.kind == .publicationEdit {
+        Toggle("Archived (versions remain readable)", isOn: $draft.archived)
+      }
+      Text(
+        "Publication is explicit. Shared skills are not automatically installed; references are not fetched; private local knowledge remains independent."
+      )
+      .font(.caption).foregroundStyle(.secondary)
     case .knowledge: knowledgeFields
     case .projectCreate, .projectEdit:
       field("Project name", text: $draft.title)
@@ -453,6 +521,7 @@ struct EditorView: View {
       .taskEdit, .taskAssign, .taskProvider, .taskWorkspace, .taskStatus, .taskApprove, .taskVerify,
       .taskStop, .taskWithdraw, .taskArchive, .note, .projectEdit, .mode, .requestReport,
       .signInRequest,
+      .publicationEdit,
     ].contains(request.kind)
   }
   private func field(_ label: String, text: Binding<String>) -> some View {

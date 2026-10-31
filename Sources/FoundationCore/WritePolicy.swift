@@ -29,6 +29,23 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
+    case .fileFinalize, .filePublish, .fileGrant, .fileDelete:
+      guard basis?["owner_id"]?.string == actor.id else {
+        throw denied("Only a file's owner may finalize, publish, grant or delete it.")
+      }
+    case .publicationChange:
+      let creator = basis?["created_by"]?.string == actor.id
+      let delegate =
+        basis?["scope"]?.string == "project"
+        && basis?["allow_project_edits"]?.boolean == true
+        && project?["archived"]?.boolean == false
+        && project?["delegates"]?.array?.contains(.string(actor.id)) == true
+      guard creator || delegate else {
+        throw denied("Publication edits are creator-owned or explicitly project-delegated.")
+      }
+      if mutation.body["allow_project_edits"] != nil && !creator {
+        throw denied("Only the publication creator may change delegated editing permission.")
+      }
     case .announcementSend:
       guard basis?["actor_id"]?.string == actor.id, basis?["scope"] == mutation.body["scope"],
         (basis?["project_id"]?.string ?? "") == (mutation.body["project_id"]?.string ?? ""),

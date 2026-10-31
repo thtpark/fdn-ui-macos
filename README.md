@@ -1,14 +1,41 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.0 source includes Founder SSH onboarding, protected sign-in clients,
-computer environment monitoring and scoped announcement requests.
+The 0.4.1 source includes Founder SSH onboarding, protected sign-in clients,
+computer environment monitoring, scoped announcements, deliberate publications
+and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
 
 The portable `FoundationCore` library is now shared with the sibling iOS app:
 DTOs, commands, editor drafts, thread projections, paging, manual policy and exact
 proposal storage have one implementation. macOS process adapters remain
 platform-gated; the native macOS app still uses its installed local CLI.
+
+## Files, transfers and deliberate publication
+
+Files & transfers uploads only a deliberately selected file, privately, in
+bounded chunks. Exact owner grants/publication/deletion use the local CLI.
+A designated private transfer can automatically delete Foundation content after
+its receiver's verified download receipt; ordinary attachments stay retained.
+Interrupted transfers retain exact pending operations/bytes and bounded receipt
+journals for explicit reconciliation, not automatic retries.
+
+Diaries, skills & ideas are team-readable, creator-owned versioned Markdown,
+with optional exact active-project delegate edits. Shared task/comment/worklog
+attachments require explicit owner publication first; private message attachment
+selection grants its exact receiver access. Shared skills are not installed or
+synchronized and private knowledge is not automatically uploaded.
+Both apps use FoundationMedia to render attached supported images/videos from
+verified owner-only local caches, using `![label](foundation-file://FILE_ID)`.
+Previews are read-only; Download persists/verifies before receipt; Export copy
+is explicit. No executable HTML/SVG, auto-play or automatic external image fetch.
+
+This source requires compatible Foundation **0.3.18**, SQL9 server/proxies/
+clients/receivers and the new file/publication CLI leaves. The previous source
+lock below documents earlier observation acceptance, not Phase 6 qualification.
+Deploy server first; SQL8 cannot read SQL9. The app never installs/upgrades
+Foundation or changes identity/mode to work around missing capabilities.
+Logical deletion is not backup/free-page/recipient-copy erasure.
 
 ## CLI/server compatibility
 

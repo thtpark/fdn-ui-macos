@@ -64,6 +64,38 @@ public actor PrivateStore {
   public func saveDraft(_ value: JSONValue, key: String, binding: IdentityBinding) throws {
     try write(value.encoded(), name: draftName(key, binding))
   }
+  public func transferDirectory(binding: IdentityBinding) throws -> URL {
+    try ensureDirectory()
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let name = "files_" + FileAttachment.digest(try encoder.encode(binding))
+    let directory = root.appendingPathComponent(name, isDirectory: true)
+    var info = stat()
+    if lstat(directory.path, &info) != 0 {
+      guard errno == ENOENT, mkdir(directory.path, 0o700) == 0 else {
+        throw fileError("Create private transfer directory")
+      }
+      guard lstat(directory.path, &info) == 0 else { throw fileError("Inspect transfer directory") }
+    }
+    guard info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(), info.st_mode & 0o777 == 0o700
+    else {
+      throw CLIFailure.invalid("Transfer directory must be real, owned and private, not a link.")
+    }
+    return directory
+  }
+  public func saveTransfer(_ value: FileTransferJournal) throws {
+    guard value.id.range(of: "^ui_[0-9a-f-]{36}$", options: .regularExpression) != nil else {
+      throw CLIFailure.invalid("Invalid transfer journal identity.")
+    }
+    try write(JSONEncoder().encode(value), name: "transfer_" + value.id + ".json")
+  }
+  public func transfers(binding: IdentityBinding) throws -> [FileTransferJournal] {
+    try ensureDirectory()
+    return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+      .filter { $0.lastPathComponent.hasPrefix("transfer_ui_") && $0.pathExtension == "json" }
+      .map { try JSONDecoder().decode(FileTransferJournal.self, from: read($0)) }
+      .filter { $0.binding == binding }
+  }
   public func draft(key: String, binding: IdentityBinding) throws -> JSONValue? {
     try ensureDirectory()
     let url = root.appendingPathComponent(try draftName(key, binding))

@@ -31,6 +31,7 @@ final class NativeRenderTests: XCTestCase {
       EditorRequest(.reply, target: try XCTUnwrap(message.id), basis: message),
       EditorRequest(.note, target: "note_company", basis: note),
       EditorRequest(.signInRequest, target: PreviewIDs.atlas),
+      EditorRequest(.publicationCreate),
     ]
     for request in cases {
       model.editor = request
@@ -138,7 +139,8 @@ final class NativeRenderTests: XCTestCase {
       try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     }
     for section in [
-      WorkspaceSection.overview, .tasks, .inbox, .notes, .agents, .projects, .sessions,
+      WorkspaceSection.overview, .tasks, .inbox, .notes, .files, .publications, .agents, .projects,
+      .sessions,
     ] {
       model.section = section
       let view = WorkspaceView(model: model).environment(\.scenePhase, .active).environment(

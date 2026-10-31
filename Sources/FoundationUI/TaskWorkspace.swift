@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 struct TaskWorkspace: View {
@@ -217,9 +218,14 @@ struct TaskDetailView: View {
   }
   private func overview(_ task: JSONValue) -> some View {
     VStack(spacing: 20) {
-      WorkspaceCard { FullTextSection(title: "Instructions", text: task["description"]?.string) }
       WorkspaceCard {
-        FullTextSection(title: "Acceptance criteria", text: task["acceptance_criteria"]?.string)
+        Text("Instructions").font(.headline)
+        AttachmentContent(model: model, record: task, field: "description")
+      }
+      WorkspaceCard {
+        Text("Acceptance criteria").font(.headline)
+        AttachmentContent(
+          model: model, record: task, field: "acceptance_criteria", showFiles: false)
       }
       WorkspaceCard {
         Text("Assignment and execution context").font(.headline)

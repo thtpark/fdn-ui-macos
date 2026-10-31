@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 struct InboxWorkspace: View {
@@ -226,7 +227,7 @@ private struct ConversationMessageView: View {
         Spacer()
         EntityTimestamp(seconds: message["created_at"]?.integer, label: "Sent")
       }
-      Text(message["body"]?.string ?? "Body not supplied").textSelection(.enabled).lineSpacing(5)
+      AttachmentContent(model: model, record: message)
       HStack {
         StateBadge(text: message["state"]?.string ?? "not supplied")
         if let read = message["read_at"]?.integer, read > 0 {

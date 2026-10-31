@@ -92,7 +92,10 @@ public struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 22) {
           sidebarGroup(
             "Workspace",
-            sections: [.overview, .inbox, .tasks, .projects, .agents, .notes, .activity])
+            sections: [
+              .overview, .inbox, .tasks, .projects, .agents, .notes, .files, .publications,
+              .activity,
+            ])
           sidebarGroup("This computer", sections: [.knowledge, .workspaces, .providers])
           sidebarGroup(
             "Inspect",
@@ -164,6 +167,8 @@ public struct WorkspaceView: View {
     case .tasks: TaskWorkspace(model: model)
     case .inbox: InboxWorkspace(model: model)
     case .notes: NotesWorkspace(model: model)
+    case .files: SharedLibraryWorkspace(model: model, files: true)
+    case .publications: SharedLibraryWorkspace(model: model, files: false)
     case .projects: RegistryWorkspace(model: model, kind: .projects)
     case .agents: RegistryWorkspace(model: model, kind: .agents)
     case .knowledge: KnowledgeWorkspace(model: model)

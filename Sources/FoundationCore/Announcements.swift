@@ -15,6 +15,7 @@ public struct AnnouncementDraft: Codable, Equatable, Sendable {
   public var title = ""
   public var body = ""
   public var kind = "request"
+  public var attachmentIDs: [String]?
   public init() {}
 
   public mutating func useUpgradeRequest() {
@@ -49,6 +50,7 @@ public struct AnnouncementDraft: Codable, Equatable, Sendable {
         "scope": .string(scope), "project_id": audience["project_id"] ?? .string(""),
         "project_epoch": audience["project_epoch"] ?? .integer(0), "kind": .string(kind),
         "title": .string(title), "body": .string(body), "recipient_ids": .array(ids),
+        "attachment_ids": .array((attachmentIDs ?? []).map(JSONValue.string)),
       ]))
   }
 }

@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 struct TaskDiscussionView: View {
@@ -147,7 +148,7 @@ private struct DiscussionEntryView: View {
           Text("Replies appear in Comments.").font(.caption).foregroundStyle(.secondary)
         }
       }
-      Text(entry["body"]?.string ?? "Body not supplied").textSelection(.enabled).lineSpacing(5)
+      AttachmentContent(model: model, record: entry)
       JSONInspector(value: entry, title: "Entry, parent, mentions and body generation")
     }
   }
