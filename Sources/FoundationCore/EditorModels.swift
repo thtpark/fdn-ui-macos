@@ -164,8 +164,10 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         "recipient_id": .string(recipient), "body": .string(body), "origin": .string("human"),
         "kind": .string("direct"), "urgent": .bool(urgent),
         "response_requested": .bool(responseRequested),
-        "attachment_ids": .array((attachmentIDs ?? []).map(JSONValue.string)),
       ]
+      if let attachmentIDs, !attachmentIDs.isEmpty {
+        fields["attachment_ids"] = .array(attachmentIDs.map(JSONValue.string))
+      }
       if request.kind == .reply { fields["reply_to_id"] = .string(request.target) }
       result = Mutation(.messageSend, body: .object(fields))
     case .messageRead: result = Mutation(.messageRead, target: request.target)

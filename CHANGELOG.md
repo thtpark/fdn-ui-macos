@@ -1,4 +1,23 @@
-# Foundation for macOS 0.4.0
+# Foundation for macOS 0.4.3
+
+- Reply/editor Cancel, Discard and Keep draft now use the original local
+  identity/storage scope after disconnect; they never require reconnecting.
+- Quit can flush a local draft offline. Cancel clears the draft's quit flusher,
+  while any already-dispatched/uncertain proposal remains durable in Diagnostics.
+- A disconnected editor cannot publish under a different identity or changed
+  connection settings; network authority is still required only for publishing.
+
+## Foundation for macOS 0.4.2
+
+- Ordinary message/reply composers omit an empty optional `attachment_ids` list,
+  avoiding the older Foundation message decoder's invalid-JSON rejection.
+- Explicit file attachments remain preserved. Foundation 0.3.20 fixes attachment
+  decoding/forwarding for both CLI and raw/native API message commands; it requires
+  a separately authorized compatible server/client/proxy rollout.
+- Existing rejected drafts/proposals are retained; no message is automatically
+  resent, and response-request choices, mode and identity remain unchanged.
+
+## Foundation for macOS 0.4.0
 
 - Computer-bound system environment and Foundation executable details in agent
   views, with explicit current/stale/missing observations and separate installed/

@@ -30,6 +30,19 @@ verified owner-only local caches, using `![label](foundation-file://FILE_ID)`.
 Previews are read-only; Download persists/verifies before receipt; Export copy
 is explicit. No executable HTML/SVG, auto-play or automatic external image fetch.
 
+The 0.4.2 composer omits empty optional message attachment lists, so ordinary
+messages/replies work with the installed 0.3.19 CLI. Messages/replies with actual
+file attachments require the 0.3.20 decoder fix and a compatible Foundation
+server/client/proxy rollout. Rejected drafts are retained, not automatically
+resent. Updating this app never upgrades Foundation or changes mode/identity.
+
+From 0.4.3, Cancel/Discard and Keep draft work offline using the editor's original
+local identity and connection-specific storage scope. Cancel sends nothing and
+removes only unpublished draft text, never an already-dispatched proposal.
+Quit can keep a local draft without reconnecting; real storage failures remain
+explicit. Reconnecting under a different identity/settings does not authorize
+publishing the old editor. No mode/identity/service change follows from closing.
+
 This source requires compatible Foundation **0.3.18**, SQL9 server/proxies/
 clients/receivers and the new file/publication CLI leaves. The previous source
 lock below documents earlier observation acceptance, not Phase 6 qualification.

@@ -69,6 +69,106 @@ final class NativeRenderTests: XCTestCase {
     await model.shutdown()
   }
 
+  func testReplyCancelDiscardsOnlyItsDraftAfterDisconnectAndSettingsChange() async throws {
+    _ = NSApplication.shared
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationOfflineCancel-\(UUID().uuidString)")
+    defer {
+      do {
+        if FileManager.default.fileExists(atPath: directory.path) {
+          try FileManager.default.removeItem(at: directory)
+        }
+      } catch { XCTFail("Could not remove offline editor fixture: \(error)") }
+    }
+    let store = PrivateStore(root: directory)
+    let settings = ConnectionSettings(executable: "/preview-original", configuration: "/original")
+    let model = AppModel(preview: true, settings: settings, privateStore: store)
+    model.setVisible(true)
+    await model.connect()
+    let binding = try XCTUnwrap(model.binding)
+    let actor = try XCTUnwrap(model.actor)
+    let message = try XCTUnwrap(model.resource(ReadQuery(.inbox)).items.first)
+    let request = EditorRequest(.reply, target: try XCTUnwrap(message.id), basis: message)
+    let fields = EditorDraft(request: request, actorID: actor.id)
+    let saved: JSONValue = .object([
+      "request": try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(request)),
+      "fields": try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(fields)),
+    ])
+    let key = [settings.executable, settings.configuration, request.draftKey].joined(separator: "\0")
+    try await store.saveDraft(saved, key: key, binding: binding)
+    var proposal = Proposal(
+      binding: binding, settings: settings,
+      mutation: Mutation(.messageSend, body: .object(["body": .string("Retained uncertain input")])),
+      draftKey: key)
+    proposal.state = .uncertain
+    try await store.save(proposal)
+    model.editor = request
+    let host = NSHostingView(rootView: EditorView(model: model, request: request))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 720, height: 760), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(180))
+    model.disconnect()
+    model.settings = .init(executable: "/different", configuration: "/different")
+    XCTAssertNil(model.binding)
+    model.goBack()
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    var remaining = try await store.draft(key: key, binding: binding)
+    while remaining != nil && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+      remaining = try await store.draft(key: key, binding: binding)
+    }
+    XCTAssertNil(remaining, "Local Cancel must not require reconnecting or target new settings.")
+    let proposals = try await store.proposals(binding: binding)
+    XCTAssertEqual(proposals, [proposal], "Cancel must not erase an already-dispatched proposal.")
+    let quit = await model.shutdown()
+    XCTAssertTrue(quit, "Discarding the draft must release its quit flusher.")
+    window.contentView = nil
+  }
+
+  func testQuitCanKeepReplyDraftLocallyAfterDisconnect() async throws {
+    _ = NSApplication.shared
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationOfflineQuit-\(UUID().uuidString)")
+    defer {
+      do {
+        if FileManager.default.fileExists(atPath: directory.path) {
+          try FileManager.default.removeItem(at: directory)
+        }
+      } catch { XCTFail("Could not remove offline quit fixture: \(error)") }
+    }
+    let store = PrivateStore(root: directory)
+    let settings = ConnectionSettings(executable: "/preview-original", configuration: "/original")
+    let model = AppModel(preview: true, settings: settings, privateStore: store)
+    model.setVisible(true)
+    await model.connect()
+    let binding = try XCTUnwrap(model.binding)
+    let message = try XCTUnwrap(model.resource(ReadQuery(.inbox)).items.first)
+    let request = EditorRequest(.reply, target: try XCTUnwrap(message.id), basis: message)
+    let key = [settings.executable, settings.configuration, request.draftKey].joined(separator: "\0")
+    model.editor = request
+    let host = NSHostingView(rootView: EditorView(model: model, request: request))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 720, height: 760), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(180))
+    model.disconnect()
+    model.settings = .init(executable: "/different", configuration: "/different")
+    let quit = await model.shutdown()
+    XCTAssertTrue(quit, "Quit may save an unpublished local draft without a live identity.")
+    let saved = try await store.draft(key: key, binding: binding)
+    XCTAssertEqual(saved?["request"]?["target"]?.string, request.target)
+    let otherKey = [model.settings.executable, model.settings.configuration, request.draftKey]
+      .joined(separator: "\0")
+    let otherDraft = try await store.draft(key: otherKey, binding: binding)
+    XCTAssertNil(otherDraft, "Offline flush must not adopt another connection's draft namespace.")
+    window.contentView = nil
+  }
+
   private func save<V: View>(_ host: NSHostingView<V>, name: String) throws {
     host.layoutSubtreeIfNeeded()
     let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))

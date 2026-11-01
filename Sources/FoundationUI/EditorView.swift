@@ -24,6 +24,8 @@ struct EditorView: View {
   @State private var baseline: EditorDraft
   @State private var originalBasis: JSONValue?
   @State private var autoSaveTask: Task<Void, Never>?
+  @State private var storageBinding: IdentityBinding?
+  @State private var storageSettings: ConnectionSettings
   @Environment(\.dismiss) private var dismiss
 
   init(model: AppModel, request: EditorRequest) {
@@ -32,16 +34,19 @@ struct EditorView: View {
     _draft = State(initialValue: EditorDraft(request: request, actorID: model.actor?.id ?? ""))
     _baseline = State(initialValue: EditorDraft(request: request, actorID: model.actor?.id ?? ""))
     _originalBasis = State(initialValue: request.basis)
+    _storageBinding = State(initialValue: model.binding)
+    _storageSettings = State(initialValue: model.settings)
   }
 
   private var canPublish: Bool {
     loaded && !saving && !model.writing && !hasUnresolvedDraft
+      && storageBinding != nil && model.binding == storageBinding && model.settings == storageSettings
       && (model.manualAvailable
         || (request.kind == .mode && draft.choice == "manual" && model.actor?.founder == true))
       && (!needsEffectAcknowledgement || acknowledgedEffects)
   }
   private var storageKey: String {
-    [model.settings.executable, model.settings.configuration, request.draftKey].joined(
+    [storageSettings.executable, storageSettings.configuration, request.draftKey].joined(
       separator: "\0")
   }
   private var hasUnresolvedDraft: Bool {
@@ -553,7 +558,7 @@ struct EditorView: View {
   }
 
   private func restoreDraft() async {
-    guard let binding = model.binding else {
+    guard let binding = storageBinding else {
       failure = "Connect before writing."
       return
     }
@@ -576,8 +581,8 @@ struct EditorView: View {
     } catch { failure = "Cannot safely open this local draft: \(error.localizedDescription)" }
   }
   private func persistDraft() async throws {
-    guard let binding = model.binding else {
-      throw CLIFailure.invalid("The draft's identity is not connected.")
+    guard let binding = storageBinding else {
+      throw CLIFailure.invalid("The draft's original local identity scope is unavailable.")
     }
     let bytes = try JSONEncoder().encode(SavedEditorDraft(request: request, fields: draft))
     let value = try JSONDecoder().decode(JSONValue.self, from: bytes)
@@ -596,7 +601,7 @@ struct EditorView: View {
     saving = false
   }
   private func submit() async {
-    guard canPublish, let binding = model.binding else { return }
+    guard canPublish, let binding = storageBinding else { return }
     saving = true
     failure = nil
     autoSaveTask?.cancel()
@@ -627,8 +632,8 @@ struct EditorView: View {
     if hasChanges { confirmDiscard = true } else { Task { await discardAndClose() } }
   }
   private func discardAndClose() async {
-    guard let binding = model.binding else {
-      failure = "Reconnect before resolving the saved draft."
+    guard let binding = storageBinding else {
+      failure = "The draft's original local identity scope is unavailable."
       return
     }
     saving = true

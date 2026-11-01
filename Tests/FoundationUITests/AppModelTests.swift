@@ -176,6 +176,7 @@ final class AppModelTests: XCTestCase {
     XCTAssertEqual(message.body["response_requested"]?.boolean, true)
     XCTAssertEqual(message.body["origin"]?.string, "human")
     XCTAssertEqual(message.body["kind"]?.string, "direct")
+    XCTAssertNil(message.body["attachment_ids"], "Omit an empty optional attachment list.")
     draft.responseRequested = false
     XCTAssertEqual(try draft.mutation(for: newMessage).body["response_requested"]?.boolean, false)
     let restored = try JSONDecoder().decode(EditorDraft.self, from: JSONEncoder().encode(draft))
@@ -194,6 +195,13 @@ final class AppModelTests: XCTestCase {
     let replyMutation = try replyDraft.mutation(for: messageReply)
     XCTAssertEqual(replyMutation.body["response_requested"]?.boolean, true)
     XCTAssertEqual(replyMutation.body["reply_to_id"]?.string, "message_parent")
+    XCTAssertNil(replyMutation.body["attachment_ids"], "Unattached replies must work with the deployed CLI.")
+    replyDraft.attachmentIDs = ["file_reviewed"]
+    let attachedReply = try replyDraft.mutation(for: messageReply)
+    XCTAssertEqual(attachedReply.body["attachment_ids"]?.array, [.string("file_reviewed")])
+    XCTAssertEqual(attachedReply.body["reply_to_id"]?.string, "message_parent")
+    replyDraft.attachmentIDs = []
+    XCTAssertNil(try replyDraft.mutation(for: messageReply).body["attachment_ids"])
     let parent: JSONValue = .object([
       "id": .string("entry_parent"), "task_id": .string(PreviewIDs.task), "revision": .integer(2),
     ])
