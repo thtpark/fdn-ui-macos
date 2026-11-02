@@ -261,7 +261,9 @@ struct InformationWorkspace: View {
             } else if proposal.mutation.exactReplaySupported {
               Button("Explicitly reconcile exact original proposal...") {
                 replayProposal = proposal
-              }.disabled(!model.manualAvailable && !proposal.mutation.isPause)
+              }.disabled(
+                !model.manualAvailable && !proposal.mutation.isPause
+                  && !(proposal.mutation.kind == .messageRead && model.messageReadAvailable))
             } else {
               Text(
                 "This local command has no server operation receipt. Inspect current local state; automatic or exact-receipt replay is unavailable."

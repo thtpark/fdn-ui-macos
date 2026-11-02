@@ -197,7 +197,9 @@ See [inbox mockup](designs/messages.svg).
 - Each row shows the starting message and time, latest loaded activity and the
   number of matching messages loaded. More pages merge into the same row.
 - Selecting an item calls show/thread-page and may fetch the original message
-  separately; it never sends a read acknowledgement.
+  separately; these reads alone never acknowledge reading. Displaying an incoming
+  body submits a separate recipient-only read acknowledgement (viewport visibility
+  on macOS 15+, body appearance on macOS 14).
 - The original message stays above its chronological replies, even when it is
   outside the current folder/page. Each message retains parties, sent/read/
   expiry timestamps, disposition, request lifecycle and its own actions.
@@ -206,12 +208,17 @@ See [inbox mockup](designs/messages.svg).
 - Actions: Mark read, Mark handled/Defer when allowed, Reply, View diagnosis.
   Each is distinct; protected agent operations do not get ordinary mutation
   controls. Opening diagnosis does not claim delivery, approval, or completion.
+  Read acknowledgement/reconciliation is available in either mode; it never
+  changes disposition, requests inference or unlocks publishing. Hidden windows,
+  mailbox rows, background fetches and sent bodies do not trigger it. Uncertain
+  acknowledgements retain exact proposals without automatic replay.
 - Manual composer: recipient picker from agent registry, body, optional urgent,
   and **Request a response** on by default for new messages and human replies.
   Explain that AI-mode recipients generate AI replies under their own gates;
   manual-mode recipients await a human. Allow explicit opt-out. This grants no
   task approval; restored drafts keep their original response choice.
-- Replies set the existing reply reference and retain the same parties.
+- Replies set the existing reply reference and retain the same parties, including
+  consecutive replies to this actor's own preceding message.
 - Send status: Draft, Sending, Sent with ID, Denied, Conflict, Outcome unknown.
   Do not call Sent "Read", "Answered", or "Executed."
 
@@ -280,7 +287,7 @@ does not publish the content into shared notes.
 | First launch, no CLI | Select existing local executable; explain prerequisites; no implicit install |
 | CLI found, incompatible | Show version/contract mismatch, lock connection |
 | No configuration/enrollment/proxy | Distinct prerequisite and safe guide action, not an empty dashboard |
-| Connected ai | View all authorized information; human writes visibly locked; Founder can explicitly pause |
+| Connected ai | View all authorized information and acknowledge displayed incoming messages; human publishing remains locked; Founder can explicitly pause |
 | Pause accepted | Show authoritative manual state; separately show stopping/busy/fenced work |
 | Connected manual | Ordinary content forms available according to current authority; unsafe execution remains unavailable |
 | Reconnecting/unknown mode | Keep last-good snapshots labelled stale; preserve drafts, lock publish |

@@ -219,15 +219,18 @@ struct ManualButton: View {
   let symbol: String
   let model: AppModel
   let request: EditorRequest
+  private var allowed: Bool {
+    request.kind == .messageRead ? model.messageReadAvailable : model.manualAvailable
+  }
   var body: some View {
     Button {
       model.editor = request
     } label: {
       Label(title, systemImage: symbol)
     }
-    .disabled(!model.manualAvailable)
+    .disabled(!allowed)
     .help(
-      model.manualAvailable
+      allowed
         ? title : "Requires a fresh connected manual mode and current authority.")
   }
 }

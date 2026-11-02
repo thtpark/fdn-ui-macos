@@ -177,6 +177,22 @@ final class ContractTests: XCTestCase {
     XCTAssertThrowsError(
       try HumanWritePolicy.check(
         edit, actor: AgentSnapshot(.object(ai)), binding: binding, basis: basis, project: project))
+    let incoming = JSONValue.object([
+      "recipient_id": .string(actor.id), "kind": .string("direct"),
+    ])
+    XCTAssertNoThrow(
+      try HumanWritePolicy.check(
+        Mutation(.messageRead, target: "message_fixture"), actor: AgentSnapshot(.object(ai)),
+        binding: binding, basis: incoming))
+    for deniedBasis in [
+      JSONValue.object(["recipient_id": .string(PreviewIDs.atlas), "kind": .string("direct")]),
+      JSONValue.object(["recipient_id": .string(actor.id), "kind": .string("agent-operation")]),
+    ] {
+      XCTAssertThrowsError(
+        try HumanWritePolicy.check(
+          Mutation(.messageRead, target: "message_fixture"), actor: AgentSnapshot(.object(ai)),
+          binding: binding, basis: deniedBasis))
+    }
     let pause = Mutation(
       .mode, target: actor.id,
       body: .object(["mode": .string("manual"), "reason": .string("Human input")]), revision: 1)

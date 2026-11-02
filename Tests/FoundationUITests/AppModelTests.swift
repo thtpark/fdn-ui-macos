@@ -6,8 +6,9 @@ import XCTest
 
 private actor LostAcknowledgementCLI: AgentCLI {
   let preview = PreviewCLI()
-  private var loseNext = true
+  private var loseNext: Bool
   private(set) var operations: [String] = []
+  init(loseNext: Bool = true) { self.loseNext = loseNext }
   func query(_ query: ReadQuery) async throws -> CLIResponse { try await preview.query(query) }
   func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
     operations.append(operationID)
@@ -17,7 +18,7 @@ private actor LostAcknowledgementCLI: AgentCLI {
       throw CLIFailure(
         code: "unavailable", message: "Fixture lost the accepted response", retryable: true)
     }
-    return result
+    return CLIResponse(data: result.data, operationID: result.operationID, warnings: [])
   }
   func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
     await preview.watch(since: since)
@@ -59,7 +60,7 @@ final class AppModelTests: XCTestCase {
       ]))
   }
 
-  func testConnectionAndViewingDoNotMarkMessagesRead() async throws {
+  func testConnectionAndBackgroundFetchingDoNotMarkMessagesRead() async throws {
     let app = model()
     await app.connect()
     XCTAssertTrue(app.connected)
@@ -154,6 +155,153 @@ final class AppModelTests: XCTestCase {
     await app.shutdown()
   }
 
+  func testDisplayedIncomingMessageAutomaticallyMarksReadWithoutHandlingOrProviderChecks()
+    async throws
+  {
+    let app = model(client: LostAcknowledgementCLI(loseNext: false))
+    await app.connect()
+    let message = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
+    let id = try XCTUnwrap(message.id)
+    await app.acknowledgeDisplayedMessage(message)
+    let marked = try XCTUnwrap(app.resource(ReadQuery(.message, id: id)).value)
+    XCTAssertGreaterThan(try marked.requiredInteger("read_at"), 0)
+    XCTAssertEqual(marked["state"], message["state"])
+    XCTAssertEqual(marked["revision"], message["revision"])
+    XCTAssertEqual(marked["response_requested"], message["response_requested"])
+    await app.acknowledgeDisplayedMessage(message)
+    XCTAssertEqual(
+      app.proposals.count, 1, "A stale rendered row must not submit another acknowledgement.")
+    XCTAssertEqual(app.proposals.first?.mutation.kind, .messageRead)
+    XCTAssertNil(app.notice, "Automatic reading must not open a success alert for every message.")
+    XCTAssertNil(app.resource(ReadQuery(.provider)).value)
+    XCTAssertNil(app.resource(ReadQuery(.inventoryRefresh)).value)
+    await app.shutdown()
+  }
+
+  func testDisplayedMessagesQueueBehindOneWriterAndEachGetTheirOwnReceipt() async throws {
+    let app = model()
+    await app.connect()
+    let messages = Array(app.resource(ReadQuery(.inbox)).items.prefix(3))
+    XCTAssertEqual(messages.count, 3)
+    await withTaskGroup(of: Void.self) { group in
+      for message in messages {
+        group.addTask { await app.acknowledgeDisplayedMessage(message) }
+      }
+    }
+    XCTAssertEqual(app.proposals.count, messages.count)
+    XCTAssertTrue(
+      app.proposals.allSatisfy { $0.state == .accepted && $0.mutation.kind == .messageRead })
+    for message in messages {
+      let id = try XCTUnwrap(message.id)
+      XCTAssertGreaterThan(
+        app.resource(ReadQuery(.message, id: id)).value?["read_at"]?.integer ?? 0, 0)
+    }
+    await app.shutdown()
+  }
+
+  func testHiddenSentReadAndProtectedMessagesDoNotAutomaticallyAcknowledge() async throws {
+    let transport = PreviewCLI()
+    let app = model(client: transport)
+    await app.connect()
+    let incoming = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
+    let sentPage = try await transport.query(ReadQuery(.messageHistory, folder: "sent")).data
+    let sent = try XCTUnwrap(sentPage["items"]?.array?.first)
+    await app.acknowledgeDisplayedMessage(sent)
+    var alreadyRead = try XCTUnwrap(incoming.object)
+    alreadyRead["read_at"] = .integer(123)
+    await app.acknowledgeDisplayedMessage(.object(alreadyRead))
+    var protected = try XCTUnwrap(incoming.object)
+    protected["kind"] = .string("agent-operation")
+    await app.acknowledgeDisplayedMessage(.object(protected))
+    protected["kind"] = .string("direct")
+    protected["agent_operation"] = .object([:])
+    await app.acknowledgeDisplayedMessage(.object(protected))
+    app.setVisible(false)
+    await app.acknowledgeDisplayedMessage(incoming)
+    XCTAssertTrue(app.proposals.isEmpty)
+    await app.shutdown()
+  }
+
+  func testAutomaticReadWorksInAIWithoutAuthorizingPublishingOrChangingMode() async throws {
+    let transport = PreviewCLI()
+    let app = model(client: transport)
+    await app.connect()
+    let incoming = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
+    _ = try await transport.mutate(
+      Mutation(
+        .mode, target: PreviewIDs.mira,
+        body: .object(["mode": .string("ai"), "reason": .string("Fixture Founder enables AI")]),
+        revision: 1), operationID: "external_ai")
+    await app.acknowledgeDisplayedMessage(incoming)
+    XCTAssertEqual(app.actor?.mode, "ai")
+    XCTAssertFalse(app.manualAvailable)
+    XCTAssertEqual(app.proposals.count, 1)
+    XCTAssertEqual(app.proposals.first?.state, .accepted)
+    do {
+      _ = try await app.perform(directMessage)
+      XCTFail("Read acknowledgement must not authorize human publishing in AI mode.")
+    } catch { XCTAssertEqual((error as? CLIFailure)?.code, "prerequisite") }
+    XCTAssertEqual(app.proposals.count, 1)
+    await app.shutdown()
+  }
+
+  func testAutomaticReadLostAckSurvivesReconnectionWithoutAutomaticReplay() async throws {
+    let transport = LostAcknowledgementCLI()
+    var app = model(client: transport)
+    await app.connect()
+    let incoming = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
+    await app.acknowledgeDisplayedMessage(incoming)
+    let proposal = try XCTUnwrap(app.unresolved.first)
+    XCTAssertEqual(proposal.mutation.kind, .messageRead)
+    XCTAssertEqual(proposal.state, .uncertain)
+    XCTAssertTrue(app.notice?.contains("not automatically retried") == true)
+    await app.acknowledgeDisplayedMessage(incoming)
+    await app.shutdown()
+    app = model(client: transport)
+    await app.connect()
+    await app.acknowledgeDisplayedMessage(incoming)
+    let beforeReplay = await transport.operations
+    XCTAssertEqual(beforeReplay, [proposal.id])
+    _ = try await transport.preview.mutate(
+      Mutation(
+        .mode, target: PreviewIDs.mira,
+        body: .object(["mode": .string("ai"), "reason": .string("Fixture Founder enables AI")]),
+        revision: 1), operationID: "external_ai_before_read_replay")
+    try await app.replay(proposal)
+    let afterReplay = await transport.operations
+    XCTAssertEqual(afterReplay, [proposal.id, proposal.id])
+    XCTAssertTrue(app.unresolved.isEmpty)
+    XCTAssertEqual(app.actor?.mode, "ai")
+    await app.shutdown()
+  }
+
+  func testConsecutiveHumanRepliesKeepTheOtherRecipientAndDefaultResponseRequirement() async throws
+  {
+    let app = model()
+    await app.connect()
+    var parent = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
+    let recipient = try parent.requiredString("sender_id")
+    let thread = MessageConversation.rootID(parent)
+    for turn in 1...3 {
+      let request = EditorRequest(.reply, target: try parent.requiredString("id"), basis: parent)
+      var draft = EditorDraft(request: request, actorID: PreviewIDs.mira)
+      XCTAssertEqual(draft.recipient, recipient)
+      XCTAssertNotEqual(draft.recipient, PreviewIDs.mira)
+      draft.body = "Consecutive human turn \(turn)"
+      if turn == 3 { draft.responseRequested = false }
+      let mutation = try draft.mutation(for: request)
+      let proposal = try await app.perform(mutation)
+      let sent = try XCTUnwrap(proposal.result)
+      XCTAssertEqual(sent["recipient_id"]?.string, recipient)
+      XCTAssertEqual(sent["sender_id"]?.string, PreviewIDs.mira)
+      XCTAssertEqual(sent["reply_to_id"], parent["id"])
+      XCTAssertEqual(sent["thread_id"]?.string, thread)
+      XCTAssertEqual(sent["response_requested"]?.boolean, turn != 3)
+      parent = sent
+    }
+    await app.shutdown()
+  }
+
   func testExplicitReadIsIndependentFromDisposition() async throws {
     let app = model()
     await app.connect()
@@ -195,7 +343,8 @@ final class AppModelTests: XCTestCase {
     let replyMutation = try replyDraft.mutation(for: messageReply)
     XCTAssertEqual(replyMutation.body["response_requested"]?.boolean, true)
     XCTAssertEqual(replyMutation.body["reply_to_id"]?.string, "message_parent")
-    XCTAssertNil(replyMutation.body["attachment_ids"], "Unattached replies must work with the deployed CLI.")
+    XCTAssertNil(
+      replyMutation.body["attachment_ids"], "Unattached replies must work with the deployed CLI.")
     replyDraft.attachmentIDs = ["file_reviewed"]
     let attachedReply = try replyDraft.mutation(for: messageReply)
     XCTAssertEqual(attachedReply.body["attachment_ids"]?.array, [.string("file_reviewed")])

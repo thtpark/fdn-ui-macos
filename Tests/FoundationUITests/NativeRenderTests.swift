@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 import XCTest
 
@@ -94,11 +95,13 @@ final class NativeRenderTests: XCTestCase {
       "request": try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(request)),
       "fields": try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(fields)),
     ])
-    let key = [settings.executable, settings.configuration, request.draftKey].joined(separator: "\0")
+    let key = [settings.executable, settings.configuration, request.draftKey].joined(
+      separator: "\0")
     try await store.saveDraft(saved, key: key, binding: binding)
     var proposal = Proposal(
       binding: binding, settings: settings,
-      mutation: Mutation(.messageSend, body: .object(["body": .string("Retained uncertain input")])),
+      mutation: Mutation(
+        .messageSend, body: .object(["body": .string("Retained uncertain input")])),
       draftKey: key)
     proposal.state = .uncertain
     try await store.save(proposal)
@@ -147,7 +150,8 @@ final class NativeRenderTests: XCTestCase {
     let binding = try XCTUnwrap(model.binding)
     let message = try XCTUnwrap(model.resource(ReadQuery(.inbox)).items.first)
     let request = EditorRequest(.reply, target: try XCTUnwrap(message.id), basis: message)
-    let key = [settings.executable, settings.configuration, request.draftKey].joined(separator: "\0")
+    let key = [settings.executable, settings.configuration, request.draftKey].joined(
+      separator: "\0")
     model.editor = request
     let host = NSHostingView(rootView: EditorView(model: model, request: request))
     let window = NSWindow(
@@ -200,6 +204,55 @@ final class NativeRenderTests: XCTestCase {
       try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
       try bytes.write(to: output.appendingPathComponent("\(name).png"))
     }
+  }
+
+  func testNativeMessageContentAcknowledgesVisibleIncomingMessagesOnly() async throws {
+    _ = NSApplication.shared
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationReadRender-\(UUID().uuidString)")
+    let model = AppModel(preview: true, privateStore: PrivateStore(root: root))
+    model.setVisible(true)
+    await model.connect()
+    let incoming = Array(model.resource(ReadQuery(.inbox)).items.prefix(2))
+    XCTAssertEqual(incoming.count, 2)
+    func content(_ first: JSONValue, _ last: JSONValue) -> some View {
+      ScrollView {
+        VStack {
+          MessageContent(model: model, message: first)
+          Color.clear.frame(height: 4_000)
+          MessageContent(model: model, message: last)
+        }.padding(20)
+      }.environment(\.scenePhase, .active)
+    }
+    let host = NSHostingView(rootView: content(incoming[0], incoming[1]))
+    let frame = NSRect(x: 0, y: 0, width: 600, height: 600)
+    let window = NSWindow(
+      contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.contentView = host
+    host.frame = frame
+    host.layoutSubtreeIfNeeded()
+    for _ in 0..<100 {
+      if model.proposals.contains(where: { $0.state == .accepted }) { break }
+      try await Task.sleep(for: .milliseconds(20))
+      host.layoutSubtreeIfNeeded()
+    }
+    if #available(macOS 15, *) {
+      XCTAssertEqual(
+        model.proposals.count, 1, "An offscreen mounted body must not acknowledge reading.")
+      XCTAssertEqual(model.proposals.first?.mutation.target, incoming[0].id)
+      host.rootView = content(incoming[1], incoming[0])
+      host.layoutSubtreeIfNeeded()
+    }
+    for _ in 0..<100 {
+      if model.proposals.filter({ $0.state == .accepted }).count == 2 { break }
+      try await Task.sleep(for: .milliseconds(20))
+      host.layoutSubtreeIfNeeded()
+    }
+    XCTAssertEqual(model.proposals.filter { $0.state == .accepted }.count, 2)
+    XCTAssertTrue(model.proposals.allSatisfy { $0.mutation.kind == .messageRead })
+    window.contentView = nil
+    await model.shutdown()
+    try FileManager.default.removeItem(at: root)
   }
 
   func testNativeViewsRenderWithFictionalDataWithoutLiveCLI() async throws {

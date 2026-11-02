@@ -68,7 +68,13 @@ public final class AppModel {
   public private(set) var modeObservedAt: Date?
   public private(set) var proposals: [Proposal] = []
   public private(set) var transferJournals: [FileTransferJournal] = []
-  public private(set) var writing = false
+  public private(set) var writing = false {
+    didSet {
+      if !writing && !pendingReadIDs.isEmpty {
+        Task { await acknowledgePendingMessageReads() }
+      }
+    }
+  }
   public var notice: String?
   public var connectionError: String?
   public var watchError: String?
@@ -108,6 +114,9 @@ public final class AppModel {
   @ObservationIgnored private var navigationTask: Task<Void, Never>?
   @ObservationIgnored private var restoringRoute = false
   @ObservationIgnored private var scrollPositions: [String: CGPoint] = [:]
+  @ObservationIgnored private var pendingReadIDs = Set<String>()
+  @ObservationIgnored private var attemptedReadIDs = Set<String>()
+  @ObservationIgnored private var acknowledgingMessageReads = false
   private var previousRoutes: [WorkspaceRoute] = []
   private var currentRoute: WorkspaceRoute?
 
@@ -140,8 +149,10 @@ public final class AppModel {
   }
 
   public var manualAvailable: Bool {
-    connected && actor?.active == true && actor?.mode == "manual"
-      && observingReady && !writing
+    messageReadAvailable && actor?.mode == "manual"
+  }
+  public var messageReadAvailable: Bool {
+    connected && actor?.active == true && observingReady && !writing
   }
   public var founderAdministrationAvailable: Bool {
     manualAvailable && actor?.founder == true
@@ -260,6 +271,8 @@ public final class AppModel {
     guard !writing else { return }
     restoringRoute = true
     session = UUID()
+    pendingReadIDs.removeAll()
+    attemptedReadIDs.removeAll()
     for task in reads.values { task.cancel() }
     reads.removeAll()
     watchTask?.cancel()
@@ -563,6 +576,7 @@ public final class AppModel {
         "Quit was stopped because the current draft could not be saved: \(error.localizedDescription)"
       return false
     }
+    pendingReadIDs.removeAll()
     watchTask?.cancel()
     subscriptionTask?.cancel()
     writeTask?.cancel()
@@ -586,7 +600,47 @@ public final class AppModel {
   public func setVisible(_ value: Bool) {
     guard visible != value else { return }
     visible = value
+    if !value { pendingReadIDs.removeAll() }
     restartActivity()
+  }
+
+  public func acknowledgeDisplayedMessage(_ message: JSONValue) async {
+    guard visible, connected, observingReady, let actor, let id = message.id,
+      message["recipient_id"]?.string == actor.id,
+      message["kind"]?.string != "agent-operation", message["agent_operation"] == nil,
+      (message["read_at"]?.integer ?? 0) <= 0, !attemptedReadIDs.contains(id)
+    else { return }
+    pendingReadIDs.insert(id)
+    await acknowledgePendingMessageReads()
+  }
+
+  private func acknowledgePendingMessageReads() async {
+    guard !acknowledgingMessageReads else { return }
+    acknowledgingMessageReads = true
+    defer { acknowledgingMessageReads = false }
+    let token = session
+    while visible, connected, observingReady, session == token, !writing, !Task.isCancelled,
+      let id = pendingReadIDs.first
+    {
+      pendingReadIDs.remove(id)
+      guard attemptedReadIDs.insert(id).inserted,
+        !proposals.contains(where: {
+          $0.settings == settings && $0.mutation.kind == .messageRead && $0.mutation.target == id
+        })
+      else { continue }
+      do {
+        let proposal = try await perform(
+          Mutation(.messageRead, target: id), notifyOnSuccess: false)
+        if let result = proposal.result {
+          setResource(
+            ReadQuery(.message, id: id),
+            response: CLIResponse(data: result, operationID: proposal.id, warnings: []))
+        }
+      } catch {
+        notice =
+          "Read acknowledgement failed: \(error.localizedDescription). Any original proposal is retained in Diagnostics; it was not automatically retried."
+      }
+    }
   }
   private func restartActivity() {
     watchTask?.cancel()
@@ -639,7 +693,9 @@ public final class AppModel {
   public func readForHuman(_ query: ReadQuery) async throws -> JSONValue {
     guard manualAvailable, let client,
       [.message, .grants, .grant, .agent].contains(query.kind), settings == connectedSettings
-    else { throw CLIFailure.invalid("Reconnect in authoritative manual mode before opening human help.") }
+    else {
+      throw CLIFailure.invalid("Reconnect in authoritative manual mode before opening human help.")
+    }
     let response = try await client.query(query)
     try query.validate(response.data)
     return response.data
@@ -660,7 +716,8 @@ public final class AppModel {
       let fresh = try await readForHuman(ReadQuery(.message, id: id))
       let help = try HumanHelp(message: fresh)
       guard fresh["recipient_id"]?.string == actor?.id, help.live() else {
-        throw CLIFailure.invalid("This help request expired, resolved or belongs to another recipient.")
+        throw CLIFailure.invalid(
+          "This help request expired, resolved or belongs to another recipient.")
       }
       humanHelp = help
     } catch { notice = error.localizedDescription }
@@ -755,7 +812,7 @@ public final class AppModel {
   }
 
   public func perform(
-    _ mutation: Mutation, draftKey: String? = nil,
+    _ mutation: Mutation, draftKey: String? = nil, notifyOnSuccess: Bool = true,
     protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)? = nil
   ) async throws -> Proposal {
     guard !writing, let client, let originalBinding = binding, connected else {
@@ -832,7 +889,9 @@ public final class AppModel {
     try await privateStore.save(proposal)
     proposal.state = .sending
     try await privateStore.save(proposal)
-    return try await dispatch(&proposal, client: client, protectedExecute: protectedExecute)
+    return try await dispatch(
+      &proposal, client: client, notifyOnSuccess: notifyOnSuccess,
+      protectedExecute: protectedExecute)
   }
 
   public func replay(_ original: Proposal) async throws {
@@ -848,7 +907,10 @@ public final class AppModel {
     writing = true
     defer { writing = false }
     let fresh = try await revalidate(client: client, original: binding)
-    guard fresh.mode == "manual" || (original.mutation.isPause && fresh.founder) else {
+    guard
+      fresh.mode == "manual" || original.mutation.kind == .messageRead
+        || (original.mutation.isPause && fresh.founder)
+    else {
       throw CLIFailure(
         code: "prerequisite", message: "Confirm manual mode before reconciling this human action.")
     }
@@ -1073,7 +1135,7 @@ public final class AppModel {
   }
 
   private func dispatch(
-    _ proposal: inout Proposal, client: any AgentCLI,
+    _ proposal: inout Proposal, client: any AgentCLI, notifyOnSuccess: Bool = true,
     protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)? = nil
   ) async throws -> Proposal {
     do {
@@ -1096,12 +1158,15 @@ public final class AppModel {
       proposal.warnings = result.warnings
       try await privateStore.save(proposal)
       proposals = try await privateStore.proposals(binding: proposal.binding)
-      notice =
-        preview
-        ? "Preview action simulated. Nothing was published or executed."
-        : "CLI accepted the action (\(proposal.id)). This is not proof of external completion."
+      if notifyOnSuccess {
+        notice =
+          preview
+          ? "Preview action simulated. Nothing was published or executed."
+          : "CLI accepted the action (\(proposal.id)). This is not proof of external completion."
+      }
       if !result.warnings.isEmpty {
-        notice = (notice ?? "") + "\nCLI warnings: " + result.warnings.joined(separator: "\n")
+        let warnings = "CLI warnings: " + result.warnings.joined(separator: "\n")
+        notice = notifyOnSuccess ? (notice ?? "") + "\n" + warnings : warnings
       }
       await refreshCurrent()
       return proposal

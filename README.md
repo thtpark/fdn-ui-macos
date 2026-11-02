@@ -277,8 +277,8 @@ execution or successful installation. Follow each recipient's thread for results
 
 - Spacious dashboard; full task/project/agent records, instructions, criteria,
   discussion, runs/results, histories, policies and technical details.
-- Conversation-grouped pending inbox and private threads, explicit per-message
-  read/disposition actions,
+- Conversation-grouped pending inbox and private threads, automatic per-message
+  read acknowledgement for displayed incoming bodies and separate disposition actions,
   manual messages/replies with **Request a response** enabled by default.
   AI-mode recipients use their AI to reply under existing gates; manual-mode
   recipients await a human. Turn the option off when no response is needed.
@@ -326,6 +326,17 @@ Human publishing requires fresh authoritative manual mode. Founder pause is
 the explicit exception needed to enter manual mode. Current project scope,
 creator/recipient ownership, exact revisions and independent-verifier policy
 still apply; the server remains the authority.
+
+Displaying an incoming message body deliberately acknowledges reading, without
+handling its response request or checking a provider. This non-publishing
+acknowledgement works in either mode, serializes with other writes and retains
+its exact proposal after uncertainty; redisplay/reconnection never retries it
+automatically. macOS 15+ uses scroll-viewport visibility; macOS 14 uses body
+appearance. Background fetching, mailbox rows and sent/protected-control bodies
+do not acknowledge reading. Consecutive replies always retain the other party,
+even when the preceding reply was sent by this actor.
+Successful automatic receipts update the read timestamp without a success alert;
+errors, warnings and uncertain outcomes remain visible.
 
 Private drafts and immutable proposals are owner-only, excluded from backup,
 bound to executable/configuration and instance/actor/device/key generation.

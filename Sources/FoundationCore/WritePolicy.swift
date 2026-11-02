@@ -10,7 +10,10 @@ public enum HumanWritePolicy {
       throw CLIFailure(
         code: "permission-denied", message: "The active local identity does not match this action.")
     }
-    guard actor.mode == "manual" || (mutation.isPause && actor.founder) else {
+    guard
+      actor.mode == "manual" || mutation.kind == .messageRead
+        || (mutation.isPause && actor.founder)
+    else {
       throw CLIFailure(
         code: "prerequisite",
         message:

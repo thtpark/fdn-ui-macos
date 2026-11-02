@@ -4,6 +4,40 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
+public struct MessageContent: View {
+  public let model: AppModel
+  public let message: JSONValue
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var displayed = false
+
+  public init(model: AppModel, message: JSONValue) {
+    self.model = model
+    self.message = message
+  }
+
+  public var body: some View {
+    content.task(
+      id: displayed && scenePhase == .active && model.connected && model.observingReady
+        ? message.id : nil
+    ) {
+      if displayed && scenePhase == .active {
+        await model.acknowledgeDisplayedMessage(message)
+      }
+    }
+  }
+
+  @ViewBuilder private var content: some View {
+    if #available(macOS 15, iOS 18, *) {
+      AttachmentContent(model: model, record: message)
+        .onScrollVisibilityChange(threshold: 0.1) { displayed = $0 }
+    } else {
+      AttachmentContent(model: model, record: message)
+        .onAppear { displayed = true }
+        .onDisappear { displayed = false }
+    }
+  }
+}
+
 public struct AttachmentContent: View {
   public let model: AppModel
   public let record: JSONValue

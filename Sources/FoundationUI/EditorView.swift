@@ -40,8 +40,10 @@ struct EditorView: View {
 
   private var canPublish: Bool {
     loaded && !saving && !model.writing && !hasUnresolvedDraft
-      && storageBinding != nil && model.binding == storageBinding && model.settings == storageSettings
+      && storageBinding != nil && model.binding == storageBinding
+      && model.settings == storageSettings
       && (model.manualAvailable
+        || (request.kind == .messageRead && model.messageReadAvailable)
         || (request.kind == .mode && draft.choice == "manual" && model.actor?.founder == true))
       && (!needsEffectAcknowledgement || acknowledgedEffects)
   }
@@ -86,7 +88,7 @@ struct EditorView: View {
                 "This draft has an unresolved dispatched action. Publishing a replacement is locked. Keep the draft and reconcile the exact original proposal in Diagnostics."
             )
           }
-          if !model.manualAvailable && request.kind != .mode {
+          if !model.manualAvailable && request.kind != .mode && request.kind != .messageRead {
             ErrorNotice(
               message:
                 "Publishing is locked. Your text remains a local draft; fresh authoritative manual mode is required."

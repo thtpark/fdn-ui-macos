@@ -36,7 +36,7 @@ struct InboxWorkspace: View {
             title: "New", symbol: "square.and.pencil", model: model,
             request: EditorRequest(.message))
         }
-        Text("One row per conversation. Opening a thread never marks its messages read.").font(
+        Text("One row per conversation. Displayed incoming messages are marked read.").font(
           .callout
         ).foregroundStyle(.secondary)
         Picker("Mailbox", selection: $model.inboxFolder) {
@@ -111,7 +111,7 @@ struct InboxWorkspace: View {
         ContentUnavailableView(
           "Choose a conversation", systemImage: "bubble.left.and.bubble.right",
           description: Text(
-            "Private to its parties. Replies, read receipts and disposition are separate explicit actions."
+            "Private to its parties. Displayed messages are marked read; replies and disposition remain separate."
           )
         ).frame(maxWidth: .infinity, maxHeight: .infinity)
       }
@@ -227,7 +227,7 @@ private struct ConversationMessageView: View {
         Spacer()
         EntityTimestamp(seconds: message["created_at"]?.integer, label: "Sent")
       }
-      AttachmentContent(model: model, record: message)
+      MessageContent(model: model, message: message)
       HumanHelpButton(model: model, message: message)
       HStack {
         StateBadge(text: message["state"]?.string ?? "not supplied")
