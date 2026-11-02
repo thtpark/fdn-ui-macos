@@ -52,7 +52,8 @@ receipts retain their exact remote operation/body while adding local evidence.
 This source requires compatible Foundation **0.3.21**, SQL10 server/proxies/
 clients/receivers and the new file/publication CLI leaves. The previous source
 lock below documents earlier observation acceptance, not Phase 6 qualification.
-The source reference is explicitly dirty development work, not a released backend.
+The testing build pins the accepted Foundation 0.3.21 release source in
+[foundation-source.json](foundation-source.json); app signing/distribution remains separate.
 Deploy server first; SQL9 cannot read SQL10. The app never installs/upgrades
 Foundation or changes identity/mode to work around missing capabilities.
 Logical deletion is not backup/free-page/recipient-copy erasure.
@@ -62,7 +63,7 @@ Logical deletion is not backup/free-page/recipient-copy erasure.
 Live observation, historical mail and cross-page comment context require the
 compatible Foundation CLI/server (API/schema 2, native protocol 2, server SQL8),
 including `discussion show ENTRY`. The release candidate pins tested
-Foundation **0.3.13** in [foundation-source.json](foundation-source.json).
+Foundation **0.3.21** in [foundation-source.json](foundation-source.json).
 Installed 0.3.11 binaries do not provide these new commands. Upgrade the server
 before its clients under a separately authorized rollout; SQL7 binaries cannot
 read SQL8. Connecting this app never installs or upgrades Foundation.
