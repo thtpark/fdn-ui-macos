@@ -436,9 +436,17 @@ public struct Mutation: Codable, Hashable, Sendable {
     case .assistanceOpen:
       guard !target.isEmpty, !target.hasPrefix("-"), !target.contains("\0"),
         ["tmux", "vnc"].contains(body["mode"]?.string ?? ""),
-        let provider = body["provider"]?.string, ["codex", "copilot"].contains(provider)
-      else { throw CLIFailure.invalid("Select an active authentication grant and provider.") }
-      var args = ["assistance", "open", target, "--provider", provider, "--ttl", "300"]
+        let provider = body["provider"]?.string,
+        ["codex", "copilot"].contains(provider) || (provider.isEmpty && body["purpose"]?.string == "terminal")
+      else { throw CLIFailure.invalid("Select an active assistance grant and exact purpose/provider.") }
+      var args = ["assistance", "open", target, "--ttl", "300"]
+      if !provider.isEmpty { args += ["--provider", provider] }
+      if let help = body["help_message_id"]?.string {
+        guard !help.isEmpty, !help.hasPrefix("-"), !help.contains("\0") else {
+          throw CLIFailure.invalid("Choose an exact help message.")
+        }
+        args += ["--help-message", help]
+      }
       if body["mode"]?.string == "vnc" {
         guard let assets = body["assets_dir"]?.string, assets.hasPrefix("/"), !assets.contains("\0")
         else {
@@ -542,7 +550,9 @@ public struct Mutation: Codable, Hashable, Sendable {
       }
     }
     if [.signInRequest, .assistanceGrant].contains(kind) {
-      guard ["codex", "copilot"].contains(body["provider"]?.string ?? ""),
+      guard (kind == .assistanceGrant && body["purpose"]?.string == "terminal"
+        ? (body["provider"]?.string ?? "").isEmpty
+        : ["codex", "copilot"].contains(body["provider"]?.string ?? "")),
         let reason = body["reason"]?.string,
         !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         reason.utf8.count <= 8192, !reason.contains("\0")
@@ -552,7 +562,7 @@ public struct Mutation: Codable, Hashable, Sendable {
       guard let requester = body["requester_id"]?.string, !requester.isEmpty,
         let target = body["target_id"]?.string, !target.isEmpty, target != requester,
         ["tmux", "vnc"].contains(body["mode"]?.string ?? ""),
-        body["purpose"]?.string == "authentication"
+        ["authentication", "terminal"].contains(body["purpose"]?.string ?? "")
       else {
         throw CLIFailure.invalid("Review the exact requester, target and authentication scope.")
       }

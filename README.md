@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.4 source includes Founder SSH onboarding, protected sign-in clients,
+The 0.4.5 source includes Founder SSH onboarding, protected sign-in clients,
 computer environment monitoring, scoped announcements, deliberate publications
 and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
@@ -12,6 +12,16 @@ proposal storage have one implementation. macOS process adapters remain
 platform-gated; the native macOS app still uses its installed local CLI.
 
 ## Files, transfers and deliberate publication
+
+Unexpired protected human-help messages now offer **Open terminal session** or
+**Open screen session** directly. The app re-reads current typed scope and grant
+authority; it never parses executable actions from message text. An exact active
+grant is reused; otherwise Founder reviews the prefilled scope before explicitly
+authorizing. Expired/resolved notices cannot open. VNC requires an advertised real
+screen/application; headless targets use tmux. The current task status is pinned
+above its scrolling detail content on every task tab.
+These 0.4.5 source changes require compatible Foundation 0.3.22 programs; the
+development source pin is not a published/deployed release.
 
 Files & transfers uploads only a deliberately selected file, privately, in
 bounded chunks. Exact owner grants/publication/deletion use the local CLI.
@@ -49,10 +59,10 @@ Missing/replaced local content blocks exact receipt replay. The path remains
 in private local journals, never the Foundation request body. Legacy pending
 receipts retain their exact remote operation/body while adding local evidence.
 
-This source requires compatible Foundation **0.3.21**, SQL10 server/proxies/
+This source requires compatible Foundation **0.3.22**, SQL10 server/proxies/
 clients/receivers and the new file/publication CLI leaves. The previous source
 lock below documents earlier observation acceptance, not Phase 6 qualification.
-The testing build pins the accepted Foundation 0.3.21 release source in
+The testing build identifies Foundation 0.3.22 development source in
 [foundation-source.json](foundation-source.json); app signing/distribution remains separate.
 Deploy server first; SQL9 cannot read SQL10. The app never installs/upgrades
 Foundation or changes identity/mode to work around missing capabilities.

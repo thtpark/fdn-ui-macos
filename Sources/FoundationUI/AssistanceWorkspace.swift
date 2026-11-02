@@ -268,10 +268,12 @@ struct AssistanceWorkspace: View {
   }
 }
 
-private struct AssistanceViewer: View {
+struct AssistanceViewer: View {
   let model: AppModel
   let grant: JSONValue
   let provider: String
+  var helpMessageID: String?
+  var autoConnect = false
   @State private var terminal = ProtectedTerminalSession()
   @State private var started = false
   @State private var failure: String?
@@ -283,7 +285,7 @@ private struct AssistanceViewer: View {
       PageHeading(
         title: grant["mode"]?.string == "vnc" ? "Protected VNC" : "Protected terminal",
         subtitle:
-          "\(model.name(for: grant["target_id"]?.string)) / authentication / 5-minute connection"
+          "\(model.name(for: grant["target_id"]?.string)) / \(grant["purpose"]?.string ?? "assistance") / 5-minute connection"
       ) {}
       if let failure { ErrorNotice(message: failure) }
       if grant["desktop_fallback"]?.boolean == true {
@@ -331,6 +333,7 @@ private struct AssistanceViewer: View {
     }
     .padding(24).frame(minWidth: 850, idealWidth: 1150, minHeight: 650, idealHeight: 850)
     .interactiveDismissDisabled(terminal.running || model.writing)
+    .task { if autoConnect && !started { await open() } }
     .onDisappear {
       terminal.cancel()
       terminal.erase()
@@ -343,7 +346,9 @@ private struct AssistanceViewer: View {
         "provider": .string(
           grant["provider"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? provider),
         "mode": grant["mode"] ?? .string(""),
+        "purpose": grant["purpose"] ?? .string("authentication"),
       ]
+      if let helpMessageID { body["help_message_id"] = .string(helpMessageID) }
       if grant["mode"]?.string == "vnc" {
         guard let assets = Bundle.main.url(forResource: "noVNC", withExtension: nil),
           FileManager.default.fileExists(atPath: assets.appendingPathComponent("core/rfb.js").path)

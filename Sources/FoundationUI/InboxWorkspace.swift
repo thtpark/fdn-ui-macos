@@ -228,6 +228,7 @@ private struct ConversationMessageView: View {
         EntityTimestamp(seconds: message["created_at"]?.integer, label: "Sent")
       }
       AttachmentContent(model: model, record: message)
+      HumanHelpButton(model: model, message: message)
       HStack {
         StateBadge(text: message["state"]?.string ?? "not supplied")
         if let read = message["read_at"]?.integer, read > 0 {

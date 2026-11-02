@@ -74,6 +74,7 @@ public final class AppModel {
   public var watchError: String?
   public var editor: EditorRequest?
   public var announcement: AnnouncementRequest?
+  public var humanHelp: HumanHelp?
   public let preview: Bool
   public let privateStore: PrivateStore
   public var selectedTaskID: String? { didSet { navigationChanged() } }
@@ -633,6 +634,36 @@ public final class AppModel {
   public func retainObservation(_ query: ReadQuery) {
     additionalQueries[query, default: 0] += 1
     resubscribe()
+  }
+
+  public func readForHuman(_ query: ReadQuery) async throws -> JSONValue {
+    guard manualAvailable, let client,
+      [.message, .grants, .grant, .agent].contains(query.kind), settings == connectedSettings
+    else { throw CLIFailure.invalid("Reconnect in authoritative manual mode before opening human help.") }
+    let response = try await client.query(query)
+    try query.validate(response.data)
+    return response.data
+  }
+
+  public func messageCapturedAt(_ id: String) -> Date? {
+    resources.values.compactMap { state in
+      guard state.value?.id == id || state.items.contains(where: { $0.id == id }) else {
+        return nil
+      }
+      return state.capturedAt
+    }.max()
+  }
+
+  public func beginHumanHelp(_ message: JSONValue) async {
+    do {
+      guard let id = message.id else { throw CLIFailure.invalid("Help message has no identity.") }
+      let fresh = try await readForHuman(ReadQuery(.message, id: id))
+      let help = try HumanHelp(message: fresh)
+      guard fresh["recipient_id"]?.string == actor?.id, help.live() else {
+        throw CLIFailure.invalid("This help request expired, resolved or belongs to another recipient.")
+      }
+      humanHelp = help
+    } catch { notice = error.localizedDescription }
   }
   public func releaseObservation(_ query: ReadQuery) {
     if let count = additionalQueries[query] {

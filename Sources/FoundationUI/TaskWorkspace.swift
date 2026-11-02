@@ -205,6 +205,9 @@ struct TaskDetailView: View {
         }
       }.padding(28).background(NativeScrollMemory(model: model, key: "task:\(id):\(tab.rawValue)"))
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        if let task = model.resource(query).value { TaskStatusBanner(task: task) }
+      }
       .task(id: id) { await model.load(query) }
       .task(id: extraQuery) {
         model.activeQueries = [listQuery, query] + (extraQuery.map { [$0] } ?? [])
