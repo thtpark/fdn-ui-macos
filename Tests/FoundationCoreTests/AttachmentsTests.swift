@@ -189,12 +189,60 @@ final class AttachmentsTests: XCTestCase {
     let directory = try await store.transferDirectory(binding: binding)
     XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
   }
+
+  func testLostReceiptReplaysOnlyWithRetainedLocalBytesAndPrivatePath() async throws {
+    let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationReceipt-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(
+      at: temporary, withIntermediateDirectories: false,
+      attributes: [.posixPermissions: 0o700])
+    defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: temporary)) }
+    let binding = try IdentityBinding(
+      .object([
+        "agent_id": .string("agent_fixture"), "instance_id": .string("instance_fixture"),
+        "generation": .integer(1),
+      ]))
+    let store = PrivateStore(root: temporary.appendingPathComponent("private"))
+    let client = FileFixtureCLI(actor: binding.agentID, loseReceipt: true)
+    let driver = FileTransferDriver(
+      store: store, client: client, binding: binding,
+      settings: .init(executable: "/fixture"), validate: {})
+    let metadata = try await client.query(.init(.file, id: FileFixtureCLI.fileID)).data
+    do {
+      _ = try await driver.download(FileAttachment(metadata))
+      XCTFail("Lost receipt acknowledgement looked successful")
+    } catch { XCTAssertEqual((error as? CLIFailure)?.code, "unavailable") }
+    let journals = try await store.transfers(binding: binding)
+    let journal = try XCTUnwrap(journals.first)
+    let mutation = try XCTUnwrap(journal.pending)
+    let path = try XCTUnwrap(mutation.localFilePath)
+    XCTAssertEqual(
+      try mutation.arguments(),
+      ["file", "downloaded", FileFixtureCLI.fileID, "--path", path, "--input", "-"])
+    XCTAssertNil(mutation.body["path"])
+    XCTAssertNil(mutation.body["localFilePath"])
+    XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data("expected".utf8))
+    let receipt = try await driver.resume(journal)
+    XCTAssertEqual(receipt["content_deleted"]?.boolean, true)
+    let summary = await client.summary()
+    XCTAssertEqual(summary.downloadReceipts, 1)
+    try FileManager.default.removeItem(atPath: path)
+    do {
+      _ = try await driver.resume(journal)
+      XCTFail("Missing retained local copy was acknowledged")
+    } catch { XCTAssertNotNil(error as? CLIFailure) }
+    let afterMissing = await client.summary()
+    XCTAssertEqual(afterMissing.downloadReceipts, 1)
+    XCTAssertThrowsError(
+      try Mutation(.fileDownloaded, target: FileFixtureCLI.fileID, body: mutation.body).arguments())
+  }
 }
 
 private actor FileFixtureCLI: AgentCLI {
   static let fileID = "file_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let actor: String
   var loseChunk: Bool
+  var loseReceipt: Bool
   let corrupt: Bool
   var file: JSONValue
   var bytes = Data("expected".utf8)
@@ -203,9 +251,12 @@ private actor FileFixtureCLI: AgentCLI {
   var downloadReceipts = 0
   var replayedBody: JSONValue?
 
-  init(actor: String, loseChunk: Bool = false, corrupt: Bool = false) {
+  init(
+    actor: String, loseChunk: Bool = false, corrupt: Bool = false, loseReceipt: Bool = false
+  ) {
     self.actor = actor
     self.loseChunk = loseChunk
+    self.loseReceipt = loseReceipt
     self.corrupt = corrupt
     file = .object([
       "id": .string(Self.fileID), "name": .string("fixture.bin"),
@@ -270,6 +321,10 @@ private actor FileFixtureCLI: AgentCLI {
       file = .object(fields)
       data = file
     case .fileDownloaded:
+      let path = try XCTUnwrap(mutation.localFilePath)
+      guard try Data(contentsOf: URL(fileURLWithPath: path)) == bytes else {
+        throw CLIFailure.invalid("Receipt preceded usable receiver-local content.")
+      }
       downloadReceipts += 1
       data = .object([
         "file_id": .string(Self.fileID), "reader_id": .string(actor),
@@ -283,6 +338,10 @@ private actor FileFixtureCLI: AgentCLI {
     if mutation.kind == .filePutChunk && loseChunk {
       loseChunk = false
       throw CLIFailure(code: "unavailable", message: "Lost chunk acknowledgement", retryable: true)
+    }
+    if mutation.kind == .fileDownloaded && loseReceipt {
+      loseReceipt = false
+      throw CLIFailure(code: "unavailable", message: "Lost download receipt", retryable: true)
     }
     return response
   }

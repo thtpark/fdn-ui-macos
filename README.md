@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.1 source includes Founder SSH onboarding, protected sign-in clients,
+The 0.4.4 source includes Founder SSH onboarding, protected sign-in clients,
 computer environment monitoring, scoped announcements, deliberate publications
 and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
@@ -43,10 +43,17 @@ Quit can keep a local draft without reconnecting; real storage failures remain
 explicit. Reconnecting under a different identity/settings does not authorize
 publishing the old editor. No mode/identity/service change follows from closing.
 
-This source requires compatible Foundation **0.3.18**, SQL9 server/proxies/
+From 0.4.4, chunk-client receipts pass a private local `--path` to the CLI,
+which re-verifies and syncs actual saved bytes before acknowledgement.
+Missing/replaced local content blocks exact receipt replay. The path remains
+in private local journals, never the Foundation request body. Legacy pending
+receipts retain their exact remote operation/body while adding local evidence.
+
+This source requires compatible Foundation **0.3.21**, SQL10 server/proxies/
 clients/receivers and the new file/publication CLI leaves. The previous source
 lock below documents earlier observation acceptance, not Phase 6 qualification.
-Deploy server first; SQL8 cannot read SQL9. The app never installs/upgrades
+The source reference is explicitly dirty development work, not a released backend.
+Deploy server first; SQL9 cannot read SQL10. The app never installs/upgrades
 Foundation or changes identity/mode to work around missing capabilities.
 Logical deletion is not backup/free-page/recipient-copy erasure.
 

@@ -356,14 +356,17 @@ public struct Mutation: Codable, Hashable, Sendable {
   public let target: String
   public let body: JSONValue
   public let revision: Int64?
+  public let localFilePath: String?
 
   public init(
-    _ kind: Kind, target: String = "", body: JSONValue = .object([:]), revision: Int64? = nil
+    _ kind: Kind, target: String = "", body: JSONValue = .object([:]), revision: Int64? = nil,
+    localFilePath: String? = nil
   ) {
     self.kind = kind
     self.target = target
     self.body = body
     self.revision = revision
+    self.localFilePath = localFilePath
   }
   public var exactReplaySupported: Bool {
     ![
@@ -502,7 +505,18 @@ public struct Mutation: Codable, Hashable, Sendable {
     if needsTarget && (target.isEmpty || target.hasPrefix("-") || target.contains("\0")) {
       throw CLIFailure.invalid("A valid target ID is required.")
     }
-    return prefix + (needsTarget ? [target] : []) + (input ? ["--input", "-"] : [])
+    var localArguments: [String] = []
+    if kind == .fileDownloaded {
+      guard let localFilePath, localFilePath.hasPrefix("/"),
+        !localFilePath.contains("\0"), !localFilePath.contains("\n"),
+        !localFilePath.contains("\r")
+      else { throw CLIFailure.invalid("A verified receiver-local file is required before receipt.") }
+      localArguments = ["--path", localFilePath]
+    } else if localFilePath != nil {
+      throw CLIFailure.invalid("Local download evidence is only valid for a file receipt.")
+    }
+    return prefix + (needsTarget ? [target] : []) + localArguments
+      + (input ? ["--input", "-"] : [])
   }
 
   public func validate() throws {

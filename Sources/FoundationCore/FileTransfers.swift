@@ -66,6 +66,12 @@ final class FileTransferDriver {
     guard let operation = journal.operationID else {
       throw CLIFailure.protocolError("Transfer omitted its retained operation.")
     }
+    if mutation.kind == .fileDownloaded {
+      guard let path = mutation.localFilePath else {
+        throw CLIFailure.invalid("Retain a usable local file before sending a download receipt.")
+      }
+      try await persistVerified(URL(fileURLWithPath: path), against: mutation.body)
+    }
     let response = try await client.mutate(mutation, operationID: operation)
     guard response.operationID == operation else {
       throw CLIFailure.protocolError("Transfer acknowledgement belongs to another operation.")
@@ -235,11 +241,22 @@ final class FileTransferDriver {
     try await verify(input, against: journal.declaration)
     try input.close()
     if journal.complete, let receipt = journal.receipt { return receipt }
-    let mutation =
+    var mutation =
       journal.pending
       ?? Mutation(
         .fileDownloaded, target: attachment.id,
-        body: .object(["size": .integer(attachment.size), "sha256": .string(attachment.sha256)]))
+        body: .object(["size": .integer(attachment.size), "sha256": .string(attachment.sha256)]),
+        localFilePath: url.path)
+    if mutation.localFilePath == nil {
+      mutation = Mutation(
+        mutation.kind, target: mutation.target, body: mutation.body,
+        revision: mutation.revision, localFilePath: url.path)
+      journal.pending = mutation
+      try await save(journal)
+    }
+    guard mutation.localFilePath == url.path else {
+      throw CLIFailure.invalid("Retained receipt belongs to a different local destination.")
+    }
     _ = try await step(mutation, journal: &journal)
     return journal.receipt ?? .null
   }
@@ -260,7 +277,8 @@ final class FileTransferDriver {
       _ = try await step(
         .init(
           .fileDownloaded, target: attachment.id,
-          body: .object(["size": .integer(attachment.size), "sha256": .string(attachment.sha256)])),
+          body: .object(["size": .integer(attachment.size), "sha256": .string(attachment.sha256)]),
+          localFilePath: url.path),
         journal: &journal)
       return url
     } catch {
@@ -360,6 +378,33 @@ final class FileTransferDriver {
       throw CLIFailure.invalid("Retained file no longer matches its exact transfer proposal.")
     }
     try source.seek(toOffset: 0)
+  }
+
+  private func persistVerified(_ url: URL, against value: JSONValue) async throws {
+    let handle = try openFile(url, privateFile: true)
+    do {
+      var pinned = stat()
+      guard fstat(handle.fileDescriptor, &pinned) == 0 else {
+        throw storageError("Inspect local download")
+      }
+      try await verify(handle, against: value)
+      try handle.synchronize()
+      var current = stat()
+      guard lstat(url.path, &current) == 0, current.st_dev == pinned.st_dev,
+        current.st_ino == pinned.st_ino, current.st_mode & S_IFMT == S_IFREG,
+        current.st_mode & 0o777 == 0o600, current.st_uid == geteuid()
+      else { throw CLIFailure.invalid("Verified local download changed; no receipt was sent.") }
+      try syncDirectory(url.deletingLastPathComponent())
+      try handle.close()
+    } catch {
+      do { try handle.close() } catch let closeError {
+        throw CLIFailure(
+          code: "storage",
+          message: error.localizedDescription + "\nClosing local download failed: "
+            + closeError.localizedDescription)
+      }
+      throw error
+    }
   }
 
   private func openFile(_ url: URL, privateFile: Bool) throws -> FileHandle {
