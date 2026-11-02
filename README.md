@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.5 source includes Founder SSH onboarding, protected sign-in clients,
+The 0.4.6 source includes Founder SSH onboarding, protected sign-in clients,
 computer environment monitoring, scoped announcements, deliberate publications
 and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
@@ -62,7 +62,7 @@ receipts retain their exact remote operation/body while adding local evidence.
 This source requires compatible Foundation **0.3.22**, SQL10 server/proxies/
 clients/receivers and the new file/publication CLI leaves. The previous source
 lock below documents earlier observation acceptance, not Phase 6 qualification.
-The testing build pins the accepted Foundation 0.3.22 release source in
+The testing build pins the accepted Foundation 0.3.23 release source in
 [foundation-source.json](foundation-source.json); app signing/distribution remains separate.
 Deploy server first; SQL9 cannot read SQL10. The app never installs/upgrades
 Foundation or changes identity/mode to work around missing capabilities.

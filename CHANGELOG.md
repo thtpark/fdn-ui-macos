@@ -1,4 +1,17 @@
-# Foundation for macOS 0.4.3
+# Foundation for macOS 0.4.6
+
+- Displayed incoming message bodies acknowledge reading independently of response
+  requests and disposition. Background fetches, sent messages and protected
+  controls remain read-only.
+- Automatic receipts serialize with other writes, retain exact uncertain
+  proposals and do not show a success alert for every message. Errors and
+  warnings remain visible; reading does not unlock human publishing in AI mode.
+- Consecutive replies retain the other private party, including replies to this
+  actor's own preceding message, with an explicit response opt-out.
+- Local testing builds target the qualified Foundation 0.3.23 source. App
+  signing/distribution and live provider qualification remain separate.
+
+## Foundation for macOS 0.4.3
 
 - Reply/editor Cancel, Discard and Keep draft now use the original local
   identity/storage scope after disconnect; they never require reconnecting.
