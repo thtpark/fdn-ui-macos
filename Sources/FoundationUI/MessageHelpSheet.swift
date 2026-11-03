@@ -8,7 +8,9 @@ struct MessageHelpSheet: View {
   @State private var grant: JSONValue?
 
   var body: some View {
-    if let grant {
+    if help.purpose == "sharing" {
+      SharingViewer(model: model, target: help.target, mode: help.mode)
+    } else if let grant {
       AssistanceViewer(
         model: model, grant: grant, provider: help.provider, helpMessageID: help.id, autoConnect: true)
     } else {

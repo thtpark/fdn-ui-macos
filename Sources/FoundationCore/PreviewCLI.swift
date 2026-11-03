@@ -315,6 +315,9 @@ public actor PreviewCLI: AgentCLI {
   public func query(_ query: ReadQuery) async throws -> CLIResponse {
     let data: JSONValue
     switch query.kind {
+    case .sharingSessions: data = .array([])
+    case .sharing, .sharingStatus:
+      throw CLIFailure.invalid("Live sharing is not emulated by Preview.")
     case .files, .publications, .publicationVersions: data = page([])
     case .file, .fileChunk, .publication, .publicationVersion:
       throw CLIFailure.invalid("No fictional file/publication selected in this preview.")
@@ -624,7 +627,7 @@ public actor PreviewCLI: AgentCLI {
         "kind": mutation.body["kind"] ?? .null, "created_at": .integer(timestamp),
         "deliveries": .array(deliveries),
       ])
-    case .agentAdd, .assistanceOpen, .sessionClose:
+    case .agentAdd, .assistanceOpen, .sessionClose, .sharingOpen, .sharingSelect, .sharingApprove, .sharingRevoke, .sharingInput, .sharingReleaseInput:
       throw CLIFailure(
         code: "prerequisite", message: "Preview never starts SSH, login or a viewer.")
     case .assistanceGrant:

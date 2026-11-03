@@ -107,6 +107,8 @@ public final class AppModel {
   @ObservationIgnored private var visible = false
   @ObservationIgnored private var additionalQueries: [ReadQuery: Int] = [:]
   @ObservationIgnored private var writeTask: Task<CLIResponse, any Error>?
+  @ObservationIgnored private var sharingTasks: [String: Task<CLIResponse, any Error>] = [:]
+  @ObservationIgnored private var writeOwner: UUID?
   @ObservationIgnored private var transferTask: Task<JSONValue, any Error>?
   @ObservationIgnored private var connectedSettings: ConnectionSettings?
   @ObservationIgnored private var draftFlusher: (@MainActor () async throws -> Void)?
@@ -279,10 +281,13 @@ public final class AppModel {
     subscriptionTask?.cancel()
     watchTask = nil
     subscriptionTask = nil
+    let pendingSharing = Array(sharingTasks.values)
+    for task in pendingSharing { task.cancel() }
     if let previous = client {
       let preceding = closingClient
       closingClient = Task {
         await preceding?.value
+        for task in pendingSharing { _ = await task.result }
         await previous.close()
       }
     }
@@ -580,11 +585,14 @@ public final class AppModel {
     watchTask?.cancel()
     subscriptionTask?.cancel()
     writeTask?.cancel()
+    let pendingSharing = Array(sharingTasks.values)
+    for task in pendingSharing { task.cancel() }
     transferTask?.cancel()
     let pendingReads = Array(reads.values)
     for task in pendingReads { task.cancel() }
     for task in pendingReads { _ = await task.result }
     if let writeTask { _ = await writeTask.result }
+    for task in pendingSharing { _ = await task.result }
     if let transferTask { _ = await transferTask.result }
     let deadline = Date().addingTimeInterval(3)
     while writing && Date() < deadline {
@@ -691,7 +699,7 @@ public final class AppModel {
   }
 
   public func readForHuman(_ query: ReadQuery) async throws -> JSONValue {
-    guard manualAvailable, let client,
+    guard manualAvailable || (connected && actor?.founder == true), let client,
       [.message, .grants, .grant, .agent].contains(query.kind), settings == connectedSettings
     else {
       throw CLIFailure.invalid("Reconnect in authoritative manual mode before opening human help.")
@@ -829,7 +837,7 @@ public final class AppModel {
       throw CLIFailure(
         code: "prerequisite", message: "Preview never starts SSH, login or a remote viewer.")
     }
-    if [.agentAdd, .signInRequest, .assistanceGrant, .assistanceRevoke, .assistanceOpen].contains(
+    if mutation.isSharing || [.agentAdd, .signInRequest, .assistanceGrant, .assistanceRevoke, .assistanceOpen].contains(
       mutation.kind)
     {
       let command = try mutation.arguments().prefix(2).joined(separator: " ")
@@ -846,7 +854,7 @@ public final class AppModel {
           message: "A compatible CLI/runtime with announcement send support is required.")
       }
       if mutation.requiresProtectedTerminal {
-        let inspection = mutation.kind == .agentAdd ? "agent add-status" : "assistance status"
+        let inspection = mutation.kind == .agentAdd ? "agent add-status" : (mutation.kind == .sharingOpen ? "share status" : "assistance status")
         guard availableCommands.contains(inspection) else {
           throw CLIFailure(
             code: "prerequisite",
@@ -867,8 +875,10 @@ public final class AppModel {
           "This action has an unresolved original proposal. Reconcile that exact operation in Diagnostics; do not send a replacement."
       )
     }
+    let owner = UUID()
+    writeOwner = owner
     writing = true
-    defer { writing = false }
+    defer { if writeOwner == owner { writing = false; writeOwner = nil } }
     let fresh = try await revalidate(client: client, original: originalBinding)
     let basis = try await currentBasis(for: mutation, client: client)
     var project: JSONValue?
@@ -889,6 +899,10 @@ public final class AppModel {
     try await privateStore.save(proposal)
     proposal.state = .sending
     try await privateStore.save(proposal)
+    if mutation.kind == .sharingOpen {
+      writing = false
+      writeOwner = nil
+    }
     return try await dispatch(
       &proposal, client: client, notifyOnSuccess: notifyOnSuccess,
       protectedExecute: protectedExecute)
@@ -909,6 +923,7 @@ public final class AppModel {
     let fresh = try await revalidate(client: client, original: binding)
     guard
       fresh.mode == "manual" || original.mutation.kind == .messageRead
+        || (original.mutation.isSharing && fresh.founder)
         || (original.mutation.isPause && fresh.founder)
     else {
       throw CLIFailure(
@@ -930,7 +945,7 @@ public final class AppModel {
     }
     _ = try await revalidate(client: client, original: binding)
     let query = ReadQuery(
-      original.mutation.kind == .agentAdd ? .additionStatus : .assistanceStatus, id: original.id)
+      original.mutation.kind == .agentAdd ? .additionStatus : (original.mutation.kind == .sharingOpen ? .sharingStatus : .assistanceStatus), id: original.id)
     let response = try await client.query(query)
     try query.validate(response.data)
     if original.mutation.kind == .assistanceOpen {
@@ -939,6 +954,11 @@ public final class AppModel {
       else {
         throw CLIFailure.protocolError(
           "Assistance result belongs to a different grant or requester.")
+      }
+      if original.mutation.kind == .sharingOpen {
+        guard response.data["target_id"]?.string == original.mutation.target,
+          response.data["requester_id"]?.string == binding.agentID, response.data["purpose"]?.string == "sharing"
+        else { throw CLIFailure.protocolError("Sharing result belongs to another target or requester.") }
       }
     }
     let finished =
@@ -992,6 +1012,9 @@ public final class AppModel {
   {
     let query: ReadQuery?
     switch mutation.kind {
+    case .sharingOpen, .sharingSelect: query = ReadQuery(.sharing, id: mutation.target)
+    case .sharingRevoke: query = ReadQuery(.grant, id: mutation.target)
+    case .sharingInput, .sharingReleaseInput: query = ReadQuery(.session, id: mutation.target)
     case .fileFinalize, .filePublish, .fileGrant, .fileDelete:
       query = ReadQuery(.file, id: mutation.target)
     case .publicationChange:
@@ -1138,6 +1161,7 @@ public final class AppModel {
     _ proposal: inout Proposal, client: any AgentCLI, notifyOnSuccess: Bool = true,
     protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)? = nil
   ) async throws -> Proposal {
+    let dispatchSession = session
     do {
       let mutation = proposal.mutation
       let operationID = proposal.id
@@ -1145,8 +1169,14 @@ public final class AppModel {
         if let protectedExecute { return try await protectedExecute(operationID) }
         return try await client.mutate(mutation, operationID: operationID)
       }
-      writeTask = pending
-      defer { writeTask = nil }
+      if mutation.kind == .sharingOpen {
+        sharingTasks[operationID] = pending
+      } else {
+        writeTask = pending
+      }
+      defer {
+        if mutation.kind == .sharingOpen { sharingTasks[operationID] = nil } else { writeTask = nil }
+      }
       let result = try await withTaskCancellationHandler {
         try await pending.value
       } onCancel: {
@@ -1157,7 +1187,9 @@ public final class AppModel {
       proposal.failure = nil
       proposal.warnings = result.warnings
       try await privateStore.save(proposal)
-      proposals = try await privateStore.proposals(binding: proposal.binding)
+      let saved = try await privateStore.proposals(binding: proposal.binding)
+      guard session == dispatchSession else { return proposal }
+      proposals = saved
       if notifyOnSuccess {
         notice =
           preview
@@ -1177,13 +1209,16 @@ public final class AppModel {
       proposal.failure = fault
       do {
         try await privateStore.save(proposal)
-        proposals = try await privateStore.proposals(binding: proposal.binding)
+        let saved = try await privateStore.proposals(binding: proposal.binding)
+        if session == dispatchSession { proposals = saved }
       } catch {
-        notice =
-          "The original proposal remains durable, but its result could not be saved: \(error.localizedDescription). Do not submit a replacement."
+        if session == dispatchSession {
+          notice =
+            "The original proposal remains durable, but its result could not be saved: \(error.localizedDescription). Do not submit a replacement."
+        }
         throw error
       }
-      if proposal.state == .uncertain {
+      if session == dispatchSession && proposal.state == .uncertain {
         notice =
           "Outcome unknown. Original action \(proposal.id) was retained; do not send a replacement."
       }

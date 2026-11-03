@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 private struct AssistanceConnection: Identifiable {
@@ -7,12 +8,19 @@ private struct AssistanceConnection: Identifiable {
   let provider: String
 }
 
+private struct SharingConnection: Identifiable {
+  let id = UUID()
+  let target: String
+  let mode: String
+}
+
 struct AssistanceWorkspace: View {
   let model: AppModel
   @State private var authorization = AssistanceAuthorization()
   @State private var screenID = ""
   @State private var failure: String?
   @State private var connection: AssistanceConnection?
+  @State private var sharing: SharingConnection?
   @State private var closing: JSONValue?
   @State private var revoking: JSONValue?
   @State private var revocationReason = ""
@@ -34,9 +42,16 @@ struct AssistanceWorkspace: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         PageHeading(
-          title: "Sign-in & assistance",
-          subtitle: "Protected human terminal and VNC / retained Founder authorization"
+          title: "Sharing & protected help",
+          subtitle: "Foundation-relayed views during execution / explicit task-safe input"
         ) {}
+        if model.actor?.founder == true {
+          WorkspaceCard {
+            SharingReview(model: model, target: model.selectedAgentID ?? "") { target, mode in
+              sharing = SharingConnection(target: target, mode: mode)
+            }
+          }
+        }
         if let failure { ErrorNotice(message: failure) }
         WorkspaceCard {
           HStack {
@@ -162,6 +177,9 @@ struct AssistanceWorkspace: View {
     }
     .sheet(item: $connection) { item in
       AssistanceViewer(model: model, grant: item.grant, provider: item.provider)
+    }
+    .sheet(item: $sharing) { item in
+      SharingViewer(model: model, target: item.target, mode: item.mode)
     }
     .alert(
       "Revoke this persistent assistance grant?",

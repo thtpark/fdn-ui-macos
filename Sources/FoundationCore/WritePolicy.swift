@@ -12,6 +12,7 @@ public enum HumanWritePolicy {
     }
     guard
       actor.mode == "manual" || mutation.kind == .messageRead
+        || (mutation.isSharing && actor.founder)
         || (mutation.isPause && actor.founder)
     else {
       throw CLIFailure(
@@ -32,6 +33,13 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
+    case .sharingOpen, .sharingApprove, .sharingRevoke, .sharingSelect, .sharingInput, .sharingReleaseInput:
+      guard actor.founder else { throw denied("Only Founder may operate sharing controls from this human app.") }
+      if mutation.kind == .sharingOpen {
+        guard basis?["agent_id"]?.string == mutation.target else {
+          throw denied("Sharing must use the exact current selected target resource.")
+        }
+      }
     case .fileFinalize, .filePublish, .fileGrant, .fileDelete:
       guard basis?["owner_id"]?.string == actor.id else {
         throw denied("Only a file's owner may finalize, publish, grant or delete it.")

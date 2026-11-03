@@ -15,7 +15,7 @@ public struct HumanHelp: Identifiable, Sendable {
     guard let id = message.id, !id.isEmpty, message["origin"]?.string == "service",
       ["authentication", "permission", "session"].contains(message["kind"]?.string ?? ""),
       let scope = message["help"], ["tmux", "vnc"].contains(scope["mode"]?.string ?? ""),
-      ["authentication", "terminal"].contains(scope["purpose"]?.string ?? ""),
+      ["authentication", "terminal", "sharing"].contains(scope["purpose"]?.string ?? ""),
       message["sender_id"]?.string != nil,
       (message["expires_at"]?.integer ?? 0) > 0
     else { throw CLIFailure.invalid("This message has no current structured human-help scope.") }
@@ -45,6 +45,9 @@ public struct HumanHelp: Identifiable, Sendable {
 
   public func authorization(requester: String) throws -> Mutation {
     guard live() else { throw CLIFailure.invalid("This human-help request has expired or resolved.") }
+    guard purpose != "sharing" else {
+      throw CLIFailure.invalid("Founder sharing needs no grant; delegate approval uses the bounded sharing controls.")
+    }
     var body: [String: JSONValue] = [
       "requester_id": .string(requester), "target_id": .string(target),
       "mode": .string(mode), "purpose": .string(purpose), "provider": .string(provider),
@@ -58,6 +61,11 @@ public struct HumanHelp: Identifiable, Sendable {
 
   public func opening(grant: JSONValue, assets: String? = nil) throws -> Mutation {
     guard live() else { throw CLIFailure.invalid("This human-help request has expired or resolved.") }
+    if purpose == "sharing" {
+      var fields: [String: JSONValue] = ["mode": .string(mode)]
+      if let assets { fields["assets_dir"] = .string(assets) }
+      return Mutation(.sharingOpen, target: target, body: .object(fields))
+    }
     var fields: [String: JSONValue] = [
       "mode": .string(mode), "purpose": .string(purpose), "provider": .string(provider),
       "help_message_id": .string(id),

@@ -13,6 +13,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       configuration, guides, guide, doctor, events, additionStatus, assistanceStatus, environment,
       announcementAudience
     case files, file, fileChunk, publications, publication, publicationVersions, publicationVersion
+    case sharing, sharingSessions, sharingStatus
   }
 
   public var kind: Kind
@@ -71,6 +72,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       .provider, .inventoryRefresh, .doctor, .version, .help, .additionStatus, .assistanceStatus,
       .announcementAudience,
       .fileChunk, .publicationVersion,
+      .sharingStatus,
     ]
     .contains(kind)
   }
@@ -129,6 +131,9 @@ public struct ReadQuery: Codable, Hashable, Sendable {
         + (project.isEmpty ? [] : ["--project", project])
     case .additionStatus: return try entity(["agent", "add-status"])
     case .assistanceStatus: return try entity(["assistance", "status"])
+    case .sharingStatus: return try entity(["share", "status"])
+    case .sharing: return try entity(["share", "show"])
+    case .sharingSessions: return try entity(["share", "sessions"])
     case .projects: return ["project", "list"]
     case .project: return try entity(["project", "show"])
     case .tasks:
@@ -194,6 +199,13 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   }
 
   public func validate(_ data: JSONValue) throws {
+    if kind == .sharing {
+      guard data["agent_id"]?.string == id, data["terminals"]?.array != nil,
+        data["terminal_id"]?.string != nil, data["screen_id"]?.string != nil,
+        (data["selection_revision"]?.integer ?? -1) >= 0,
+        (data["server_observed_at"]?.integer ?? 0) > 0
+      else { throw CLIFailure.protocolError("Sharing lacks the selected target/resource and server observation.") }
+    }
     if kind == .environment {
       guard data["agent_id"]?.string == id, data["computers"]?.array != nil,
         (data["server_observed_at"]?.integer ?? 0) > 0
@@ -228,7 +240,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
           "Addition status lacks exact operation and observed stage/mode fields.")
       }
     }
-    if kind == .assistanceStatus {
+    if kind == .assistanceStatus || kind == .sharingStatus {
       _ = try data.requiredString("id")
       guard
         ["requested", "consented", "active", "closed", "expired", "denied", "revoked", "failed"]
@@ -247,6 +259,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     let arrayKinds: [Kind] = [
       .agents, .projects, .taskHistory, .runs, .thread, .noteHistory, .noteContext, .knowledge,
       .knowledgeHistory, .workspaces, .sessions, .grants, .screens, .devices,
+      .sharingSessions,
     ]
     if arrayKinds.contains(kind), data.array == nil {
       throw CLIFailure.protocolError(
@@ -351,6 +364,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     case announcementSend
     case fileBegin, filePutChunk, fileFinalize, filePublish, fileGrant, fileDelete, fileDownloaded
     case publicationCreate, publicationChange
+    case sharingOpen, sharingSelect, sharingApprove, sharingRevoke, sharingInput, sharingReleaseInput
   }
   public let kind: Kind
   public let target: String
@@ -372,10 +386,12 @@ public struct Mutation: Codable, Hashable, Sendable {
     ![
       .knowledgePut, .preferences, .workspaceBind, .workspaceEnable, .workspaceDisable, .agentAdd,
       .assistanceOpen,
+      .sharingOpen,
     ].contains(
       kind)
   }
-  public var requiresProtectedTerminal: Bool { [.agentAdd, .assistanceOpen].contains(kind) }
+  public var requiresProtectedTerminal: Bool { [.agentAdd, .assistanceOpen, .sharingOpen].contains(kind) }
+  public var isSharing: Bool { [.sharingOpen, .sharingSelect, .sharingApprove, .sharingRevoke, .sharingInput, .sharingReleaseInput].contains(kind) }
   public var isPause: Bool { kind == .mode && body["mode"]?.string == "manual" }
 
   public func arguments() throws -> [String] {
@@ -383,6 +399,32 @@ public struct Mutation: Codable, Hashable, Sendable {
     var needsTarget = false
     var input = true
     switch kind {
+    case .sharingSelect:
+      prefix = ["share", "select"]
+      needsTarget = true
+    case .sharingApprove: prefix = ["share", "approve"]
+    case .sharingRevoke:
+      prefix = ["share", "revoke"]
+      needsTarget = true
+    case .sharingInput:
+      prefix = ["share", "input"]
+      needsTarget = true
+    case .sharingReleaseInput:
+      prefix = ["share", "release-input"]
+      needsTarget = true
+    case .sharingOpen:
+      guard !target.isEmpty, !target.hasPrefix("-"), !target.contains("\0"),
+        ["tmux", "vnc"].contains(body["mode"]?.string ?? "")
+      else { throw CLIFailure.invalid("Choose a target and selected terminal/screen mode.") }
+      var args = ["share", "open", target, "--mode", body["mode"]?.string ?? ""]
+      if let grant = body["grant_id"]?.string, !grant.isEmpty { args += ["--grant", grant] }
+      if body["mode"]?.string == "vnc" {
+        guard let assets = body["assets_dir"]?.string, assets.hasPrefix("/"), !assets.contains("\0") else {
+          throw CLIFailure.invalid("Bundled trusted VNC viewer assets are required.")
+        }
+        args += ["--viewer", "browser", "--listen", "127.0.0.1:0", "--assets-dir", assets]
+      }
+      return args
     case .fileBegin: prefix = ["file", "begin"]
     case .filePutChunk:
       prefix = ["file", "put-chunk"]
@@ -535,6 +577,20 @@ public struct Mutation: Codable, Hashable, Sendable {
     guard try body.encoded().count <= 1_048_576 else {
       throw CLIFailure.invalid("The CLI input exceeds 1 MiB.")
     }
+    if kind == .sharingApprove {
+      guard let requester = body["requester_id"]?.string, !requester.isEmpty,
+        let target = body["target_id"]?.string, !target.isEmpty, requester != target,
+        ["tmux", "vnc", "both"].contains(body["mode"]?.string ?? ""),
+        let duration = body["duration_seconds"]?.integer, (1...86400).contains(duration),
+        let reason = body["reason"]?.string, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { throw CLIFailure.invalid("Review the exact delegate/target and a fixed 1-86400 second approval.") }
+    }
+    if kind == .sharingSelect {
+      guard ["tmux", "vnc"].contains(body["mode"]?.string ?? ""),
+        let id = body["resource_id"]?.string, !id.isEmpty,
+        let reason = body["reason"]?.string, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { throw CLIFailure.invalid("Choose an existing resource and an intentional selection reason.") }
+    }
     if kind == .announcementSend {
       guard ["global", "project"].contains(body["scope"]?.string ?? ""),
         ["notice", "request", "upgrade-request"].contains(body["kind"]?.string ?? ""),
@@ -570,6 +626,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     let needsRevision: [Kind] = [
       .taskChange, .commentEdit, .messageReceipt, .projectChange, .noteSet, .mode, .requestReport,
       .sessionClose, .assistanceRevoke,
+      .sharingSelect, .sharingRevoke, .sharingInput, .sharingReleaseInput,
     ]
     if needsRevision.contains(kind), revision == nil {
       throw CLIFailure.invalid("Read and review the current revision before editing.")
