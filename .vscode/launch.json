@@ -1,0 +1,44 @@
+{
+  "configurations": [
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:fdn-ui-macos}",
+      "name": "Debug FoundationDesktop",
+      "target": "FoundationDesktop",
+      "configuration": "debug",
+      "preLaunchTask": "swift: Build Debug FoundationDesktop"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:fdn-ui-macos}",
+      "name": "Release FoundationDesktop",
+      "target": "FoundationDesktop",
+      "configuration": "release",
+      "preLaunchTask": "swift: Build Release FoundationDesktop"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:fdn-ui-macos}",
+      "name": "Debug FoundationLiveAcceptance",
+      "target": "FoundationLiveAcceptance",
+      "configuration": "debug",
+      "preLaunchTask": "swift: Build Debug FoundationLiveAcceptance"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:fdn-ui-macos}",
+      "name": "Release FoundationLiveAcceptance",
+      "target": "FoundationLiveAcceptance",
+      "configuration": "release",
+      "preLaunchTask": "swift: Build Release FoundationLiveAcceptance"
+    }
+  ]
+}
