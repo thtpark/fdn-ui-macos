@@ -26,7 +26,7 @@ struct TaskWorkspace: View {
           Text("Tasks").font(.title2.bold())
           Spacer()
           ManualButton(
-            title: "New", symbol: "plus", model: model, request: EditorRequest(.taskCreate))
+            title: "New task", symbol: "plus", model: model, request: EditorRequest(.taskCreate))
         }
         TextField("Filter loaded tasks", text: $model.taskFilters.search).textFieldStyle(
           .roundedBorder)
@@ -48,10 +48,16 @@ struct TaskWorkspace: View {
         Toggle("Assigned to me", isOn: $model.taskFilters.mine)
         Toggle("Include archived", isOn: $model.taskFilters.archived)
         ResourceContent(state: model.resource(query)) { _ in
-          Text("\(model.resource(query).items.count) loaded / current filter").font(.caption)
-            .foregroundStyle(.secondary)
+          Text(
+            model.taskFilters.search.isEmpty
+              ? "\(model.resource(query).items.count) tasks loaded"
+              : "\(filtered.count) of \(model.resource(query).items.count) loaded tasks"
+          ).font(.caption).foregroundStyle(.secondary)
         }
         List(selection: $model.selectedTaskID) {
+          if model.resource(query).value != nil && filtered.isEmpty {
+            Text("No loaded tasks match these filters.").font(.callout).foregroundStyle(.secondary)
+          }
           ForEach(Array(filtered.enumerated()), id: \.offset) { _, task in
             VStack(alignment: .leading, spacing: 9) {
               Text(task["title"]?.string ?? "Title not supplied").font(.headline)
@@ -68,21 +74,14 @@ struct TaskWorkspace: View {
           Button("Load more") { Task { await model.load(query, more: true) } }.disabled(
             model.resource(query).loading)
         }
-        if model.resource(query).value != nil && filtered.isEmpty {
-          Text("No loaded tasks match these filters.").font(.callout).foregroundStyle(.secondary)
-        }
       }.padding(20).frame(minWidth: 250, idealWidth: 290, maxWidth: 340)
         .background(.background)
       Divider()
       if let id = model.selectedTaskID {
         TaskDetailView(model: model, id: id, listQuery: query)
       } else {
-        ContentUnavailableView(
-          "Choose a task", systemImage: "checklist",
-          description: Text(
-            "Instructions, criteria, discussion, runs, history and technical details stay together."
-          )
-        ).frame(maxWidth: .infinity, maxHeight: .infinity)
+        ContentUnavailableView("Choose a task", systemImage: "checklist")
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }
     .task(id: query) {
@@ -129,14 +128,6 @@ struct TaskDetailView: View {
               request: EditorRequest(.taskEdit, target: id, basis: task))
           }
           HStack {
-            StateBadge(text: task["status"]?.string ?? "unknown")
-            if task["status"]?.string == "completed" {
-              Text(
-                task["policy"]?["independent_verification"]?.boolean == true
-                  ? "Awaiting independent verification" : "Awaiting verification"
-              ).font(.callout).foregroundStyle(.secondary)
-            }
-            Spacer()
             Text(
               "Spec \(task["spec_generation"]?.display ?? "?") / Result \(task["result_generation"]?.display ?? "?") / Revision \(task["revision"]?.display ?? "?")"
             )
@@ -198,7 +189,7 @@ struct TaskDetailView: View {
             }
           case .technical:
             WorkspaceCard {
-              JSONInspector(value: task, title: "Complete task record - every safe CLI field")
+              JSONInspector(value: task, title: "Task details")
             }
           }
           taskActions(task)
@@ -253,30 +244,20 @@ struct TaskDetailView: View {
               value: value, title: key.replacingOccurrences(of: "_", with: " ").capitalized)
           }
         }
-        JSONInspector(
-          value: task, title: "Parent, archive, generations, clocks and all other task fields")
+        JSONInspector(value: task, title: "Task details")
       }
-      WorkspaceCard {
-        HStack {
-          Text("Keep the discussion moving").font(.headline)
-          Spacer()
-          ManualButton(
-            title: "Add comment", symbol: "text.bubble", model: model,
-            request: EditorRequest(.comment, target: id, basis: task))
-        }
-        Text(
-          "Comments are shared discussion, not approval. Mentions never assign work or confer authority."
-        ).font(.callout).foregroundStyle(.secondary)
+      HStack {
+        Text("Discussion").font(.headline)
+        Spacer()
+        ManualButton(
+          title: "Add comment", symbol: "text.bubble", model: model,
+          request: EditorRequest(.comment, target: id, basis: task))
       }
     }
   }
   private func taskActions(_ task: JSONValue) -> some View {
     WorkspaceCard {
-      Text("Explicit task decisions").font(.headline)
-      Text(
-        "Ordinary edits can invalidate approval. Completion, independent acceptance and an ordinary status edit are different operations. All authority is rechecked by the CLI/server."
-      )
-      .font(.callout).foregroundStyle(.secondary)
+      Text("Task actions").font(.headline)
       ViewThatFits(in: .horizontal) {
         HStack { actions(task) }
         VStack(alignment: .leading) { actions(task) }

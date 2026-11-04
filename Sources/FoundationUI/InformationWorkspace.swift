@@ -28,7 +28,7 @@ struct InformationWorkspace: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
-        PageHeading(title: section.title, subtitle: subtitle) {}
+        PageHeading(title: section.title) {}
         if section == .devices && model.actor?.founder != true {
           ErrorNotice(
             message:
@@ -88,23 +88,6 @@ struct InformationWorkspace: View {
       Text(
         "This is not a new action. The original operation ID, input and revision are preserved; the CLI/server determines its actual state."
       )
-    }
-  }
-  private var subtitle: String {
-    switch section {
-    case .activity:
-      "Shared public changes and your own attention; private messages are not in public watch."
-    case .workspaces:
-      "Private local bindings and saved observations. Tool permission is explicit, never granted by assignment."
-    case .providers:
-      "Configured preferences, deliberate readiness probes and protected sign-in assistance. No inference."
-    case .sessions:
-      "Party-scoped metadata only. Inspecting a grant/session never opens remote access."
-    case .devices:
-      "Founder computers share one actor, mode and work slot. No per-device worker health is invented."
-    case .diagnostics:
-      "Saved safe observations, actual local state and retained exact human proposals."
-    default: "Version-matched information from the supported local CLI."
     }
   }
   @ViewBuilder private func specialized(_ query: ReadQuery, _ value: JSONValue) -> some View {
@@ -341,11 +324,7 @@ struct OfflineHelpView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
-        PageHeading(
-          title: "Help, without enrollment.",
-          subtitle:
-            "The selected CLI's embedded guide works offline. No identity connection or installation is attempted."
-        ) {}
+        PageHeading(title: "Help", subtitle: "Available offline; no enrollment required.") {}
         GuideBrowser(model: model, offline: true)
       }.padding(32)
     }

@@ -15,23 +15,24 @@ extension Color {
 struct WorkspaceCard<Content: View>: View {
   @ViewBuilder var content: Content
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) { content }
-      .padding(22)
+    VStack(alignment: .leading, spacing: 14) { content }
+      .padding(20)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(.background, in: RoundedRectangle(cornerRadius: 16))
-      .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary, lineWidth: 1))
+      .background(.background, in: RoundedRectangle(cornerRadius: 12))
   }
 }
 
 struct PageHeading<Actions: View>: View {
   let title: String
-  let subtitle: String
+  var subtitle: String? = nil
   @ViewBuilder var actions: Actions
   var body: some View {
     HStack(alignment: .top, spacing: 20) {
       VStack(alignment: .leading, spacing: 8) {
         Text(title).font(.system(size: 30, weight: .semibold)).accessibilityAddTraits(.isHeader)
-        Text(subtitle).font(.body).foregroundStyle(.secondary)
+        if let subtitle, !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          Text(subtitle).font(.body).foregroundStyle(.secondary)
+        }
       }
       Spacer(minLength: 10)
       actions
@@ -42,11 +43,15 @@ struct PageHeading<Actions: View>: View {
 struct StateBadge: View {
   let text: String
   var body: some View {
-    Label(text, systemImage: symbol)
-      .font(.caption.weight(.medium))
-      .foregroundStyle(color)
-      .padding(.horizontal, 10).padding(.vertical, 6)
-      .background(color.opacity(0.10), in: Capsule())
+    HStack(spacing: 5) {
+      if let symbol { Image(systemName: symbol) }
+      Text(text)
+    }
+    .font(.caption.weight(.medium))
+    .foregroundStyle(color)
+    .padding(.horizontal, 8).padding(.vertical, 4)
+    .background(color.opacity(0.10), in: Capsule())
+    .accessibilityElement(children: .combine)
   }
   private var color: Color {
     switch text.lowercased() {
@@ -57,14 +62,14 @@ struct StateBadge: View {
     default: .secondary
     }
   }
-  private var symbol: String {
+  private var symbol: String? {
     switch text.lowercased() {
     case "manual", "paused": "pause.circle"
     case "completed": "clock.badge.checkmark"
     case "done", "accepted", "handled": "checkmark.circle"
     case "ai", "in-progress": "play.circle"
     case "uncertain", "blocked", "failed", "rejected": "exclamationmark.triangle"
-    default: "circle"
+    default: nil
     }
   }
 }
@@ -91,7 +96,7 @@ struct ResourceContent<Content: View>: View {
       if let error = state.failure {
         ErrorNotice(message: error)
         if state.value != nil {
-          Text("Showing the last successful snapshot, not fresh data.").font(.caption)
+          Text("Showing saved data.").font(.caption)
             .foregroundStyle(.secondary)
         }
       }
@@ -103,7 +108,7 @@ struct ResourceContent<Content: View>: View {
       if let value = state.value {
         content(value)
       } else if !state.loading && state.failure == nil {
-        Text("No snapshot loaded. Open or refresh this view.").foregroundStyle(.secondary)
+        Text("Not loaded").foregroundStyle(.secondary)
       }
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -111,7 +116,7 @@ struct ResourceContent<Content: View>: View {
 
 struct JSONInspector: View {
   let value: JSONValue
-  var title = "All technical details (local only)"
+  var title = "Technical details"
   var body: some View {
     DisclosureGroup(title) {
       JSONTree(value: value).padding(.top, 10)
@@ -159,7 +164,7 @@ struct FullTextSection: View {
   let text: String?
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+      Text(title).font(.headline)
       Text(text.map { $0.isEmpty ? "Explicitly empty" : $0 } ?? "Not supplied")
         .textSelection(.enabled).lineSpacing(5).frame(maxWidth: .infinity, alignment: .leading)
     }

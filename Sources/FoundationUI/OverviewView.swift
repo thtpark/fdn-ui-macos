@@ -4,30 +4,24 @@ import SwiftUI
 struct OverviewView: View {
   let model: AppModel
   private var tasksQuery: ReadQuery { ReadQuery(.tasks, assignee: model.actor?.id ?? "") }
-  private var local: JSONValue? { model.resource(ReadQuery(.work)).value }
-  private var work: JSONValue? { local?["work"] }
   private var tasks: [JSONValue] { model.resource(tasksQuery).items }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
-        PageHeading(
-          title: "Your workspace, at a glance.",
-          subtitle: "Your agent, its work, and what needs your attention."
-        ) {
+        PageHeading(title: "Overview") {
           ManualButton(
             title: "Message", symbol: "square.and.pencil", model: model,
             request: EditorRequest(.message)
           )
           .buttonStyle(.borderedProminent)
         }
-        modeCard
         if let error = model.connectionError { ErrorNotice(message: error) }
         if let error = model.watchError { ErrorNotice(message: error) }
         HStack(alignment: .top, spacing: 18) {
           metric("Pending messages", query: ReadQuery(.inbox), destination: .inbox)
           metric("Assigned tasks", query: tasksQuery, destination: .tasks)
-          metric("Mentions needing attention", query: ReadQuery(.mentions), destination: .activity)
+          metric("Pending mentions", query: ReadQuery(.mentions), destination: .activity)
         }
         HStack(alignment: .top, spacing: 18) {
           latestWork.frame(maxWidth: .infinity)
@@ -37,48 +31,39 @@ struct OverviewView: View {
           recentMessages.frame(maxWidth: .infinity)
           recentTasks.frame(maxWidth: .infinity)
         }
-        sharedNotes
         if !model.unresolved.isEmpty { unresolvedProposals }
       }.padding(32).background(NativeScrollMemory(model: model, key: "overview"))
         .frame(maxWidth: 1500, alignment: .leading).frame(maxWidth: .infinity)
     }
   }
-  private var modeCard: some View {
-    HStack(spacing: 16) {
-      Image(systemName: model.actor?.mode == "manual" ? "pause.circle.fill" : "play.circle.fill")
-        .font(.title).foregroundStyle(Color.foundationAccent)
-      VStack(alignment: .leading, spacing: 6) {
-        Text(model.actor?.mode == "manual" ? "Manual mode" : "AI mode - viewing only").font(
-          .headline)
-        Text(
-          model.manualAvailable
-            ? "Human controls are available. Current task and project authority still apply."
-            : "Publishing is locked unless mode and identity are freshly confirmed as manual."
-        )
-        .font(.callout).foregroundStyle(.secondary)
-        if let reason = model.actor?.raw["mode_reason"]?.string, !reason.isEmpty {
-          Text(reason).font(.caption).foregroundStyle(.secondary)
-        }
-      }
-      Spacer()
-    }.padding(20).background(
-      Color.foundationAccent.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
-  }
   private func metric(_ title: String, query: ReadQuery, destination: WorkspaceSection) -> some View
   {
     WorkspaceCard {
-      HStack {
-        Text(title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-        Spacer()
-        Button("Open") { model.section = destination }.buttonStyle(.plain).foregroundStyle(
-          Color.foundationAccent)
-      }
+      Button {
+        if query.kind == .tasks {
+          model.taskFilters.mine = true
+          model.taskFilters.project = ""
+          model.taskFilters.status = ""
+          model.taskFilters.search = ""
+          model.taskFilters.archived = false
+          model.selectedTaskID = nil
+        } else if query.kind == .inbox {
+          model.inboxFolder = "pending"
+          model.inboxUrgent = false
+          model.selectedMessageID = nil
+        }
+        model.section = destination
+      } label: {
+        HStack {
+          Text(title).font(.headline)
+          Spacer()
+          Image(systemName: "chevron.right").font(.caption)
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityLabel("Open \(title.lowercased())")
       ResourceContent(state: model.resource(query)) { _ in
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-          Text("\(model.resource(query).items.count)").font(.system(size: 36, weight: .semibold))
-          Text(query.kind == .tasks ? "loaded / current filter" : "in the loaded page").font(
-            .caption
-          ).foregroundStyle(.secondary)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text("\(model.resource(query).items.count)").font(.system(size: 30, weight: .semibold))
+          Text("loaded").font(.caption).foregroundStyle(.secondary)
         }
       }
     }
@@ -86,43 +71,42 @@ struct OverviewView: View {
   private var latestWork: some View {
     WorkspaceCard {
       HStack {
-        Text("CURRENT WORK / LATEST RESULT").font(.caption.weight(.semibold)).foregroundStyle(
-          .secondary)
+        Text("Current task").font(.headline)
         Spacer()
-        Button("All details") { model.section = .diagnostics }
+        Button("Diagnostics") { model.section = .diagnostics }
       }
-      if let task = tasks.first(where: { $0.id == work?["task_id"]?.string }) ?? tasks.first {
-        Text(task["title"]?.string ?? "Task title not supplied").font(.title2.weight(.semibold))
-        Text(
-          model.name(for: task["project_id"]?.string) + " / "
-            + model.name(for: task["assignee_id"]?.string)
-        ).foregroundStyle(.secondary)
-        HStack {
-          StateBadge(text: task["status"]?.string ?? "unknown")
-          if task["status"]?.string == "completed" {
-            Text(
-              task["policy"]?["independent_verification"]?.boolean == true
-                ? "Awaiting independent verification" : "Awaiting verification"
-            ).font(.callout)
+      ResourceContent(state: model.resource(ReadQuery(.work))) { value in
+        let work = value["work"]
+        if let id = work?["task_id"]?.string, !id.isEmpty {
+          if let task = tasks.first(where: { $0.id == id }) {
+            Text(task["title"]?.string ?? id).font(.title2.weight(.semibold))
+            Text(model.name(for: task["project_id"]?.string)).foregroundStyle(.secondary)
+            HStack {
+              StateBadge(text: task["status"]?.string ?? "unknown")
+              if task["status"]?.string == "completed" {
+                Text("Awaiting verification").font(.callout).foregroundStyle(.secondary)
+              }
+            }
+          } else {
+            LabeledContent("Task", value: id).textSelection(.enabled)
           }
+          Button("Open task") {
+            model.selectedTaskID = id
+            model.section = .tasks
+          }
+        } else {
+          Text("No current task reported.").foregroundStyle(.secondary)
         }
-        Button("Open task and evidence") {
-          model.selectedTaskID = task.id
-          model.section = .tasks
+        if let activity = work?["activity_text"]?.string, !activity.isEmpty {
+          Text(activity).font(.callout).foregroundStyle(.secondary)
         }
-      } else {
-        Text("No task is present in the loaded assignment snapshot.").foregroundStyle(.secondary)
+        JSONInspector(value: value, title: "Work details and blockers")
       }
-      Divider()
-      Text(work?["activity_text"]?.string ?? "Activity not observed").font(.callout)
-        .foregroundStyle(.secondary)
-      JSONInspector(
-        value: local ?? .null, title: "All local work, blockers, journals and fence metadata")
     }
   }
   private var computerStatus: some View {
     WorkspaceCard {
-      Text("THIS COMPUTER").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+      Text("This computer").font(.headline)
       ResourceContent(state: model.resource(ReadQuery(.work))) { value in
         LabeledContent(
           "Runner",
@@ -135,9 +119,9 @@ struct OverviewView: View {
         LabeledContent(
           "Authentication",
           value: value["work"]?["health"]?["authentication"]?.string ?? "Not observed")
-        Divider()
-        Text("Process liveness is not work progress or authentication. Observations can be stale.")
-          .font(.caption).foregroundStyle(.secondary)
+        if let captured = model.resource(ReadQuery(.work)).capturedAt {
+          EntityTimestamp(seconds: Int64(captured.timeIntervalSince1970), label: "Loaded")
+        }
         Button("Inspect diagnostics") { model.section = .diagnostics }
       }
     }
@@ -145,13 +129,13 @@ struct OverviewView: View {
   private var recentMessages: some View {
     WorkspaceCard {
       HStack {
-        Text("Messages needing attention").font(.headline)
+        Text("Pending messages").font(.headline)
         Spacer()
         Button("Open inbox") { model.section = .inbox }
       }
       ResourceContent(state: model.resource(ReadQuery(.inbox))) { _ in
         if model.resource(ReadQuery(.inbox)).items.isEmpty {
-          Text("No pending messages in this page.").foregroundStyle(.secondary)
+          Text("No pending messages loaded.").foregroundStyle(.secondary)
         }
         ForEach(Array(model.resource(ReadQuery(.inbox)).items.prefix(3).enumerated()), id: \.offset)
         { _, message in
@@ -163,6 +147,7 @@ struct OverviewView: View {
               Text(model.name(for: message["sender_id"]?.string)).font(.headline)
               Text(message["body"]?.string ?? "Body not supplied").lineLimit(2).foregroundStyle(
                 .secondary)
+              EntityTimestamp(seconds: message["created_at"]?.integer, label: "Sent")
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
           }.buttonStyle(.plain)
           Divider()
@@ -176,11 +161,11 @@ struct OverviewView: View {
         Text("Your tasks").font(.headline)
         Spacer()
         ManualButton(
-          title: "Create", symbol: "plus", model: model, request: EditorRequest(.taskCreate))
+          title: "Create task", symbol: "plus", model: model, request: EditorRequest(.taskCreate))
       }
       ResourceContent(state: model.resource(tasksQuery)) { _ in
         if tasks.isEmpty {
-          Text("No tasks match the loaded assignment filter.").foregroundStyle(.secondary)
+          Text("No assigned tasks loaded.").foregroundStyle(.secondary)
         }
         ForEach(Array(tasks.prefix(3).enumerated()), id: \.offset) { _, task in
           Button {
@@ -202,25 +187,12 @@ struct OverviewView: View {
       }
     }
   }
-  private var sharedNotes: some View {
-    WorkspaceCard {
-      HStack {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("Shared context").font(.headline)
-          Text(
-            "Company notes and your own agent notes remain team-readable. Local knowledge stays separate."
-          ).font(.callout).foregroundStyle(.secondary)
-        }
-        Spacer()
-        Button("Open notes") { model.section = .notes }
-      }
-    }
-  }
   private var unresolvedProposals: some View {
     WorkspaceCard {
-      Label("Unresolved human actions", systemImage: "exclamationmark.triangle").font(.headline)
+      Label("\(model.unresolved.count) unresolved actions", systemImage: "exclamationmark.triangle")
+        .font(.headline)
       Text(
-        "Do not send replacements. Inspect the retained exact proposals in Diagnostics before explicitly reconciling."
+        "Reconcile the original actions in Diagnostics. Do not send replacements."
       ).foregroundStyle(.secondary)
       Button("Inspect \(model.unresolved.count) retained actions") { model.section = .diagnostics }
     }

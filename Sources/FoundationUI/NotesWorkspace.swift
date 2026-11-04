@@ -14,10 +14,7 @@ struct NotesWorkspace: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
-        PageHeading(
-          title: "Give your team shared context.",
-          subtitle: "One revisioned Markdown document per company, project or agent scope."
-        ) {}
+        PageHeading(title: "Notes") {}
         WorkspaceCard {
           HStack {
             Picker("Scope", selection: $model.noteScope) {
@@ -38,10 +35,10 @@ struct NotesWorkspace: View {
               }.frame(maxWidth: 350)
             }
             Spacer()
-            Button("Local private writing") { model.section = .knowledge }
+            Button("Local knowledge") { model.section = .knowledge }
           }
           Label(
-            "Shared with the team. Scope controls applicability and editing, not read privacy.",
+            "Shared with the team",
             systemImage: "person.2"
           )
           .font(.callout).foregroundStyle(Color.foundationAccent)
@@ -55,28 +52,26 @@ struct NotesWorkspace: View {
                   Text(
                     "Revision \(note["revision"]?.display ?? "?") / \(model.name(for: note["updated_by"]?.string))"
                   ).font(.caption).foregroundStyle(.secondary)
+                  EntityTimestamp(seconds: note["updated_at"]?.integer, label: "Updated")
                 }
                 Spacer()
                 ManualButton(
-                  title: "Write / publish...", symbol: "square.and.pencil", model: model,
+                  title: "Edit notes", symbol: "square.and.pencil", model: model,
                   request: EditorRequest(.note, target: note.id ?? "", basis: note)
                 )
                 .disabled(model.noteScope == "company" && model.actor?.founder != true)
                 .buttonStyle(.borderedProminent)
               }
-              FullTextSection(title: "Complete document", text: note["content"]?.string)
-              Divider()
               Text(
-                "Changes apply to the next new invocation. They do not cancel the current pinned call, approve a task, change mode or reset retries. References are not automatically fetched."
-              )
-              .font(.callout).foregroundStyle(.secondary)
-              JSONInspector(
-                value: note, title: "Scope, revision, authorship, timestamps and all metadata")
+                note["content"]?.string.map { $0.isEmpty ? "No notes yet." : $0 }
+                  ?? "Content not supplied"
+              ).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+              JSONInspector(value: note, title: "Note details")
             }
           }
           HStack {
             Toggle("History (latest three)", isOn: $history)
-            Toggle("Atomic applicable context", isOn: $context)
+            Toggle("Applicable context", isOn: $context)
           }
           if history {
             QueryInspector(
@@ -92,8 +87,8 @@ struct NotesWorkspace: View {
           }
         } else {
           ContentUnavailableView(
-            "Choose a scope target", systemImage: "note.text",
-            description: Text("Project and agent notes require an explicit stable target ID."))
+            model.noteScope == "project" ? "Choose a project" : "Choose an agent",
+            systemImage: "note.text")
         }
       }.padding(32).background(
         NativeScrollMemory(model: model, key: "notes:\(model.noteScope):\(model.noteTarget)")
@@ -133,9 +128,7 @@ struct KnowledgeWorkspace: View {
           ManualButton(
             title: "New", symbol: "plus", model: model, request: EditorRequest(.knowledge))
         }
-        Text("Private to this computer. Never automatically promoted into shared notes.").font(
-          .callout
-        ).foregroundStyle(.secondary)
+        Text("Private to this computer").font(.callout).foregroundStyle(.secondary)
         Toggle("Include archived", isOn: $archived)
         ResourceContent(state: model.resource(query)) { _ in
           Text("\(model.resource(query).items.count) local items").font(.caption).foregroundStyle(
@@ -166,11 +159,7 @@ struct KnowledgeWorkspace: View {
                 request: EditorRequest(.knowledge, target: selected.id ?? "", basis: selected))
             }
             WorkspaceCard {
-              FullTextSection(title: "Complete content", text: selected["content"]?.string)
-              Text(
-                "Selected local context has a combined 64 KiB prompt budget. Archiving and selecting are distinct; archived items cannot be selected."
-              )
-              .font(.callout).foregroundStyle(.secondary)
+              FullTextSection(title: "Content", text: selected["content"]?.string)
               JSONInspector(value: selected)
             }
             Toggle("History (latest three)", isOn: $history)
@@ -180,11 +169,7 @@ struct KnowledgeWorkspace: View {
                 title: "Private retained snapshots")
             }
           } else {
-            ContentUnavailableView(
-              "Choose local knowledge", systemImage: "books.vertical",
-              description: Text(
-                "Memory, skills and knowledge remain local and separate from shared company/project/agent notes."
-              ))
+            ContentUnavailableView("Choose local knowledge", systemImage: "books.vertical")
           }
         }.padding(28)
       }.frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -7,21 +7,34 @@ public struct TaskStatusBanner: View {
   public init(task: JSONValue) { self.task = task }
 
   public var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 12) {
-      Label("Current status", systemImage: "checklist").font(.subheadline)
-      Text(task["status"]?.string ?? "Status unavailable")
-        .font(.headline)
-        .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(.tint.opacity(0.12), in: Capsule())
-      if task["status"]?.string == "completed" {
-        Text("Awaiting verification").font(.subheadline).foregroundStyle(.secondary)
+    ViewThatFits(in: .horizontal) {
+      HStack(alignment: .firstTextBaseline, spacing: 12) {
+        status
+        verification
+        Spacer(minLength: 0)
       }
-      Spacer(minLength: 0)
+      VStack(alignment: .leading, spacing: 6) {
+        status
+        verification
+      }
     }
     .padding(.horizontal, 20).padding(.vertical, 12)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(.bar)
     .accessibilityElement(children: .combine)
     .accessibilityIdentifier("task-current-status")
+  }
+
+  private var status: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Text("Status").font(.subheadline).foregroundStyle(.secondary)
+      Text(task["status"]?.string ?? "Unavailable").font(.headline)
+    }
+  }
+
+  @ViewBuilder private var verification: some View {
+    if task["status"]?.string == "completed" {
+      Text("Awaiting verification").font(.subheadline).foregroundStyle(.secondary)
+    }
   }
 }

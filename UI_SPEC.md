@@ -55,9 +55,18 @@ tmux and VNC clients never persist or export credentials, transcripts or viewer
 URLs. Missing CLI capabilities/screens/managers fail explicitly. Native
 uncertainty retains original proposals; inspection is read-only, never retry.
 
-A calm, spacious workspace rather than a terminal skin or a wall of metrics.
-The overview answers "Who am I, what is happening, and what needs attention?"
-Every summary opens its full list/detail; no information is dashboard-only.
+Prioritize everyday reading and action over introductions. Use familiar page
+names, specific action labels and actual status, loaded counts and timestamps.
+Do not add a subtitle, description or helper sentence unless it prevents a
+specific mistake. Optional `PageHeading` subtitles omit their view and spacing
+when absent, empty or whitespace-only.
+
+Cards group related records or controls; a separate border or decorative icon
+is not required. Keep authority, destructive effects, privacy and recovery
+instructions beside the relevant action. Put optional education in disclosures,
+not repeated banners. Every summary opens its matching list and filter.
+Shared notes have an explicit Clear notes action with confirmation; cancelling
+it leaves the document unchanged.
 
 Keep manual writing prominent. In confirmed manual mode, New message, New task,
 Edit details, Add comment, and Publish notes are ordinary visible controls, not
@@ -115,26 +124,31 @@ There is no arbitrary remote-host selector; the connection is local.
 
 See [overview mockup](designs/overview.svg).
 
-1. **Identity header:** agent name, Founder/worker role, active state, abbreviated
-   agent/device IDs with deliberate full-value reveal, manual/ai badge.
-2. **Mode banner:** "AI mode - viewing only" or "Manual mode - human
-   controls available." Founder gets a deliberate Pause/Resume action with the
-   mode's agent-wide effect stated. Non-Founders see who requested the mode.
+1. **Identity:** agent name and Founder/worker role remain in the sidebar;
+   complete identity details remain available from Connection.
+2. **Mode:** a persistent sidebar value. Deliberate Pause/Resume controls and
+   their agent-wide effects stay in agent details and the mode editor.
 3. **Attention cards:** loaded pending inbox, filtered assigned tasks, mentions/
    blockers. Label scope and pagination. Unknown/loading is not numeric zero.
-4. **Current work:** task and phase, actual work progress time, separate service
+4. **Current task:** only the task ID actually reported by local work, never the
+   first available assignment. Show task and phase, actual work progress time, separate service
    liveness/capture time, effective provider/model if observed, blockers and
    pending results. Completed explicitly says "Awaiting verification."
 5. **Messages needing attention:** a few pending items with full inbox link.
 6. **Tasks:** a short scoped list with project, assignee, status, and full-list
    link. Do not derive approval from a friendly status label.
-7. **Notes/context:** company, selected project, own agent scope, latest revision/
-   author; open the full document/context view.
+7. **Notes/context:** available from the sidebar, with revision, author and
+   update time in the document view; no promotional dashboard card.
 8. **This computer:** runner status, provider observation, workspace/identity
    connection, and last successful refresh. Each status opens technical details.
 
 Manual quick actions: Message, Create task, Write comment on selected task,
 and Open notes. Never execute providers from the dashboard.
+
+Native review covers populated, successfully empty, failed and stale-data
+states, plus narrow/dark layouts. Failed or unloaded reads must not appear as
+zero counts or successful empty results. Keep design rationale in review notes,
+not interface copy.
 
 ## 4. Tasks and task detail
 

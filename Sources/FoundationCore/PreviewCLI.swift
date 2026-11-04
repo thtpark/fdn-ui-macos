@@ -25,8 +25,10 @@ public actor PreviewCLI: AgentCLI {
   private var observers: [UUID: AsyncThrowingStream<ObservationEvent, any Error>.Continuation] = [:]
   private var subscriptions: [ReadQuery] = []
   private let timestamp: Int64
+  private let currentTaskID: String?
 
-  public init(founder: Bool = true) {
+  public init(founder: Bool = true, currentTaskID: String? = PreviewIDs.task) {
+    self.currentTaskID = currentTaskID
     let now = Int64(Date().timeIntervalSince1970)
     timestamp = now
     func agent(_ id: String, _ name: String, _ founder: Bool) -> JSONValue {
@@ -627,7 +629,8 @@ public actor PreviewCLI: AgentCLI {
         "kind": mutation.body["kind"] ?? .null, "created_at": .integer(timestamp),
         "deliveries": .array(deliveries),
       ])
-    case .agentAdd, .assistanceOpen, .sessionClose, .sharingOpen, .sharingSelect, .sharingApprove, .sharingRevoke, .sharingInput, .sharingReleaseInput:
+    case .agentAdd, .assistanceOpen, .sessionClose, .sharingOpen, .sharingSelect, .sharingApprove,
+      .sharingRevoke, .sharingInput, .sharingReleaseInput:
       throw CLIFailure(
         code: "prerequisite", message: "Preview never starts SSH, login or a viewer.")
     case .assistanceGrant:
@@ -915,7 +918,8 @@ public actor PreviewCLI: AgentCLI {
       "session_fence": .object(["active": .bool(false)]),
       "work": .object([
         "state": .string("preview"), "mode": agents[0]["mode"] ?? .string("manual"),
-        "task_id": .string(PreviewIDs.task), "blockers": .array([]), "pending_reports": .integer(0),
+        "task_id": currentTaskID.map(JSONValue.string) ?? .null,
+        "blockers": .array([]), "pending_reports": .integer(0),
         "authentication_requests": .array([]), "activity_text": .string("Fictional preview only"),
         "health": .object([
           "phase": .string("idle"), "provider": .string("copilot"),

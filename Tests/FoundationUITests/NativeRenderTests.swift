@@ -3,12 +3,166 @@ import Foundation
 import FoundationCore
 import FoundationMedia
 import SwiftUI
+import Vision
 import XCTest
 
 @testable import FoundationUI
 
 @MainActor
 final class NativeRenderTests: XCTestCase {
+  func testPageHeadingOmitsAbsentAndBlankSubtitlesWithoutLeavingSpace() {
+    _ = NSApplication.shared
+    let omitted = NSHostingView(rootView: PageHeading(title: "Tasks") {}.frame(width: 440))
+      .fittingSize.height
+    XCTAssertGreaterThan(omitted, 0)
+    for subtitle: String? in [nil, "", " \n\t "] {
+      let height = NSHostingView(
+        rootView: PageHeading(title: "Tasks", subtitle: subtitle) {}.frame(width: 440)
+      ).fittingSize.height
+      XCTAssertEqual(height, omitted, accuracy: 0.5)
+    }
+    let described = NSHostingView(
+      rootView: PageHeading(title: "Tasks", subtitle: "3 loaded") {}.frame(width: 440)
+    ).fittingSize.height
+    XCTAssertGreaterThan(described, omitted + 15)
+  }
+
+  func testNativeEmptyAndErrorScreensDoNotConfuseFailureWithEmptyData() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationStateRender-\(UUID().uuidString)")
+    defer {
+      do { try FileManager.default.removeItem(at: root) } catch {
+        XCTFail("Could not remove state render fixture: \(error)")
+      }
+    }
+    let model = AppModel(preview: true, privateStore: PrivateStore(root: root))
+    model.setVisible(true)
+    await model.connect()
+    model.section = .tasks
+    model.taskFilters.status = "cancelled"
+    let list = ReadQuery(.tasks, assignee: PreviewIDs.mira, status: "cancelled")
+    await model.load(list)
+    XCTAssertNotNil(model.resource(list).value)
+    XCTAssertTrue(model.resource(list).items.isEmpty)
+    let empty = try await render(
+      WorkspaceView(model: model).environment(\.scenePhase, .active),
+      name: "tasks-empty", width: 1440, height: 960)
+    XCTAssertTrue(empty.contains("No loaded tasks match these filters"), empty)
+    XCTAssertTrue(empty.contains("Choose a task"), empty)
+
+    let missing = "task_00000000000000000000000000000000"
+    model.selectedTaskID = missing
+    await model.load(ReadQuery(.task, id: missing))
+    let failed = try await render(
+      WorkspaceView(model: model).environment(\.scenePhase, .active),
+      name: "task-error", width: 1440, height: 960)
+    XCTAssertTrue(failed.contains("fictional preview item was not found"), failed)
+    XCTAssertFalse(failed.contains("Not loaded"), failed)
+    await model.shutdown()
+  }
+
+  func testNativeResourceFeedbackDistinguishesUnloadedErrorAndStaleData() async throws {
+    let state = ResourceState()
+    func content() -> some View {
+      WorkspaceCard {
+        Text("Tasks").font(.title2.bold())
+        ResourceContent(state: state) { _ in
+          Text("Previously loaded task")
+        }
+      }.padding(24).frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.workspaceCanvas)
+    }
+    let unloaded = try await render(content(), name: "resource-unloaded", width: 560, height: 300)
+    XCTAssertTrue(unloaded.contains("Not loaded"), unloaded)
+    XCTAssertFalse(unloaded.contains("Previously loaded task"), unloaded)
+    state.failure = "Fixture connection interrupted."
+    let failed = try await render(content(), name: "resource-error", width: 560, height: 300)
+    XCTAssertTrue(failed.contains("connection interrupted"), failed)
+    XCTAssertFalse(failed.contains("Previously loaded task"), failed)
+    XCTAssertFalse(failed.contains("Not loaded"), failed)
+    state.value = .object(["id": .string(PreviewIDs.task)])
+    let stale = try await render(content(), name: "resource-stale", width: 560, height: 300)
+    XCTAssertTrue(stale.contains("Showing saved data"), stale)
+    XCTAssertTrue(stale.contains("Previously loaded task"), stale)
+  }
+
+  func testNativeConversationFailureShowsOneErrorWithoutAnInventedParty() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationConversationErrorRender-\(UUID().uuidString)")
+    defer {
+      do { try FileManager.default.removeItem(at: root) } catch {
+        XCTFail("Could not remove conversation error render fixture: \(error)")
+      }
+    }
+    let model = AppModel(preview: true, privateStore: PrivateStore(root: root))
+    model.setVisible(true)
+    await model.connect()
+    model.section = .inbox
+    let id = "message_00000000000000000000000000000000"
+    model.selectedMessageID = id
+    await model.load(ReadQuery(.message, id: id))
+    await model.load(ReadQuery(.threadPage, id: id))
+    let actual = try await render(
+      WorkspaceView(model: model).environment(\.scenePhase, .active),
+      name: "conversation-error", width: 1440, height: 960)
+    XCTAssertTrue(actual.contains("Conversation"), actual)
+    XCTAssertFalse(actual.contains("Unassigned"), actual)
+    XCTAssertFalse(actual.contains("Displayed incoming messages"), actual)
+    XCTAssertEqual(
+      actual.components(separatedBy: "fictional preview item was not found").count - 1, 1, actual)
+    await model.shutdown()
+  }
+
+  func testOverviewDoesNotPromoteAnAssignmentIntoUnreportedCurrentWork() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationIdleRender-\(UUID().uuidString)")
+    defer {
+      do { try FileManager.default.removeItem(at: root) } catch {
+        XCTFail("Could not remove idle render fixture: \(error)")
+      }
+    }
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: root),
+      client: PreviewCLI(currentTaskID: nil))
+    model.setVisible(true)
+    await model.connect()
+    XCTAssertFalse(model.resource(ReadQuery(.tasks, assignee: PreviewIDs.mira)).items.isEmpty)
+    let actual = try await render(
+      OverviewView(model: model), name: "overview-idle", width: 1100, height: 900)
+    XCTAssertTrue(actual.contains("No current task reported"), actual)
+    XCTAssertFalse(actual.contains("Awaiting verification"), actual)
+    await model.shutdown()
+  }
+
+  private func render<Content: View>(
+    _ content: Content, name: String, width: CGFloat, height: CGFloat
+  ) async throws -> String {
+    _ = NSApplication.shared
+    let host = NSHostingView(
+      rootView: content.background(Color.workspaceCanvas).environment(\.colorScheme, .light))
+    let frame = NSRect(x: 0, y: 0, width: width, height: height)
+    let window = NSWindow(
+      contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .aqua)
+    host.appearance = NSAppearance(named: .aqua)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.frame = frame
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(200))
+    host.layoutSubtreeIfNeeded()
+    try save(host, name: name)
+    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["en-US"]
+    request.usesLanguageCorrection = false
+    try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage), options: [:]).perform([request])
+    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
+      separator: " ")
+  }
+
   func testNativeManualEditorsDarkAppearanceAndNarrowLayout() async throws {
     _ = NSApplication.shared
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(

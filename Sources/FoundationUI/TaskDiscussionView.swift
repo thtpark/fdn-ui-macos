@@ -22,16 +22,13 @@ struct TaskDiscussionView: View {
             symbol: worklogs ? "text.alignleft" : "plus.bubble", model: model,
             request: EditorRequest(worklogs ? .worklog : .comment, target: taskID, basis: task))
         }
-        Text(
-          worklogs
-            ? "Intentional progress and checkpoint records, separate from comment conversations."
-            : "Each conversation starts with its original comment. Replies stay with that thread; comments are not approval."
-        ).font(.callout).foregroundStyle(.secondary)
-        Text(
-          worklogs
-            ? "\(discussion.worklogs.count) worklogs loaded"
-            : "\(discussion.threads.count) threads / \(state.items.filter { $0["kind"]?.string == "comment" }.count) comments loaded"
-        ).font(.caption).foregroundStyle(.secondary)
+        if state.value != nil {
+          Text(
+            worklogs
+              ? "\(discussion.worklogs.count) worklogs loaded"
+              : "\(discussion.threads.count) threads / \(state.items.filter { $0["kind"]?.string == "comment" }.count) comments loaded"
+          ).font(.caption).foregroundStyle(.secondary)
+        }
       }
       ResourceContent(state: state) { _ in
         ForEach(discussion.issues, id: \.self) { ErrorNotice(message: $0) }
@@ -54,7 +51,7 @@ struct TaskDiscussionView: View {
           if !discussion.missingAncestorIDs.isEmpty {
             WorkspaceCard {
               Text(
-                "Some original comments are outside the loaded pages. Thread context is fetched read-only, in bounded batches."
+                "Earlier thread context is not loaded."
               ).font(.callout).foregroundStyle(.secondary)
               Button("Load earlier thread context") {
                 Task { await model.loadCommentAncestors(taskID) }
@@ -94,15 +91,13 @@ struct TaskDiscussionView: View {
                 }
               }
               Text(
-                "\(thread.loadedCount) comments from loaded pages; earlier context may also be shown."
+                "\(thread.loadedCount) comments loaded"
               ).font(.caption).foregroundStyle(.secondary)
             }
           }
         }
         if state.nextCursor != nil {
           Button("Load more discussion entries") { Task { await model.load(query, more: true) } }
-          Text("Comments and worklogs share CLI pages but are displayed in separate tabs.")
-            .font(.caption).foregroundStyle(.secondary)
         }
       }
     }.task(id: worklogs ? nil : state.capturedAt) {
@@ -149,7 +144,9 @@ private struct DiscussionEntryView: View {
         }
       }
       AttachmentContent(model: model, record: entry)
-      JSONInspector(value: entry, title: "Entry, parent, mentions and body generation")
+      JSONInspector(
+        value: entry,
+        title: entry["kind"]?.string == "worklog" ? "Worklog details" : "Comment details")
     }
   }
 }

@@ -132,7 +132,7 @@ private struct InlineAttachment: View {
             }
           #endif
         }
-        Text("Verified read-only preview. Use Download to record receipt.")
+        Text("Preview only; no download receipt.")
           .font(.caption).foregroundStyle(.secondary)
       } else {
         ProgressView("Loading authorized media")
@@ -218,7 +218,7 @@ public struct FileUploadPanel: View {
   }
   public var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Toggle("Private transfer to another agent", isOn: $transfer)
+      Toggle("Send to an agent", isOn: $transfer)
       if transfer {
         Picker("Receiver", selection: $recipient) {
           Text("Choose receiver").tag("")
@@ -229,10 +229,10 @@ public struct FileUploadPanel: View {
         Toggle("Delete Foundation content after verified receipt", isOn: $remove)
       }
       Text(
-        "Up to 1 GiB. Only the selected file is uploaded. It starts private; credentials, transcripts and workspaces are never automatically published."
+        "Up to 1 GiB. Uploads are private until shared."
       )
       .font(.caption).foregroundStyle(.secondary)
-      Button("Choose file and upload privately") { importing = true }
+      Button("Upload file...") { importing = true }
         .disabled(
           !model.manualAvailable || model.writing || model.preview
             || (transfer && recipient.isEmpty))
@@ -271,6 +271,11 @@ public struct AttachmentPicker: View {
   @Binding public var selection: [String]
   @Binding public var markdown: String
   private let query = ReadQuery(.files)
+  private var available: [JSONValue] {
+    model.resource(query).items.filter {
+      $0["state"]?.string == "ready" && (!teamOnly || $0["team_readable"]?.boolean == true)
+    }
+  }
 
   public init(
     model: AppModel, teamOnly: Bool, selection: Binding<[String]>, markdown: Binding<String>
@@ -286,16 +291,19 @@ public struct AttachmentPicker: View {
       VStack(alignment: .leading, spacing: 12) {
         Text(
           teamOnly
-            ? "Shared records require files explicitly published to the team in Files & transfers first."
-            : "Attaching an owned private file grants this message's receiver read access. A reader cannot re-share it without an owner grant."
+            ? "Only team-published files can be attached."
+            : "Private attachments grant the recipient read access."
         )
         .font(.caption).foregroundStyle(.secondary)
         if let failure = model.resource(query).failure { problem(failure) }
-        ForEach(
-          model.resource(query).items.filter {
-            $0["state"]?.string == "ready" && (!teamOnly || $0["team_readable"]?.boolean == true)
-          }, id: \.id
-        ) { value in
+        if model.resource(query).loading { ProgressView("Loading files...") }
+        if model.resource(query).value != nil, model.resource(query).failure == nil,
+          available.isEmpty
+        {
+          Text(teamOnly ? "No team-published files loaded." : "No files loaded.")
+            .foregroundStyle(.secondary)
+        }
+        ForEach(available, id: \.id) { value in
           if let id = value.id {
             HStack {
               Toggle(
@@ -359,7 +367,7 @@ public struct SharedFileActions: View {
     VStack(alignment: .leading, spacing: 12) {
       Text(
         file["team_readable"]?.boolean == true
-          ? "Explicitly published to the team" : "Private: owner and granted readers only"
+          ? "Shared with the team" : "Private: owner and granted readers"
       )
       .font(.caption).foregroundStyle(.secondary)
       if file["state"]?.string == "ready" {

@@ -69,14 +69,11 @@ struct EditorView: View {
       HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: 7) {
           Text(request.kind.title).font(.title2.weight(.semibold))
-          Text(
-            request.kind == .knowledge
-              ? "Private to this computer" : "Explicit human action through the local CLI"
-          )
-          .font(.callout).foregroundStyle(.secondary)
+          if request.kind == .knowledge {
+            Text("Private to this computer").font(.callout).foregroundStyle(.secondary)
+          }
         }
         Spacer()
-        StateBadge(text: "Draft")
       }.padding(24)
       Divider()
       ScrollView {
@@ -106,12 +103,9 @@ struct EditorView: View {
               markdown: [.taskCreate, .taskEdit].contains(request.kind)
                 ? $draft.description : $draft.body)
           }
-          if needsReason { field("Intentional non-secret reason", text: $draft.reason) }
+          if needsReason { field("Change reason", text: $draft.reason) }
           if let revision = request.basis?["revision"]?.integer {
-            Text(
-              "Based on revision \(revision). A stale revision conflicts; it is never silently replaced."
-            )
-            .font(.caption).foregroundStyle(.secondary)
+            Text("Based on revision \(revision)").font(.caption).foregroundStyle(.secondary)
           }
           if needsEffectAcknowledgement {
             Toggle(
@@ -144,10 +138,6 @@ struct EditorView: View {
               }.disabled(!model.unresolved.isEmpty)
             }
           }
-          Text(
-            "No offline sending or automatic write retries. An interrupted action retains its exact operation and input for explicit reconciliation."
-          )
-          .font(.caption).foregroundStyle(.secondary)
         }.padding(24)
       }.disabled(!loaded || saving || model.writing)
       Divider()
@@ -163,7 +153,7 @@ struct EditorView: View {
           .disabled(saving || model.writing)
         Button("Keep draft & close") { Task { await closeKeepingDraft() } }.disabled(
           saving || model.writing)
-        Button("Publish / apply") {
+        Button(request.kind.submitTitle) {
           if request.kind == .note && draft.body.isEmpty {
             confirmClear = true
           } else {
@@ -207,12 +197,14 @@ struct EditorView: View {
           : "Nothing will be sent. Discard removes the unpublished local draft; keep it if you want to continue later."
       )
     }
-    .confirmationDialog("Explicitly clear this shared document?", isPresented: $confirmClear) {
-      Button("Publish empty content", role: .destructive) { Task { await submit() } }
+    .confirmationDialog("Clear shared notes?", isPresented: $confirmClear) {
+      Button("Clear notes", role: .destructive) {
+        draft.body = ""
+        Task { await submit() }
+      }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text(
-        "This publishes content: \"\" at the reviewed revision. It is not a missing or null field.")
+      Text("Publishes an empty document at the reviewed revision.")
     }
   }
 
@@ -231,26 +223,26 @@ struct EditorView: View {
         }
       }
       Text(
-        "Founder-only protected request, valid for 15 minutes. This asks the unattended target to check authentication; it does not start login, inference, change mode or renew a grant. Open authorized assistance separately in Sessions & assistance."
+        "Expires after 15 minutes. Checks authentication only; open assistance separately to sign in."
       ).font(.callout).foregroundStyle(.secondary)
     case .message, .reply: messageFields
     case .messageRead:
       Text(
-        "Explicitly assert that you finished reading this message. Selection, delivery, a reply and disposition do not set read_at. This does not mark it handled or approve a task."
+        "Marks this message read without marking it handled."
       )
     case .messageReceipt:
       choice(
         "Disposition",
         options: ["handled", "deferred", "stale"]
           + (request.basis?["state"]?.string == "deferred" ? ["pending"] : []))
-      Text("This changes disposition, not the explicit read receipt or task approval.")
+      Text("Does not change the read receipt.")
         .foregroundStyle(.secondary)
     case .requestReport:
       choice(
         "Actual request state",
         options: ["accepted", "deferred", "declined", "executing", "completed", "failed"])
       Text(
-        "Report only actual evidence. This form starts no tools, inference, task execution or external action."
+        "Reports progress only; no work is started."
       ).foregroundStyle(.orange)
     case .taskCreate, .taskEdit: taskFields
     case .taskAssign:
@@ -298,22 +290,19 @@ struct EditorView: View {
     case .comment, .commentEdit, .worklog:
       multiline(
         request.kind == .worklog
-          ? "Intentional shared summary (no raw terminal transcript)" : "Shared comment body",
+          ? "Worklog (summary, not a transcript)" : "Comment",
         text: $draft.body)
       Text(
-        "Mentions use @{Name} or @{AGENT_ID}. Unknown/ambiguous names are resolved or rejected by the CLI, not guessed by the UI. A comment is not approval."
+        "Mentions: @{Name} or @{AGENT_ID}."
       )
       .font(.caption).foregroundStyle(.secondary)
-      if request.kind == .commentEdit {
-        Text("Creator-only edit with the exact body revision.").foregroundStyle(.secondary)
-      }
       if let parent = request.basis?["task_id"]?.string, parent == request.target {
         Text("Reply to entry \(request.basis?.id ?? "unknown").").font(.caption).foregroundStyle(
           .secondary)
       }
     case .note: noteFields
     case .publicationCreate, .publicationEdit:
-      field("Publication title", text: $draft.title)
+      field("Title", text: $draft.title)
       if request.kind == .publicationCreate {
         Picker(
           "Kind",
@@ -323,7 +312,7 @@ struct EditorView: View {
           ForEach(["file", "diary", "skill", "idea"], id: \.self) { Text($0.capitalized).tag($0) }
         }
         Picker(
-          "Metadata scope (all contents remain team-readable)",
+          "Scope (team-readable)",
           selection: Binding(
             get: { draft.publicationScope ?? "company" },
             set: {
@@ -351,7 +340,7 @@ struct EditorView: View {
               get: { draft.publicationTarget ?? "" }, set: { draft.publicationTarget = $0 }))
         }
       }
-      multiline("Deliberate team-readable Markdown", text: $draft.body, height: 280)
+      multiline("Content", text: $draft.body, height: 280)
       if draft.publicationScope == "project",
         request.kind == .publicationCreate
           || request.basis?["created_by"]?.string == model.actor?.id
@@ -365,7 +354,7 @@ struct EditorView: View {
         Toggle("Archived (versions remain readable)", isOn: $draft.archived)
       }
       Text(
-        "Publication is explicit. Shared skills are not automatically installed; references are not fetched; private local knowledge remains independent."
+        "All versions are shared with the team. Skills are not installed automatically."
       )
       .font(.caption).foregroundStyle(.secondary)
     case .knowledge: knowledgeFields
@@ -377,14 +366,14 @@ struct EditorView: View {
         "Non-Founder project creation requires a specific existing creation authorization. Changing context advances authority epochs."
       ).font(.caption).foregroundStyle(.secondary)
     case .status:
-      field("Concise non-secret team-visible status", text: $draft.body)
+      field("Public status", text: $draft.body)
       Text(
         "\(draft.body.unicodeScalars.count) / 160 Unicode characters. One line. Explicit empty text restores automatic activity. Never include private paths, messages or credentials."
       ).font(.caption).foregroundStyle(.secondary)
     case .mode:
-      choice("Authoritative target mode", options: ["manual", "ai"])
+      choice("Mode", options: ["manual", "ai"])
       Text(
-        "Only Founder may pause/resume. This is agent-wide across enrolled Founder devices, not a local UI edit switch. Pausing changes no identity, task approval or retry authority and is not proof that native work stopped. Resuming can allow already-approved AI work."
+        "Applies to all of this agent's devices. Pausing does not confirm work has stopped; resuming permits already-approved AI work."
       )
       .foregroundStyle(.orange)
     case .preferences:
@@ -429,10 +418,10 @@ struct EditorView: View {
         Toggle("Urgent", isOn: $draft.urgent)
         Toggle("Request a response", isOn: $draft.responseRequested)
       }
-      Text(
-        "A response is requested by default. In AI mode, the recipient's AI generates the reply under its authentication, work-slot and safety gates. In manual mode, a human replies. Turn this off when no response is needed; it grants no task approval or external permission."
-      )
-      .font(.caption).foregroundStyle(.secondary)
+      if let recipient = model.agents.first(where: { $0.id == draft.recipient }) {
+        LabeledContent("Recipient mode", value: recipient["mode"]?.string ?? "Unknown")
+          .font(.caption).foregroundStyle(.secondary)
+      }
       Text("\(draft.body.utf8.count) / 32,768 UTF-8 bytes").font(.caption).foregroundStyle(
         .secondary)
     }
@@ -448,8 +437,8 @@ struct EditorView: View {
         }
       }
       field("Title (up to 512 UTF-8 bytes)", text: $draft.title)
-      multiline("Complete instructions", text: $draft.description)
-      multiline("Measurable acceptance criteria", text: $draft.criteria)
+      multiline("Instructions", text: $draft.description)
+      multiline("Acceptance criteria", text: $draft.criteria)
       HStack {
         Picker("Priority", selection: $draft.priority) {
           ForEach(1...4, id: \.self) { Text(String($0)).tag($0) }
@@ -460,7 +449,7 @@ struct EditorView: View {
       }
       if request.kind == .taskEdit {
         Text(
-          "Execution-affecting edits invalidate prior approval. Review all current fields before publishing; the UI never synthesizes protected task state."
+          "Execution-affecting edits invalidate prior approval."
         )
         .font(.callout).foregroundStyle(.orange)
       }
@@ -472,12 +461,13 @@ struct EditorView: View {
         "Shared with the team / \(request.basis?["scope"]?.string ?? "scope unknown")",
         systemImage: "person.2"
       ).foregroundStyle(Color.foundationAccent)
-      multiline("Complete Markdown document", text: $draft.body, height: 280)
+      Button("Clear notes", role: .destructive) { confirmClear = true }.disabled(!canPublish)
+      multiline("Content", text: $draft.body, height: 280)
       Text(
-        "\(draft.body.utf8.count) / 65,536 UTF-8 bytes. Explicit empty content clears the document. References are not fetched."
+        "\(draft.body.utf8.count) / 65,536 UTF-8 bytes. Empty content clears the document."
       ).font(.caption).foregroundStyle(.secondary)
       Text(
-        "Applies to the next new invocation. Does not approve tasks, cancel pinned calls, alter mode or reset retry/recovery fences."
+        "New AI calls use these notes; running calls keep their original context."
       )
       .font(.callout).foregroundStyle(.secondary)
     }
@@ -506,7 +496,7 @@ struct EditorView: View {
         Text("Copilot").tag("copilot")
         Text("Codex").tag("codex")
       }
-      field("Explicit model (empty leaves provider selection)", text: $draft.model)
+      field("Model (empty uses provider default)", text: $draft.model)
     }
   }
   private var generationContext: some View {

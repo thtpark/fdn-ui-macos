@@ -65,8 +65,11 @@ struct RegistryWorkspace: View {
                   Text(status).font(.caption).foregroundStyle(.secondary)
                 }
               } else {
-                Text(value["description"]?.string ?? "Description not supplied").font(.callout)
-                  .lineLimit(2).foregroundStyle(.secondary)
+                if let description = value["description"]?.string,
+                  !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                {
+                  Text(description).font(.callout).lineLimit(2).foregroundStyle(.secondary)
+                }
               }
             }.padding(.vertical, 10).tag(value.id ?? "")
           }
@@ -80,9 +83,7 @@ struct RegistryWorkspace: View {
           } else {
             ContentUnavailableView(
               agentRegistry ? "Choose an agent" : "Choose a project",
-              systemImage: agentRegistry ? "person.2" : "folder",
-              description: Text(
-                "Complete public information, provenance and authorized detail stay available."))
+              systemImage: agentRegistry ? "person.2" : "folder")
           }
         }.padding(28)
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -100,12 +101,7 @@ struct RegistryWorkspace: View {
     }
   }
   @ViewBuilder private func detail(_ value: JSONValue) -> some View {
-    PageHeading(
-      title: value["name"]?.string ?? "Name not supplied",
-      subtitle: agentRegistry
-        ? "Shared registry / public activity is not private-message access"
-        : "Project context, authority and revision"
-    ) {
+    PageHeading(title: value["name"]?.string ?? "Name not supplied") {
       if !agentRegistry {
         ManualButton(
           title: "Edit project", symbol: "pencil", model: model,
@@ -128,7 +124,7 @@ struct RegistryWorkspace: View {
         LabeledContent("Active", value: value["active"]?.display ?? "Unknown")
         if let status = value["status"] {
           FullTextSection(title: "Public activity", text: status["text"]?.string)
-          JSONInspector(value: status, title: "Activity source, timestamps and stale flag")
+          JSONInspector(value: status, title: "Activity details")
         }
         if value.id == model.actor?.id {
           ManualButton(
@@ -148,12 +144,16 @@ struct RegistryWorkspace: View {
           }
         }
       } else {
-        FullTextSection(title: "Description", text: value["description"]?.string)
+        if let description = value["description"]?.string,
+          !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+          FullTextSection(title: "Description", text: description)
+        }
         LabeledContent(
           "Revision / authority epoch",
           value: "\(value["revision"]?.display ?? "?") / \(value["epoch"]?.display ?? "?")")
       }
-      JSONInspector(value: value, title: "All registry fields, role, authority, archive and clocks")
+      JSONInspector(value: value, title: agentRegistry ? "Agent details" : "Project details")
       if let id = value.id {
         Button("Open \(agentRegistry ? "agent" : "project") notes") {
           model.noteScope = agentRegistry ? "agent" : "project"
@@ -166,7 +166,7 @@ struct RegistryWorkspace: View {
     if agentRegistry, let id = value.id, model.actor?.founder == true || id == model.actor?.id {
       QueryInspector(
         model: model, query: ReadQuery(.diagnostics, id: id),
-        title: "Saved diagnostics (not an on-demand target refresh)")
+        title: "Saved diagnostics")
     }
   }
 }

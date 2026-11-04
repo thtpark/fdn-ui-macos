@@ -26,30 +26,25 @@ struct InboxWorkspace: View {
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 16) {
         HStack {
-          Text(
-            model.inboxFolder == "pending"
-              ? "Pending inbox"
-              : model.inboxFolder == "sent" ? "Sent messages" : "Received messages"
-          ).font(.title2.bold())
+          Text("Inbox").font(.title2.bold())
           Spacer()
           ManualButton(
-            title: "New", symbol: "square.and.pencil", model: model,
+            title: "New message", symbol: "square.and.pencil", model: model,
             request: EditorRequest(.message))
         }
-        Text("One row per conversation. Displayed incoming messages are marked read.").font(
-          .callout
-        ).foregroundStyle(.secondary)
         Picker("Mailbox", selection: $model.inboxFolder) {
           Text("Pending").tag("pending")
           Text("Received").tag("received")
           Text("Sent").tag("sent")
         }.pickerStyle(.segmented)
         if model.inboxFolder == "pending" { Toggle("Urgent only", isOn: $model.inboxUrgent) }
-        HStack {
-          TextField("Open retained message by ID", text: $openID).textFieldStyle(.roundedBorder)
-            .onSubmit(openMessage)
-          Button("Open", action: openMessage).disabled(
-            openID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        DisclosureGroup("Open message by ID") {
+          HStack {
+            TextField("Message ID", text: $openID).textFieldStyle(.roundedBorder)
+              .accessibilityLabel("Message ID").onSubmit(openMessage)
+            Button("Open", action: openMessage).disabled(
+              openID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          }.padding(.top, 8)
         }
         ResourceContent(state: model.resource(query)) { _ in
           Text(
@@ -109,10 +104,7 @@ struct InboxWorkspace: View {
         ConversationView(model: model, id: id, inboxQuery: query)
       } else {
         ContentUnavailableView(
-          "Choose a conversation", systemImage: "bubble.left.and.bubble.right",
-          description: Text(
-            "Private to its parties. Displayed messages are marked read; replies and disposition remain separate."
-          )
+          "Choose a conversation", systemImage: "bubble.left.and.bubble.right"
         ).frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }.task(id: query) {
@@ -148,10 +140,9 @@ struct ConversationView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         PageHeading(
-          title: model.name(
-            for: MessageConversation.otherParty(
-              model.resource(originalQuery).value ?? selected, actorID: model.actor?.id)),
-          subtitle: "Conversation grouped by its original message"
+          title: MessageConversation.otherParty(
+            model.resource(originalQuery).value ?? selected, actorID: model.actor?.id
+          ).map { model.name(for: $0) } ?? "Conversation"
         ) {
           if let latest = messages.last, let latestID = latest.id,
             ["direct", "request", "request-update"].contains(latest["kind"]?.string ?? "")
@@ -159,6 +150,11 @@ struct ConversationView: View {
             ManualButton(
               title: "Reply", symbol: "arrowshape.turn.up.left", model: model,
               request: EditorRequest(.reply, target: latestID, basis: latest))
+          }
+          if model.resource(originalQuery).value != nil || model.resource(threadQuery).value != nil
+          {
+            Text("Displayed incoming messages are marked read.").font(.caption)
+              .foregroundStyle(.secondary)
           }
         }
         if originalQuery != messageQuery, let failure = model.resource(messageQuery).failure {
@@ -170,14 +166,20 @@ struct ConversationView: View {
             ConversationMessageView(model: model, message: original)
           }
         }
-        WorkspaceCard {
-          HStack {
-            Text("Replies").font(.headline)
-            Spacer()
-            Text("\(messages.filter { $0.id != rootID }.count) loaded").font(.caption)
-              .foregroundStyle(.secondary)
-            if model.resource(threadQuery).nextCursor != nil {
-              Button("Load older replies") { Task { await model.load(threadQuery, more: true) } }
+        if model.resource(threadQuery).value != nil || model.resource(threadQuery).failure == nil
+          || model.resource(threadQuery).failure != model.resource(originalQuery).failure
+        {
+          WorkspaceCard {
+            HStack {
+              Text("Replies").font(.headline)
+              Spacer()
+              if model.resource(threadQuery).value != nil {
+                Text("\(messages.filter { $0.id != rootID }.count) loaded").font(.caption)
+                  .foregroundStyle(.secondary)
+              }
+              if model.resource(threadQuery).nextCursor != nil {
+                Button("Load older replies") { Task { await model.load(threadQuery, more: true) } }
+              }
             }
           }
           if model.resource(threadQuery).newerAvailable {
@@ -199,10 +201,6 @@ struct ConversationView: View {
                   in: RoundedRectangle(cornerRadius: 10))
             }
           }
-          Text(
-            "Counts cover loaded messages only. The starting message is shown even when it is outside this mailbox or page. Read receipts and dispositions apply to individual messages, never the whole thread."
-          )
-          .font(.caption).foregroundStyle(.secondary)
         }
       }.padding(28).background(NativeScrollMemory(model: model, key: "message:\(rootID)"))
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -242,22 +240,22 @@ private struct ConversationMessageView: View {
           HStack { actions(id) }
           VStack(alignment: .leading) { actions(id) }
         }
-        Toggle("Inspect reply diagnosis (read-only)", isOn: $diagnosis)
+        Toggle("Response details", isOn: $diagnosis)
         if diagnosis {
           QueryInspector(
             model: model, query: ReadQuery(.messageDiagnostics, id: id),
-            title: "Observed response lifecycle, not completion proof")
+            title: "Response status")
         }
       }
-      Text(
-        message["response_requested"]?.boolean == true
-          ? "An AI response was requested; this is not proof of completion."
-          : "No automatic AI response requested."
+      LabeledContent(
+        "Response",
+        value: message["response_requested"]?.boolean.map { $0 ? "Requested" : "Not requested" }
+          ?? "Not supplied"
       ).font(.caption).foregroundStyle(.secondary)
       if let expiry = message["expires_at"]?.integer, expiry > 0 {
-        EntityTimestamp(seconds: expiry, label: "Expires; opening or replying does not renew")
+        EntityTimestamp(seconds: expiry, label: "Expires")
       }
-      JSONInspector(value: message, title: "Message, reply, receipt and request metadata")
+      JSONInspector(value: message, title: "Message details")
     }
   }
 
@@ -274,7 +272,7 @@ private struct ConversationMessageView: View {
         title: "Mark read", symbol: "eye", model: model,
         request: EditorRequest(.messageRead, target: id, basis: message))
       ManualButton(
-        title: "Handled / defer...", symbol: "checkmark.circle", model: model,
+        title: "Handle / defer...", symbol: "checkmark.circle", model: model,
         request: EditorRequest(.messageReceipt, target: id, basis: message))
       if message["request"] != nil {
         ManualButton(

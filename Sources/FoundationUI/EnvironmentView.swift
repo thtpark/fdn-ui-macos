@@ -9,29 +9,25 @@ struct AgentEnvironmentView: View {
   var body: some View {
     WorkspaceCard {
       HStack {
-        Text("System & Foundation software").font(.headline)
+        Text("Computer & software").font(.headline)
         Spacer()
         Button("Refresh reported data") { Task { await model.load(query) } }
           .disabled(model.resource(query).loading)
       }
       ResourceContent(state: model.resource(query)) { value in
         if value["computers"]?.array?.isEmpty == true {
-          Text(
-            "No current computer report is available. The worker needs compatible environment reporting; an offline or older worker is not assumed healthy."
-          )
-          .font(.callout).foregroundStyle(.secondary)
+          Text("No computer report available.").font(.callout).foregroundStyle(.secondary)
         }
         ForEach(value["computers"]?.array ?? [], id: \.self) { computer in
           VStack(alignment: .leading, spacing: 12) {
             HStack {
               Text(computer["device_name"]?.string ?? "Enrolled computer").font(.headline)
-              StateBadge(text: computer["stale"]?.boolean == true ? "Stale" : "Reported")
+              StateBadge(
+                text: computer["stale"]?.boolean.map { $0 ? "Stale" : "Reported" }
+                  ?? "Freshness unknown")
             }
             if let received = computer["received_at"]?.integer {
-              Text(
-                "Server received \(Date(timeIntervalSince1970: TimeInterval(received)).formatted())"
-              )
-              .font(.caption).foregroundStyle(.secondary)
+              EntityTimestamp(seconds: received, label: "Server received")
             }
             let observation = computer["observation"] ?? .object([:])
             let system = observation["system"] ?? .object([:])
@@ -89,14 +85,9 @@ struct AgentEnvironmentView: View {
                 value: observation["problems"] ?? .array([]),
                 title: "Unavailable observations and safe error codes")
             }
-            JSONInspector(
-              value: computer, title: "Exact public report, computer binding and timestamps")
+            JSONInspector(value: computer, title: "Report details")
           }.padding(.vertical, 10)
         }
-        Text(
-          "Reports are computer/key-generation bound. Freshness uses server receipt time; reported resources do not prove task progress or permission to use them."
-        )
-        .font(.caption).foregroundStyle(.secondary)
       }
     }
     .task(id: query) {

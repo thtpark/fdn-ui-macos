@@ -16,12 +16,7 @@ struct SharedLibraryWorkspace: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
-        PageHeading(
-          title: files ? "Files & secure transfers" : "Diaries, skills & ideas",
-          subtitle: files
-            ? "Private uploads, exact reader grants and explicit team publication."
-            : "Deliberate team-readable Markdown, creator provenance and immutable versions."
-        ) {
+        PageHeading(title: files ? "Files & transfers" : "Diaries, skills & ideas") {
           if !files {
             ManualButton(
               title: "New publication", symbol: "plus", model: model,
@@ -43,12 +38,12 @@ struct SharedLibraryWorkspace: View {
         if let failure { ErrorNotice(message: failure) }
         if files {
           WorkspaceCard {
-            Text("Upload only deliberately selected content").font(.headline)
+            Text("Upload").font(.headline)
             FileUploadPanel(model: model) { _ in Task { await model.load(query, reset: true) } }
           }
           if !model.transferJournals.filter({ !$0.complete }).isEmpty {
             WorkspaceCard {
-              Text("Retained interrupted transfers").font(.headline)
+              Text("Interrupted transfers").font(.headline)
               ForEach(model.transferJournals.filter { !$0.complete }) { journal in
                 VStack(alignment: .leading, spacing: 8) {
                   Text(
@@ -56,7 +51,7 @@ struct SharedLibraryWorkspace: View {
                       ?? "Transfer")
                   Text(journal.id).font(.caption.monospaced()).textSelection(.enabled)
                   if let failure = journal.failure { ErrorNotice(message: failure) }
-                  Button("Reconcile and resume the exact original transfer") {
+                  Button("Reconcile original transfer") {
                     Task {
                       do { try await model.resumeTransfer(journal) } catch {
                         failure = error.localizedDescription
@@ -76,7 +71,7 @@ struct SharedLibraryWorkspace: View {
                 EntityTimestamp(seconds: item["created_at"]?.integer, label: "Uploaded")
                 Text("Owner: \(model.name(for: item["owner_id"]?.string))").font(.caption)
                 SharedFileActions(model: model, file: item)
-                JSONInspector(value: item, title: "Immutable hash, size, state and provenance")
+                JSONInspector(value: item, title: "File details")
               } else {
                 Text(item["title"]?.string ?? "Publication").font(.title3.weight(.semibold))
                 HStack {
@@ -100,8 +95,7 @@ struct SharedLibraryWorkspace: View {
                     model: model, query: .init(.publicationVersions, id: id),
                     title: "Immutable publication versions (paged)")
                 }
-                JSONInspector(
-                  value: item, title: "Exact version, hash, scope and delegated editing")
+                JSONInspector(value: item, title: "Publication details")
               }
             }
           }
@@ -109,7 +103,7 @@ struct SharedLibraryWorkspace: View {
             Text(
               files
                 ? "No visible files in this page."
-                : "No deliberately published resources in this page."
+                : "No publications in this page."
             )
             .foregroundStyle(.secondary)
           }

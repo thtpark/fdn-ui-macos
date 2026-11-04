@@ -14,9 +14,7 @@ struct AgentAdditionView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
-      PageHeading(
-        title: "Add agent", subtitle: "Founder / signed enrollment through your local agent-cli"
-      ) {}
+      PageHeading(title: "Add agent") {}
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
           if let failure { ErrorNotice(message: failure) }

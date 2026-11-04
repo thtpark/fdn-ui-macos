@@ -41,10 +41,7 @@ struct AssistanceWorkspace: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
-        PageHeading(
-          title: "Sharing & protected help",
-          subtitle: "Foundation-relayed views during execution / explicit task-safe input"
-        ) {}
+        PageHeading(title: "Sharing & protected help") {}
         if model.actor?.founder == true {
           WorkspaceCard {
             SharingReview(model: model, target: model.selectedAgentID ?? "") { target, mode in

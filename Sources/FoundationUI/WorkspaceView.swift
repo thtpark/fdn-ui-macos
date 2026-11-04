@@ -47,7 +47,6 @@ public struct WorkspaceView: View {
           }
           if model.connected {
             ToolbarItemGroup {
-              if let mode = model.actor?.mode { StateBadge(text: mode) }
               Button {
                 Task { await model.refreshCurrent() }
               } label: {
@@ -119,8 +118,8 @@ public struct WorkspaceView: View {
           systemImage: model.connected ? "link.circle.fill" : "link.badge.plus"
         )
         .foregroundStyle(model.connected ? Color.foundationAccent : sidebarSecondary)
-        if model.connected {
-          Text(model.actor?.mode == "manual" ? "Manual mode" : "AI mode - viewing only")
+        if let mode = model.actor?.mode {
+          LabeledContent("Mode", value: mode == "ai" ? "AI" : mode.capitalized)
         }
       }.font(.caption).foregroundStyle(sidebarSecondary).frame(
         maxWidth: .infinity, alignment: .leading
@@ -156,11 +155,11 @@ public struct WorkspaceView: View {
   }
   private var previewBanner: some View {
     Label(
-      "PREVIEW - Fictional data. No CLI, identity, provider or Foundation service is contacted. Changes are simulated, never published.",
-      systemImage: "paintpalette"
+      "Preview - Fictional data. Changes are not published.",
+      systemImage: "eye"
     )
-    .font(.callout.weight(.medium)).frame(maxWidth: .infinity, alignment: .leading)
-    .padding(14).background(.yellow.opacity(0.15))
+    .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+    .padding(10).background(.yellow.opacity(0.15)).accessibilityIdentifier("preview-banner")
   }
   @ViewBuilder private var sectionContent: some View {
     switch model.section ?? .overview {
@@ -186,21 +185,13 @@ struct ConnectionView: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
-        PageHeading(
-          title: "Your local agent, made clear.",
-          subtitle:
-            "Select the installed agent-cli under this account. The app never creates or borrows an identity."
-        ) {}
+        PageHeading(title: "Connection") {}
         WorkspaceCard {
-          Label("Local executable and configuration", systemImage: "terminal").font(.headline)
+          Text("Local CLI").font(.headline)
           pathField("agent-cli", value: $model.settings.executable, json: false)
           pathField(
             "Configuration (empty uses the CLI default)", value: $model.settings.configuration,
             json: true)
-          Text(
-            "No login shell, remote CLI endpoint, installation, service registration or provider inference is started by connecting."
-          )
-          .font(.callout).foregroundStyle(.secondary)
           HStack {
             if model.connected {
               Button("Disconnect") { model.disconnect() }.disabled(model.writing)
@@ -223,15 +214,10 @@ struct ConnectionView: View {
           QueryInspector(
             model: model, query: ReadQuery(.identity), title: "Current public identity binding")
         }
-        WorkspaceCard {
-          Text("Viewing and manual input").font(.headline)
+        DisclosureGroup("About automation mode") {
           Text(
-            "AI mode is read-only in this app. Only Founder can pause/resume authoritative agent mode. In manual mode, current project authority, creator/recipient ownership, revisions and verification rules still apply."
-          )
-          Text(
-            "Pause is not proof that native work stopped. This UI cannot add an atomic mode precondition to the existing server write contract."
-          )
-          .font(.callout).foregroundStyle(.secondary)
+            "Publishing requires manual mode. Only Founder can pause or resume automation; pausing does not confirm that running work has stopped."
+          ).font(.callout).foregroundStyle(.secondary).padding(.top, 8)
         }
       }.padding(32).frame(maxWidth: 1100, alignment: .leading).frame(maxWidth: .infinity)
     }

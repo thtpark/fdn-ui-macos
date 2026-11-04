@@ -5,6 +5,19 @@ import XCTest
 
 @MainActor
 final class ContractTests: XCTestCase {
+  func testEditorActionsNameTheirEffectInsteadOfUsingAGenericPublishLabel() {
+    let titles: [EditorKind: String] = [
+      .message: "Send", .reply: "Send", .taskCreate: "Create task", .taskEdit: "Save changes",
+      .comment: "Post comment", .commentEdit: "Save changes", .worklog: "Add worklog",
+      .note: "Publish", .knowledge: "Save changes", .taskApprove: "Approve specification",
+      .taskVerify: "Submit decision", .messageRead: "Mark read", .mode: "Change mode",
+      .publicationCreate: "Publish", .publicationEdit: "Save changes",
+    ]
+    for (kind, title) in titles {
+      XCTAssertEqual(kind.submitTitle, title)
+    }
+  }
+
   func testEnvelopeIntegerPrecisionAndFaultExitContracts() throws {
     let precise = Data(
       #"{"ok":true,"data":{"revision":9007199254740993},"operation_id":"op","warnings":[]}"#.utf8)
