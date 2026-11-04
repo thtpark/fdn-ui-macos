@@ -327,7 +327,6 @@ struct AssistanceViewer: View {
       Divider()
       HStack {
         if terminal.running {
-          ProgressView().controlSize(.small)
           Spacer()
           Button("Disconnect") { terminal.disconnect() }
         } else {

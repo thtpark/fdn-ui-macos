@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 extension Color {
@@ -100,7 +101,7 @@ struct ResourceContent<Content: View>: View {
             .foregroundStyle(.secondary)
         }
       }
-      if state.loading { ProgressView("Refreshing...").controlSize(.small) }
+      if state.initialLoading { ProgressView("Loading...").controlSize(.small) }
       ForEach(Array(state.warnings.enumerated()), id: \.offset) { _, warning in
         Label(warning, systemImage: "exclamationmark.bubble")
           .font(.callout).foregroundStyle(.orange).textSelection(.enabled)
@@ -165,7 +166,7 @@ struct FullTextSection: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text(title).font(.headline)
-      Text(text.map { $0.isEmpty ? "Explicitly empty" : $0 } ?? "Not supplied")
+      MarkdownContent(text.map { $0.isEmpty ? "Explicitly empty" : $0 } ?? "Not supplied")
         .textSelection(.enabled).lineSpacing(5).frame(maxWidth: .infinity, alignment: .leading)
     }
   }
@@ -209,7 +210,7 @@ struct QueryInspector: View {
       }
       ResourceContent(state: model.resource(query)) { value in
         if let content = value["content"]?.string {
-          Text(content).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+          MarkdownContent(content)
         }
         JSONInspector(value: value)
       }

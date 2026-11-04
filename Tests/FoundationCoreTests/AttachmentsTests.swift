@@ -6,6 +6,40 @@ import XCTest
 
 @MainActor
 final class AttachmentsTests: XCTestCase {
+  func testPrivateAttachmentUploadDoesNotStartAnImmediateTransfer() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationAttachmentUpload-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(
+      at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: root)) }
+    let bytes = Data("private attachment fixture".utf8)
+    let source = root.appendingPathComponent("attachment.txt")
+    try bytes.write(to: source)
+    let binding = try IdentityBinding(
+      .object([
+        "agent_id": .string("agent_fixture"), "instance_id": .string("instance_fixture"),
+        "generation": .integer(1),
+      ]))
+    let client = FileFixtureCLI(actor: binding.agentID)
+    let driver = FileTransferDriver(
+      store: PrivateStore(root: root.appendingPathComponent("state")), client: client,
+      binding: binding, settings: .init(executable: "/fixture"), validate: {})
+    let uploaded = try await driver.upload(
+      source: source, mediaType: "text/plain", recipient: "", deleteAfterDownload: false)
+    XCTAssertEqual(uploaded["state"]?.string, "ready")
+    XCTAssertNil(uploaded["transfer_to"])
+    XCTAssertEqual(uploaded["delete_after_download"]?.boolean, false)
+    let request = EditorRequest(.message)
+    var draft = EditorDraft(request: request, actorID: binding.agentID)
+    draft.recipient = "agent_receiver"
+    draft.body = "Inspect this attachment."
+    draft.attachmentIDs = [try XCTUnwrap(uploaded.id)]
+    let message = try draft.mutation(for: request)
+    XCTAssertEqual(message.body["attachment_ids"], .array([.string(FileFixtureCLI.fileID)]))
+    XCTAssertEqual(message.body["recipient_id"]?.string, "agent_receiver")
+    XCTAssertEqual(try Data(contentsOf: source), bytes)
+  }
+
   private func file(
     _ id: String = "file_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     mediaType: String = "image/png", data: Data = Data("fixture".utf8)
@@ -134,6 +168,8 @@ final class AttachmentsTests: XCTestCase {
     XCTAssertNotNil(journal.operationID)
     let retainedBody = journal.pending?.body
     let uploaded = try await driver.resume(journal)
+    XCTAssertEqual(uploaded["transfer_to"]?.string, "agent_receiver")
+    XCTAssertEqual(uploaded["delete_after_download"]?.boolean, true)
     let attachment = try FileAttachment(uploaded)
     XCTAssertEqual(attachment.size, Int64(bytes.count))
     let observations = await client.summary()

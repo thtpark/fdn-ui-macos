@@ -5,6 +5,20 @@ import XCTest
 
 @MainActor
 final class ContractTests: XCTestCase {
+  func testResourceLoadingOnlyBlocksBeforeTheFirstSuccessfulValue() {
+    let state = ResourceState()
+    XCTAssertFalse(state.initialLoading)
+    state.loading = true
+    XCTAssertTrue(state.initialLoading)
+    state.value = .array([])
+    XCTAssertFalse(state.initialLoading, "A successfully empty result still counts as loaded.")
+    XCTAssertTrue(state.loading, "The read must remain in flight without a blocking indicator.")
+    state.value = .object(["id": .string("message_fixture")])
+    state.failure = "Fixture refresh failure"
+    XCTAssertFalse(state.initialLoading)
+    XCTAssertNotNil(state.failure, "Hiding the loader must not suppress a refresh error.")
+  }
+
   func testEditorActionsNameTheirEffectInsteadOfUsingAGenericPublishLabel() {
     let titles: [EditorKind: String] = [
       .message: "Send", .reply: "Send", .taskCreate: "Create task", .taskEdit: "Save changes",

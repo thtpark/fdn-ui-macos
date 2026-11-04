@@ -72,7 +72,7 @@ struct InboxWorkspace: View {
                 }
               }
               if let original = conversation.original {
-                Text(original["body"]?.string ?? "Body not supplied").lineLimit(3)
+                MarkdownPreview(original["body"]?.string ?? "Body not supplied").lineLimit(3)
                 EntityTimestamp(seconds: original["created_at"]?.integer, label: "Started")
               } else {
                 Text(

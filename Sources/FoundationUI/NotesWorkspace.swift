@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 struct NotesWorkspace: View {
@@ -62,7 +63,7 @@ struct NotesWorkspace: View {
                 .disabled(model.noteScope == "company" && model.actor?.founder != true)
                 .buttonStyle(.borderedProminent)
               }
-              Text(
+              MarkdownContent(
                 note["content"]?.string.map { $0.isEmpty ? "No notes yet." : $0 }
                   ?? "Content not supplied"
               ).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)

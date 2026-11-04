@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 struct OverviewView: View {
@@ -145,7 +146,7 @@ struct OverviewView: View {
           } label: {
             VStack(alignment: .leading, spacing: 7) {
               Text(model.name(for: message["sender_id"]?.string)).font(.headline)
-              Text(message["body"]?.string ?? "Body not supplied").lineLimit(2).foregroundStyle(
+              MarkdownPreview(message["body"]?.string ?? "Body not supplied").lineLimit(2).foregroundStyle(
                 .secondary)
               EntityTimestamp(seconds: message["created_at"]?.integer, label: "Sent")
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)

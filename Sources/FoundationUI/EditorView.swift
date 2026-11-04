@@ -142,7 +142,7 @@ struct EditorView: View {
       }.disabled(!loaded || saving || model.writing)
       Divider()
       HStack(spacing: 14) {
-        if saving || model.writing { ProgressView().controlSize(.small) }
+        if saving { ProgressView().controlSize(.small) }
         if let savedAt {
           Text("Local draft saved \(savedAt.formatted(date: .omitted, time: .shortened))").font(
             .caption

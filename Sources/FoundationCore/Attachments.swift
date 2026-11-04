@@ -86,6 +86,7 @@ public enum AttachmentMarkdown {
   public static func attributed(_ text: String) throws -> AttributedString {
     var result = try AttributedString(markdown: text, options: .init(interpretedSyntax: .full))
     for run in result.runs {
+      result[run.range].imageURL = nil
       if let url = run.link,
         !["https", "http", "foundation-file"].contains(url.scheme?.lowercased() ?? "")
       {

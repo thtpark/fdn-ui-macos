@@ -63,12 +63,7 @@ public struct AttachmentContent: View {
         ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
           switch segment {
           case .text(let text):
-            switch Result(catching: { try AttachmentMarkdown.attributed(text) }) {
-            case .success(let attributed): Text(attributed).textSelection(.enabled)
-            case .failure(let error):
-              problem("Markdown rendering failed: " + error.localizedDescription)
-              Text(text).textSelection(.enabled)
-            }
+            MarkdownContent(text)
           case .media(let file, let label):
             InlineAttachment(model: model, file: file, label: label)
           }
@@ -205,37 +200,48 @@ public struct AttachmentDownload: View {
 
 public struct FileUploadPanel: View {
   public let model: AppModel
+  public let allowsTransfers: Bool
   public var uploaded: (JSONValue) -> Void
   @State private var importing = false
   @State private var transfer = false
   @State private var recipient = ""
   @State private var remove = true
   @State private var failure: String?
+  @State private var uploading = false
 
-  public init(model: AppModel, uploaded: @escaping (JSONValue) -> Void) {
+  public init(
+    model: AppModel, allowsTransfers: Bool = true, uploaded: @escaping (JSONValue) -> Void
+  ) {
     self.model = model
+    self.allowsTransfers = allowsTransfers
     self.uploaded = uploaded
   }
   public var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Toggle("Send to an agent", isOn: $transfer)
-      if transfer {
-        Picker("Receiver", selection: $recipient) {
-          Text("Choose receiver").tag("")
-          ForEach(model.agents.filter { $0.id != model.actor?.id }, id: \.id) {
-            Text($0["name"]?.string ?? "Agent").tag($0.id ?? "")
+      if allowsTransfers {
+        Toggle("Send to an agent", isOn: $transfer)
+        if transfer {
+          Picker("Receiver", selection: $recipient) {
+            Text("Choose receiver").tag("")
+            ForEach(model.agents.filter { $0.id != model.actor?.id }, id: \.id) {
+              Text($0["name"]?.string ?? "Agent").tag($0.id ?? "")
+            }
           }
+          Toggle("Delete Foundation content after verified receipt", isOn: $remove)
         }
-        Toggle("Delete Foundation content after verified receipt", isOn: $remove)
       }
       Text(
-        "Up to 1 GiB. Uploads are private until shared."
+        allowsTransfers
+          ? "Up to 1 GiB. Uploads are private until shared."
+          : "Up to 1 GiB. Uploading does not send the attachment. For auto-delete, use a standalone transfer in Files & transfers."
       )
       .font(.caption).foregroundStyle(.secondary)
-      Button("Upload file...") { importing = true }
-        .disabled(
-          !model.manualAvailable || model.writing || model.preview
-            || (transfer && recipient.isEmpty))
+      Button(
+        uploading ? "Uploading..." : allowsTransfers ? "Upload file..." : "Upload and attach..."
+      ) { importing = true }
+      .disabled(
+        uploading || !model.manualAvailable || model.writing || model.preview
+          || (allowsTransfers && transfer && recipient.isEmpty))
       if let failure { problem(failure) }
     }
     .fileImporter(
@@ -253,10 +259,14 @@ public struct FileUploadPanel: View {
           UTType(filenameExtension: source.pathExtension)?.preferredMIMEType
           ?? "application/octet-stream"
         Task {
+          uploading = true
+          failure = nil
+          defer { uploading = false }
           do {
             let file = try await model.uploadFile(
               source: source, mediaType: mediaType,
-              recipient: transfer ? recipient : "", deleteAfterDownload: transfer && remove)
+              recipient: allowsTransfers && transfer ? recipient : "",
+              deleteAfterDownload: allowsTransfers && transfer && remove)
             uploaded(file)
           } catch { failure = error.localizedDescription }
         }
@@ -270,9 +280,23 @@ public struct AttachmentPicker: View {
   public let teamOnly: Bool
   @Binding public var selection: [String]
   @Binding public var markdown: String
+  @State private var expanded: Bool
   private let query = ReadQuery(.files)
+  private var knownFiles: [JSONValue] {
+    var files = model.resource(query).items
+    for id in selection {
+      if let file = model.resource(ReadQuery(.file, id: id)).value {
+        if let index = files.firstIndex(where: { $0.id == id }) {
+          files[index] = file
+        } else {
+          files.append(file)
+        }
+      }
+    }
+    return files
+  }
   private var available: [JSONValue] {
-    model.resource(query).items.filter {
+    knownFiles.filter {
       $0["state"]?.string == "ready" && (!teamOnly || $0["team_readable"]?.boolean == true)
     }
   }
@@ -284,10 +308,11 @@ public struct AttachmentPicker: View {
     self.teamOnly = teamOnly
     _selection = selection
     _markdown = markdown
+    _expanded = State(initialValue: !selection.wrappedValue.isEmpty)
   }
 
   public var body: some View {
-    DisclosureGroup("Attach files (\(selection.count)/32)") {
+    DisclosureGroup("Attach files (\(selection.count)/32)", isExpanded: $expanded) {
       VStack(alignment: .leading, spacing: 12) {
         Text(
           teamOnly
@@ -296,7 +321,7 @@ public struct AttachmentPicker: View {
         )
         .font(.caption).foregroundStyle(.secondary)
         if let failure = model.resource(query).failure { problem(failure) }
-        if model.resource(query).loading { ProgressView("Loading files...") }
+        if model.resource(query).initialLoading { ProgressView("Loading files...") }
         if model.resource(query).value != nil, model.resource(query).failure == nil,
           available.isEmpty
         {
@@ -328,11 +353,20 @@ public struct AttachmentPicker: View {
           }
         }
         ForEach(
-          selection.filter { id in !model.resource(query).items.contains { $0.id == id } },
+          selection.filter { id in !available.contains { $0.id == id } },
           id: \.self
         ) { id in
           HStack {
-            Text("Retained/unavailable attachment: \(id)").font(.caption)
+            if let file = knownFiles.first(where: { $0.id == id }) {
+              Text(
+                "\(file["name"]?.string ?? id): content \(file["state"]?.string ?? "unavailable")"
+              )
+              .font(.caption)
+            } else if let failure = model.resource(ReadQuery(.file, id: id)).failure {
+              problem(failure)
+            } else {
+              Text("Loading attachment: \(id)").font(.caption)
+            }
             Button("Remove reference") { selection.removeAll { $0 == id } }
           }
         }
@@ -340,13 +374,18 @@ public struct AttachmentPicker: View {
           Button("Load more files") { Task { await model.load(query, more: true) } }
         }
         if !teamOnly {
-          FileUploadPanel(model: model) { file in
+          FileUploadPanel(model: model, allowsTransfers: false) { file in
             if let id = file.id, selection.count < 32 { selection.append(id) }
             Task { await model.load(query, reset: true) }
           }
         }
       }.padding(.vertical, 8)
     }.task { await model.load(query) }
+      .task(id: selection) {
+        for id in selection {
+          await model.load(ReadQuery(.file, id: id))
+        }
+      }
   }
 }
 

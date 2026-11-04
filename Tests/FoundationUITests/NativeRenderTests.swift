@@ -10,6 +10,137 @@ import XCTest
 
 @MainActor
 final class NativeRenderTests: XCTestCase {
+  func testMarkdownMessageRendersBlocksAndPlainTextWithoutEscapedProse() async throws {
+    let model = AppModel(preview: true)
+    let body = """
+      # File analysis
+
+      The document is ready.
+
+      - First finding
+      - **Second finding**
+
+      > Verify the source.
+
+      | Tool | State |
+      | --- | --- |
+      | Parser | Ready |
+
+      ```text
+      page 1
+        indented line
+      ```
+      """
+    let text = try await render(
+      WorkspaceCard {
+        AttachmentContent(model: model, record: .object(["body": .string(body)]))
+      }.padding(24), name: "markdown-message-populated", width: 720, height: 650)
+    for expected in ["File analysis", "The document is ready", "First finding", "Second finding",
+      "Verify the source", "Tool", "State", "Parser", "Ready", "indented line"] {
+      XCTAssertTrue(text.contains(expected), text)
+    }
+    XCTAssertFalse(text.contains("**"), text)
+    XCTAssertFalse(text.contains("```"), text)
+    let plain = try await render(
+      WorkspaceCard {
+        MarkdownContent("First line\nSecond line\n\nA separate paragraph.")
+      }.padding(24), name: "plain-text-message", width: 600, height: 260)
+    XCTAssertTrue(plain.contains("First line"), plain)
+    XCTAssertTrue(plain.contains("Second line"), plain)
+    XCTAssertTrue(plain.contains("A separate paragraph"), plain)
+    _ = NSApplication.shared
+    let single = NSHostingView(rootView: MarkdownContent("First line Second line").frame(width: 500))
+      .fittingSize.height
+    let multiline = NSHostingView(rootView: MarkdownContent("First line\nSecond line").frame(width: 500))
+      .fittingSize.height
+    XCTAssertGreaterThan(multiline, single + 10)
+  }
+
+  func testMarkdownEmptyPreviewAndAttachmentErrorRemainHonest() async throws {
+    let model = AppModel(preview: true)
+    let empty = try await render(
+      WorkspaceCard {
+        Text("Empty message")
+        AttachmentContent(model: model, record: .object(["body": .string("")]))
+      }.padding(24), name: "markdown-message-empty", width: 600, height: 220)
+    XCTAssertTrue(empty.contains("Empty message"), empty)
+    XCTAssertFalse(empty.contains("failed"), empty)
+    let error = try await render(
+      WorkspaceCard {
+        AttachmentContent(
+          model: model,
+          record: .object([
+            "body": .string("![Private image](foundation-file://file_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)")
+          ]))
+      }.padding(24), name: "markdown-message-attachment-error", width: 760, height: 260)
+    XCTAssertTrue(error.contains("authorized attachments"), error)
+    let preview = try await render(
+      MarkdownPreview("## Analysis\n\n**Ready** to review\n\n- Findings").lineLimit(3).padding(24),
+      name: "markdown-message-preview", width: 600, height: 220)
+    XCTAssertTrue(preview.contains("Analysis"), preview)
+    XCTAssertTrue(preview.contains("Ready"), preview)
+    XCTAssertFalse(preview.contains("**"), preview)
+    XCTAssertFalse(preview.contains("##"), preview)
+  }
+
+  func testRefreshKeepsRenderedContentWithoutLoaderOrLayoutShift() async throws {
+    let state = ResourceState()
+    state.value = .array([])
+    func content() -> some View {
+      WorkspaceCard {
+        Text("Inbox").font(.title2.bold())
+        ResourceContent(state: state) { _ in Text("Saved message") }
+      }.padding(24).frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.workspaceCanvas)
+    }
+    let before = NSHostingView(rootView: content().frame(width: 560)).fittingSize.height
+    state.loading = true
+    let after = NSHostingView(rootView: content().frame(width: 560)).fittingSize.height
+    XCTAssertEqual(before, after, accuracy: 0.5)
+    let text = try await render(
+      content(), name: "inbox-background-refresh", width: 560, height: 300)
+    XCTAssertTrue(text.contains("Saved message"), text)
+    XCTAssertFalse(text.contains("Loading"), text)
+    state.value = nil
+    let initial = try await render(
+      content(), name: "inbox-initial-loading", width: 560, height: 300)
+    XCTAssertTrue(initial.contains("Loading"), initial)
+    XCTAssertFalse(initial.contains("Saved message"), initial)
+  }
+
+  func testComposerUploadsCannotStartStandaloneTransferBeforeSending() async throws {
+    let model = AppModel(preview: true)
+    let attachment = try await render(
+      FileUploadPanel(model: model, allowsTransfers: false) { _ in }.padding(24),
+      name: "attachment-upload-options", width: 720, height: 340)
+    XCTAssertTrue(attachment.contains("Upload and attach"), attachment)
+    XCTAssertFalse(attachment.contains("Send to an agent"), attachment)
+    XCTAssertFalse(attachment.contains("Delete Foundation content"), attachment)
+    let standalone = try await render(
+      FileUploadPanel(model: model) { _ in }.padding(24),
+      name: "standalone-transfer-options", width: 720, height: 340)
+    XCTAssertTrue(standalone.contains("Send to an agent"), standalone)
+    XCTAssertTrue(standalone.contains("Upload file"), standalone)
+  }
+
+  func testSelectedAttachmentOutsideTheLoadedPageKeepsItsVerifiedMetadata() async throws {
+    let model = AppModel(preview: true)
+    let id = "file_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    model.resource(ReadQuery(.files)).value = .object(["items": .array([])])
+    model.resource(ReadQuery(.file, id: id)).value = .object([
+      "id": .string(id), "name": .string("selected-outside-page.txt"), "state": .string("ready"),
+      "media_type": .string("text/plain"), "size": .integer(1),
+      "sha256": .string(String(repeating: "a", count: 64)), "team_readable": .bool(false),
+    ])
+    let text = try await render(
+      AttachmentPicker(
+        model: model, teamOnly: false, selection: .constant([id]), markdown: .constant("")
+      ).padding(24), name: "selected-attachment-outside-page", width: 900, height: 560)
+    XCTAssertTrue(text.contains("selected-outside-page.txt"), text)
+    XCTAssertFalse(text.contains("No files loaded"), text)
+    XCTAssertFalse(text.contains("Retained/unavailable"), text)
+  }
+
   func testPageHeadingOmitsAbsentAndBlankSubtitlesWithoutLeavingSpace() {
     _ = NSApplication.shared
     let omitted = NSHostingView(rootView: PageHeading(title: "Tasks") {}.frame(width: 440))

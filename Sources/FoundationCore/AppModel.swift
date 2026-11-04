@@ -837,8 +837,9 @@ public final class AppModel {
       throw CLIFailure(
         code: "prerequisite", message: "Preview never starts SSH, login or a remote viewer.")
     }
-    if mutation.isSharing || [.agentAdd, .signInRequest, .assistanceGrant, .assistanceRevoke, .assistanceOpen].contains(
-      mutation.kind)
+    if mutation.isSharing
+      || [.agentAdd, .signInRequest, .assistanceGrant, .assistanceRevoke, .assistanceOpen].contains(
+        mutation.kind)
     {
       let command = try mutation.arguments().prefix(2).joined(separator: " ")
       guard availableCommands.contains(command) else {
@@ -854,7 +855,10 @@ public final class AppModel {
           message: "A compatible CLI/runtime with announcement send support is required.")
       }
       if mutation.requiresProtectedTerminal {
-        let inspection = mutation.kind == .agentAdd ? "agent add-status" : (mutation.kind == .sharingOpen ? "share status" : "assistance status")
+        let inspection =
+          mutation.kind == .agentAdd
+          ? "agent add-status"
+          : (mutation.kind == .sharingOpen ? "share status" : "assistance status")
         guard availableCommands.contains(inspection) else {
           throw CLIFailure(
             code: "prerequisite",
@@ -878,7 +882,12 @@ public final class AppModel {
     let owner = UUID()
     writeOwner = owner
     writing = true
-    defer { if writeOwner == owner { writing = false; writeOwner = nil } }
+    defer {
+      if writeOwner == owner {
+        writing = false
+        writeOwner = nil
+      }
+    }
     let fresh = try await revalidate(client: client, original: originalBinding)
     let basis = try await currentBasis(for: mutation, client: client)
     var project: JSONValue?
@@ -945,7 +954,10 @@ public final class AppModel {
     }
     _ = try await revalidate(client: client, original: binding)
     let query = ReadQuery(
-      original.mutation.kind == .agentAdd ? .additionStatus : (original.mutation.kind == .sharingOpen ? .sharingStatus : .assistanceStatus), id: original.id)
+      original.mutation.kind == .agentAdd
+        ? .additionStatus
+        : (original.mutation.kind == .sharingOpen ? .sharingStatus : .assistanceStatus),
+      id: original.id)
     let response = try await client.query(query)
     try query.validate(response.data)
     if original.mutation.kind == .assistanceOpen {
@@ -957,8 +969,11 @@ public final class AppModel {
       }
       if original.mutation.kind == .sharingOpen {
         guard response.data["target_id"]?.string == original.mutation.target,
-          response.data["requester_id"]?.string == binding.agentID, response.data["purpose"]?.string == "sharing"
-        else { throw CLIFailure.protocolError("Sharing result belongs to another target or requester.") }
+          response.data["requester_id"]?.string == binding.agentID,
+          response.data["purpose"]?.string == "sharing"
+        else {
+          throw CLIFailure.protocolError("Sharing result belongs to another target or requester.")
+        }
       }
     }
     let finished =
@@ -1117,8 +1132,15 @@ public final class AppModel {
         source: source, mediaType: mediaType, recipient: recipient,
         deleteAfterDownload: deleteAfterDownload)
     }
+    guard let id = file.id else {
+      throw CLIFailure.protocolError("Finalized upload omitted its file identity.")
+    }
+    setResource(
+      ReadQuery(.file, id: id), response: CLIResponse(data: file, operationID: nil, warnings: []))
     notice =
-      "File uploaded and verified in Foundation. It remains private unless you explicitly publish it."
+      recipient.isEmpty
+      ? "File uploaded privately. It is shared only when you send or publish an attachment."
+      : "Private transfer finalized. The recipient can receive it immediately; inspect its receipt for delivery and deletion status."
     return file
   }
 
@@ -1175,7 +1197,11 @@ public final class AppModel {
         writeTask = pending
       }
       defer {
-        if mutation.kind == .sharingOpen { sharingTasks[operationID] = nil } else { writeTask = nil }
+        if mutation.kind == .sharingOpen {
+          sharingTasks[operationID] = nil
+        } else {
+          writeTask = nil
+        }
       }
       let result = try await withTaskCancellationHandler {
         try await pending.value

@@ -31,12 +31,33 @@ The [implementation plan](PLAN.md) defines supported CLI mappings and exclusions
 
 Implementation adjustments: one native window with scrollable sidebar buttons
 and keyboard Go shortcuts; manual inputs use native sheets rather than inline
-mockup panels. Markdown is displayed/edited completely as text/source, without
-a web renderer, script execution or automatic reference/image fetching.
+mockup panels. Read views render Markdown as native headings, paragraphs, lists,
+quotes, tables and code blocks; editors retain complete source. Plain-text line
+breaks remain visible. Inbox previews retain inline formatting without exposing
+raw Markdown markers or activating nested links. No web renderer, script execution
+or automatic reference/image fetching is used.
 Complete record inspectors supplement the human-friendly primary views.
 The native light/dark/editor render checks are distinct from these SVGs.
 
+Markdown review notes: native blocks retain paragraph/list boundaries that a
+single attributed `Text` does not lay out. Styling is limited to heading hierarchy,
+list markers, quote grouping, table headers and code boundaries. Empty content
+adds no placeholder or decoration; attachment failures retain the source and an
+explicit error instead of appearing empty or loading indefinitely.
+
 ## 1. Experience
+
+Message/announcement composers upload private attachments, not standalone
+transfers. Uploading in a composer must omit a transfer recipient and automatic
+deletion; sharing occurs only on Send. Immediate delivery and delete-after-receipt
+remain explicit options in Files & transfers. Selected attachment metadata is
+resolved by ID even when outside the loaded file page.
+
+Resource spinners appear only before a successful first value. Observer refreshes,
+read acknowledgements and retained empty results keep their current layout;
+refresh failures remain visible. Long-lived terminal/screen connections are not
+loading operations. Explicit uploads, sends, connections and initial media loads
+retain operation-specific progress feedback.
 
 ### 0.3 administrative extension
 
@@ -331,6 +352,7 @@ that the current CLI/server contract does not provide.
 The four SVGs remain review artboards; their buttons do not run commands.
 The separate native application now implements the viewing and manual-input
 flows, with light/dark and editor render checks plus contract/error-state tests.
-Formatted Markdown preview, full VoiceOver/keyboard interaction acceptance and
-live enrolled-agent qualification remain further validation/polish, not claims
+Native Markdown block/preview rendering has populated, empty and attachment-error
+fixtures. Full VoiceOver/keyboard interaction acceptance and live enrolled-agent
+qualification remain further validation/polish, not claims
 proved by the artwork or offscreen renders.

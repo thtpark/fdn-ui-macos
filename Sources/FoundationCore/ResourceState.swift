@@ -7,6 +7,7 @@ public final class ResourceState {
   public var failure: String?
   public var capturedAt: Date?
   public var loading = false
+  public var initialLoading: Bool { loading && value == nil }
   public var warnings: [String] = []
   public var pageOrder: [ReadQuery] = []
   public var pageValues: [ReadQuery: JSONValue] = [:]
