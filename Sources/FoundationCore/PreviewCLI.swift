@@ -8,6 +8,8 @@ public enum PreviewIDs {
   public static let task = "task_55555555555555555555555555555555"
   public static let reviewChecklist = "task_66666666666666666666666666666666"
   public static let projectBrief = "task_77777777777777777777777777777777"
+  public static let run = "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  public static let entry = String(format: "entry_%032llx", Int64(1000))
 }
 
 public actor PreviewCLI: AgentCLI {
@@ -144,7 +146,11 @@ public actor PreviewCLI: AgentCLI {
           "id": .string(id), "thread_id": .string(rootID),
           "sender_id": .string(incoming ? conversation.peer : PreviewIDs.mira),
           "recipient_id": .string(incoming ? PreviewIDs.mira : conversation.peer),
-          "body": .string(heading + "\n\n" + bodies[exchange % bodies.count]),
+          "body": .string(
+            heading + "\n\n" + bodies[exchange % bodies.count]
+              + (peerIndex == 0 && index == 60
+                ? "\n\nRelated: @\(PreviewIDs.task), @\(PreviewIDs.run), @\(PreviewIDs.entry)."
+                : "")),
           "origin": .string(incoming ? "ai" : "human"), "kind": .string("direct"),
           "state": .string(pending ? "pending" : "handled"),
           "revision": .integer(pending ? 1 : 2), "created_at": .integer(created),
@@ -314,6 +320,19 @@ public actor PreviewCLI: AgentCLI {
     ])
   }
 
+  private static func sampleRun(_ taskID: String, at timestamp: Int64) -> JSONValue {
+    .object([
+      "id": .string(
+        taskID == PreviewIDs.task ? PreviewIDs.run : "run_" + taskID.dropFirst("task_".count)),
+      "task_id": .string(taskID), "kind": .string("execution"),
+      "state": .string("completed"), "agent_id": .string(PreviewIDs.mira),
+      "provider": .string("copilot"),
+      "attempt": .integer(1), "summary": .string("Fictional preview; no execution occurred."),
+      "evidence": .array([.string("This is not verification evidence.")]),
+      "started_at": .integer(timestamp - 900), "finished_at": .integer(timestamp - 300),
+    ])
+  }
+
   public func query(_ query: ReadQuery) async throws -> CLIResponse {
     let data: JSONValue
     switch query.kind {
@@ -334,7 +353,7 @@ public actor PreviewCLI: AgentCLI {
           [
             "status", "agent identity", "agent list", "task list", "message inbox", "message list",
             "message thread-page", "note show",
-            "discussion list", "discussion show",
+            "discussion list", "discussion show", "task run",
             "watch", "observe",
             "agent add", "agent add-status", "agent request-sign-in", "assistance grant",
             "assistance list", "assistance show", "assistance open", "assistance status",
@@ -437,17 +456,14 @@ public actor PreviewCLI: AgentCLI {
           "created_at": .integer(timestamp - 300), "actor_id": .string(PreviewIDs.mira),
         ])
       ])
-    case .runs:
-      data = .array([
-        .object([
-          "id": .string("run_preview"), "task_id": .string(query.id), "kind": .string("execution"),
-          "state": .string("completed"), "agent_id": .string(PreviewIDs.mira),
-          "provider": .string("copilot"),
-          "attempt": .integer(1), "summary": .string("Fictional preview; no execution occurred."),
-          "evidence": .array([.string("This is not verification evidence.")]),
-          "started_at": .integer(timestamp - 900), "finished_at": .integer(timestamp - 300),
-        ])
-      ])
+    case .runs, .run:
+      let runs = tasks.compactMap { $0.id.map { Self.sampleRun($0, at: timestamp) } }
+      if query.kind == .run {
+        data = try find(runs, query.id)
+      } else {
+        _ = try find(tasks, query.id)
+        data = .array(runs.filter { $0["task_id"]?.string == query.id })
+      }
     case .discussion:
       data = try entityPage(entries.filter { $0["task_id"]?.string == query.id }, query: query)
     case .entry: data = try find(entries, query.id)

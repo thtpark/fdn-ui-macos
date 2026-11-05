@@ -101,9 +101,7 @@ private struct TaskDetailHeading: View {
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
       VStack(alignment: .leading, spacing: 8) {
-        Text(id).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-          .textSelection(.enabled)
-        Text(task["title"]?.string ?? "Untitled task").font(.title2.bold())
+        EntityText(task["title"]?.string ?? "Untitled task").font(.title2.bold())
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           .accessibilityAddTraits(.isHeader)
       }.frame(maxWidth: .infinity, alignment: .leading)
@@ -170,8 +168,12 @@ private struct TaskMetadataInspector: View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Details").font(.headline)
       TaskStateLabel(status: task["status"]?.string ?? "")
-      TaskMetadataField(title: "Assignee", value: model.name(for: task["assignee_id"]?.string))
-      TaskMetadataField(title: "Project", value: model.name(for: task["project_id"]?.string))
+      TaskMetadataField(
+        title: "Assignee", value: model.name(for: task["assignee_id"]?.string),
+        referenceID: task["assignee_id"]?.string)
+      TaskMetadataField(
+        title: "Project", value: model.name(for: task["project_id"]?.string),
+        referenceID: task["project_id"]?.string)
       HStack(alignment: .top, spacing: 24) {
         TaskMetadataField(title: "Priority", value: "P\(task["priority"]?.display ?? "?")")
         TaskMetadataField(title: "Importance", value: task["importance"]?.display ?? "?")
@@ -183,7 +185,7 @@ private struct TaskMetadataInspector: View {
         TaskMetadataField(title: "Waiting", value: waiting["kind"]?.string ?? "Blocked")
       }
       if let parent = task["parent_id"]?.string, !parent.isEmpty {
-        TaskMetadataField(title: "Parent", value: parent)
+        TaskMetadataField(title: "Parent", value: parent, referenceID: parent)
       }
       if task["repetitive"]?.boolean == true {
         Label("Repetitive parent", systemImage: "repeat").font(.caption).foregroundStyle(.secondary)
@@ -199,12 +201,18 @@ private struct TaskMetadataInspector: View {
 private struct TaskMetadataField: View {
   let title: String
   let value: String
+  var referenceID: String? = nil
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       Text(title).font(.caption).foregroundStyle(.secondary)
-      Text(value).font(.callout).textSelection(.enabled).fixedSize(
-        horizontal: false, vertical: true)
-    }.accessibilityElement(children: .combine)
+      Group {
+        if let referenceID {
+          EntityLink(referenceID, title: value)
+        } else {
+          EntityText(value)
+        }
+      }.font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }.accessibilityElement(children: referenceID == nil ? .combine : .contain)
   }
 }
 

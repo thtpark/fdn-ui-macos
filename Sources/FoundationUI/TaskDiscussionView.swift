@@ -114,7 +114,7 @@ private struct DiscussionEntryView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack(alignment: .top) {
-        Text(model.name(for: entry["author_id"]?.string)).font(.headline)
+        EntityLink(entry["author_id"]?.string).font(.headline)
         VStack(alignment: .leading, spacing: 4) {
           EntityTimestamp(
             seconds: entry["created_at"]?.integer,

@@ -222,7 +222,7 @@ private struct ConversationMessageView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack(alignment: .top) {
-        Text(model.name(for: message["sender_id"]?.string)).font(.headline)
+        EntityLink(message["sender_id"]?.string).font(.headline)
         Spacer()
         EntityTimestamp(seconds: message["created_at"]?.integer, label: "Sent")
       }

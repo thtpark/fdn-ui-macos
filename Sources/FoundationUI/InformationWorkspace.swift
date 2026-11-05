@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 struct InformationWorkspace: View {
@@ -97,9 +98,7 @@ struct InformationWorkspace: View {
       }
       ForEach(Array(model.resource(query).items.enumerated()), id: \.offset) { _, mention in
         HStack {
-          Text(mention["entry_id"]?.string ?? "Entry ID not supplied").font(
-            .system(.caption, design: .monospaced)
-          ).textSelection(.enabled)
+          EntityLink(mention["entry_id"]?.string, title: "Discussion entry").font(.callout)
           Spacer()
           if let task = mention["task_id"]?.string {
             Button("Open task") {

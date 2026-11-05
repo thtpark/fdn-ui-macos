@@ -62,6 +62,11 @@ plist = {
     "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True,
     "LSArchitecturePriority": ["arm64"], "LSRequiresNativeExecution": True,
     "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
+    "CFBundleURLTypes": [{
+        "CFBundleURLName": "dev.foundation.entity",
+        "CFBundleTypeRole": "Viewer",
+        "CFBundleURLSchemes": ["foundation"],
+    }],
 }
 (app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
 metadata = {

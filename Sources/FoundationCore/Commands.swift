@@ -3,7 +3,7 @@ import Foundation
 public struct ReadQuery: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
     case version, help, status, identity, work, agents, agent, projects, project, tasks, task,
-      taskHistory, runs
+      taskHistory, runs, run
     case discussion, entry, inbox, message, messageHistory, thread, threadPage, messageDiagnostics,
       mentions, note, noteHistory,
       noteContext
@@ -145,6 +145,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .task: return try entity(["task", "show"])
     case .taskHistory: return try entity(["task", "history"])
     case .runs: return try entity(["task", "runs"])
+    case .run: return try entity(["task", "run"])
     case .discussion: args = try entity(["discussion", "list"])
     case .entry: return try entity(["discussion", "show"])
     case .inbox:
@@ -199,6 +200,12 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   }
 
   public func validate(_ data: JSONValue) throws {
+    if kind == .run {
+      guard data.id == id, data["task_id"]?.string?.isEmpty == false,
+        data["agent_id"]?.string?.isEmpty == false, data["state"]?.string?.isEmpty == false,
+        data["evidence"]?.array != nil, (data["attempt"]?.integer ?? 0) > 0
+      else { throw CLIFailure.protocolError("The run lacks its exact identity, task or evidence.") }
+    }
     if kind == .sharing {
       guard data["agent_id"]?.string == id, data["terminals"]?.array != nil,
         data["terminal_id"]?.string != nil, data["screen_id"]?.string != nil,
@@ -305,18 +312,18 @@ public struct ReadQuery: Codable, Hashable, Sendable {
         guard try record.requiredInteger("revision") > 0 else {
           throw CLIFailure.protocolError("Task revision must be positive.")
         }
-        if [.entry, .discussion].contains(kind) {
-          _ = try record.requiredString("id")
-          _ = try record.requiredString("task_id")
-          _ = try record.requiredString("author_id")
-          guard ["comment", "worklog"].contains(record["kind"]?.string ?? ""),
-            record["body"]?.string != nil,
-            try record.requiredInteger("revision") > 0,
-            try record.requiredInteger("generation") > 0,
-            try record.requiredInteger("created_at") > 0,
-            kind == .entry ? record.id == id : record["task_id"]?.string == id
-          else { throw CLIFailure.protocolError("The discussion entry is incomplete.") }
-        }
+      }
+      if [.entry, .discussion].contains(kind) {
+        _ = try record.requiredString("id")
+        _ = try record.requiredString("task_id")
+        _ = try record.requiredString("author_id")
+        guard ["comment", "worklog"].contains(record["kind"]?.string ?? ""),
+          record["body"]?.string != nil,
+          try record.requiredInteger("revision") > 0,
+          try record.requiredInteger("generation") > 0,
+          try record.requiredInteger("created_at") > 0,
+          kind == .entry ? record.id == id : record["task_id"]?.string == id
+        else { throw CLIFailure.protocolError("The discussion entry is incomplete.") }
       }
       if [.inbox, .message, .messageHistory, .thread, .threadPage].contains(kind) {
         _ = try record.requiredString("id")

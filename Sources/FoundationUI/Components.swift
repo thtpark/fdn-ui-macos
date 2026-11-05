@@ -30,9 +30,10 @@ struct PageHeading<Actions: View>: View {
   var body: some View {
     HStack(alignment: .top, spacing: 20) {
       VStack(alignment: .leading, spacing: 8) {
-        Text(title).font(.system(size: 30, weight: .semibold)).accessibilityAddTraits(.isHeader)
+        EntityText(title).font(.system(size: 30, weight: .semibold)).accessibilityAddTraits(
+          .isHeader)
         if let subtitle, !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-          Text(subtitle).font(.body).foregroundStyle(.secondary)
+          EntityText(subtitle).font(.body).foregroundStyle(.secondary)
         }
       }
       Spacer(minLength: 10)
@@ -79,7 +80,7 @@ struct ErrorNotice: View {
   let message: String
   var body: some View {
     Label {
-      Text(message).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+      EntityText(message).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
     } icon: {
       Image(systemName: "exclamationmark.triangle")
     }

@@ -25,8 +25,14 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
 }
 
 extension AttachmentMarkdown {
-  public static func blocks(_ text: String) throws -> [MarkdownBlock] {
-    let parsed = try attributed(text)
+  public static func blocks(
+    _ text: String, agentNamed: ((String) -> EntityReference?)? = nil,
+    referenceLabel: ((EntityReference) throws -> String)? = nil
+  ) throws -> [MarkdownBlock] {
+    var parsed = try attributed(text)
+    if let referenceLabel {
+      parsed = try EntityReference.linked(parsed, agentNamed: agentNamed, label: referenceLabel)
+    }
     var blocks: [MarkdownBlock] = []
     var listedItems: Set<Int> = []
     for run in parsed.runs {

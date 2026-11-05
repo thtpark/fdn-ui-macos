@@ -1,4 +1,5 @@
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 
 struct RegistryWorkspace: View {
@@ -68,7 +69,7 @@ struct RegistryWorkspace: View {
                 if let description = value["description"]?.string,
                   !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 {
-                  Text(description).font(.callout).lineLimit(2).foregroundStyle(.secondary)
+                  EntityText(description).font(.callout).lineLimit(2).foregroundStyle(.secondary)
                 }
               }
             }.padding(.vertical, 10).tag(value.id ?? "")

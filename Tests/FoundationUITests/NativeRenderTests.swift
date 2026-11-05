@@ -10,6 +10,59 @@ import XCTest
 
 @MainActor
 final class NativeRenderTests: XCTestCase {
+  func testNamedReferencesRenderTitlesInsteadOfIDsInMarkdownPreviewsAndRelationships() async throws
+  {
+    let model = AppModel(preview: true)
+    let suffix = String(repeating: "a", count: 32)
+    let records: [(String, String, String)] = [
+      ("message", "body", "# Message routing check\n\nFull private body."),
+      ("task", "title", "A useful task title"),
+      ("run", "summary", "Verified reference routing"),
+      ("comment", "body", "**Review feedback**"),
+      ("worklog", "body", "Validation checkpoint"),
+    ]
+    for (kind, field, title) in records {
+      let reference = try XCTUnwrap(EntityReference(id: "\(kind)_\(suffix)"))
+      model.resource(reference.query).value = .object([
+        "id": .string(reference.id), field: .string(title),
+      ])
+    }
+    let body = """
+      # Named references
+
+      Open @message_\(suffix), @{task_\(suffix)} and @run_\(suffix).
+
+      | Source | Context |
+      | --- | --- |
+      | Comment | @comment_\(suffix) |
+
+      > @worklog_\(suffix)
+      """
+    let rendered = try await render(
+      MarkdownContent(body).padding(24).entityLinks(model: model) { model.openReference($0) },
+      name: "named-entity-links", width: 1100, height: 440)
+    for expected in [
+      "Message routing check", "A useful task title", "Verified reference routing",
+      "Review feedback", "Validation checkpoint",
+    ] {
+      XCTAssertTrue(rendered.contains(expected), rendered)
+    }
+    for prefix in ["message_", "task_", "run_", "comment_", "worklog_"] {
+      XCTAssertFalse(rendered.contains(prefix), rendered)
+    }
+    let preview = try await render(
+      VStack(alignment: .leading, spacing: 16) {
+        MarkdownPreview("Review @message_\(suffix) and @task_\(suffix).")
+        EntityLink("comment_\(suffix)")
+      }.padding(24).entityLinks(model: model) { model.openReference($0) },
+      name: "named-entity-preview", width: 900, height: 200)
+    for expected in ["Message routing check", "A useful task title", "Review feedback"] {
+      XCTAssertTrue(preview.contains(expected), preview)
+    }
+    XCTAssertFalse(preview.contains("message_"), preview)
+    XCTAssertFalse(preview.contains("comment_"), preview)
+  }
+
   func testMarkdownMessageRendersBlocksAndPlainTextWithoutEscapedProse() async throws {
     let model = AppModel(preview: true)
     let body = """
@@ -175,9 +228,10 @@ final class NativeRenderTests: XCTestCase {
       let text = try await render(
         TaskIssueRow(task: task, project: "Orion", assignee: "Atlas").padding(16),
         name: "task-row-\(Int(width))", width: width, height: 180)
-      for expected in ["task-review", "Review the release", "Orion", "Atlas", "P4", "Awaiting"] {
+      for expected in ["Review the release", "Orion", "Atlas", "P4", "Awaiting"] {
         XCTAssertTrue(text.contains(expected), text)
       }
+      XCTAssertFalse(text.contains("task-review"), text)
       XCTAssertFalse(text.contains("Done"), text)
     }
     var undated = try XCTUnwrap(task.object)

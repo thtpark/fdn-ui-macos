@@ -88,7 +88,8 @@ public enum AttachmentMarkdown {
     for run in result.runs {
       result[run.range].imageURL = nil
       if let url = run.link,
-        !["https", "http", "foundation-file"].contains(url.scheme?.lowercased() ?? "")
+        !["https", "http", "foundation-file"].contains(url.scheme?.lowercased() ?? ""),
+        EntityReference(url: url) == nil
       {
         result[run.range].link = nil
       }

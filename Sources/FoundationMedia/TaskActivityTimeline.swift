@@ -108,7 +108,7 @@ private struct TaskActivityRow: View {
       VStack(alignment: .leading, spacing: 10) {
         ViewThatFits(in: .horizontal) {
           HStack {
-            Text(model.name(for: record[event.kind == .runs ? "agent_id" : "author_id"]?.string))
+            EntityLink(record[event.kind == .runs ? "agent_id" : "author_id"]?.string)
               .font(.subheadline.weight(.semibold))
             Text(event.kind == .runs ? "Run" : event.kind == .worklogs ? "Worklog" : "Comment")
               .font(.caption).foregroundStyle(.secondary)
@@ -116,7 +116,7 @@ private struct TaskActivityRow: View {
             TaskTimestamp(seconds: event.timestamp)
           }
           VStack(alignment: .leading, spacing: 4) {
-            Text(model.name(for: record[event.kind == .runs ? "agent_id" : "author_id"]?.string))
+            EntityLink(record[event.kind == .runs ? "agent_id" : "author_id"]?.string)
               .font(.subheadline.weight(.semibold))
             TaskTimestamp(seconds: event.timestamp)
           }
@@ -176,7 +176,7 @@ private struct TaskReplyContext: View {
       ?? model.resource(ReadQuery(.entry, id: parentID)).value
     DisclosureGroup("Reply context") {
       if let parent {
-        Text(model.name(for: parent["author_id"]?.string)).font(.caption.weight(.semibold))
+        EntityLink(parent["author_id"]?.string).font(.caption.weight(.semibold))
         AttachmentContent(model: model, record: parent)
       } else {
         Button("Load earlier context", systemImage: "arrow.up") {

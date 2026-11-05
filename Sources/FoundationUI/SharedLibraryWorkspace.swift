@@ -69,11 +69,11 @@ struct SharedLibraryWorkspace: View {
               if files {
                 Text(item["name"]?.string ?? "File").font(.headline)
                 EntityTimestamp(seconds: item["created_at"]?.integer, label: "Uploaded")
-                Text("Owner: \(model.name(for: item["owner_id"]?.string))").font(.caption)
+                LabeledContent("Owner") { EntityLink(item["owner_id"]?.string) }.font(.caption)
                 SharedFileActions(model: model, file: item)
                 JSONInspector(value: item, title: "File details")
               } else {
-                Text(item["title"]?.string ?? "Publication").font(.title3.weight(.semibold))
+                EntityText(item["title"]?.string ?? "Publication").font(.title3.weight(.semibold))
                 HStack {
                   StateBadge(text: item["kind"]?.string ?? "publication")
                   if item["archived"]?.boolean == true { StateBadge(text: "archived") }

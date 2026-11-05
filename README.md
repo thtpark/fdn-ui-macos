@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.6 source includes Founder SSH onboarding, protected sign-in clients,
+The 0.4.7 development source includes Founder SSH onboarding, protected sign-in clients,
 computer environment monitoring, scoped announcements, deliberate publications
 and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
@@ -15,7 +15,7 @@ platform-gated; the native macOS app still uses its installed local CLI.
 
 Tasks offers List and Board views with separate Backlog, To Do, In Progress,
 Awaiting Verification and Done lanes; cancelled/won't-do work stays in Closed.
-Compact rows show the real task ID as the issue key, project, assignee, numeric
+Compact rows show the task title, project, assignee, numeric
 priority and updated time. Missing timestamps remain explicitly unavailable.
 Project, assignee and exact-status filters use existing CLI arguments; named
 filters and archive inclusion are saved locally per actor. Search and updated-time
@@ -29,6 +29,27 @@ retained revision snapshots live in collapsed technical disclosures. The same
 components are used by iOS. Board selection never changes status, and completed
 work still requires the existing authorized verification before it becomes done.
 No backend command, schema migration or service upgrade is introduced.
+
+## Named entity links
+
+Human-facing `@ID` and `@{ID}` references display the entity's actual name as a
+link. Existing bare IDs in prose also work. Messages, comments and worklogs use
+their first nonempty Markdown block as a title; runs use their summary or
+kind/attempt. Agents, projects, tasks, files, devices and publications retain
+their names. Notes and immutable publication versions route to their own records.
+Raw IDs remain available in technical details and task tooltips; code and
+structured JSON are not rewritten.
+
+Links use validated `foundation://entity/ID` routes. Tasks, agents, projects and
+notes open their workspaces; other links open exact record pages even outside
+the current filters or loaded pages. Back retains the original context.
+Lookups do not mark messages read; actually displaying a message retains the
+normal receipt rules. Missing/denied records show an explicit unavailable state.
+Unsafe links cannot execute commands, open local paths or change authority.
+
+Exact run links require compatible Foundation **0.3.36** CLI, server and identity
+proxy source, including `task run RUN`; the app never upgrades them. This is
+development-source behavior, not a published Foundation release or deployment.
 
 ## Preferred models and private message recipients
 

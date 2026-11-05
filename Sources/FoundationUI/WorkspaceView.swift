@@ -1,5 +1,6 @@
 import AppKit
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,6 +8,7 @@ public struct WorkspaceView: View {
   @Bindable private var model: AppModel
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.colorScheme) private var colorScheme
+  @State private var pendingReference: EntityReference?
 
   public init(model: AppModel) { self.model = model }
 
@@ -18,7 +20,7 @@ public struct WorkspaceView: View {
         if model.preview { previewBanner }
         if let notice = model.notice {
           HStack(alignment: .top) {
-            Text(notice).font(.callout).textSelection(.enabled)
+            EntityText(notice).font(.callout).textSelection(.enabled)
             Spacer()
             Button {
               model.notice = nil
@@ -66,12 +68,32 @@ public struct WorkspaceView: View {
     }
     .task { if model.preview && !model.connected { await model.connect() } }
     .onChange(of: scenePhase, initial: true) { _, phase in model.setVisible(phase == .active) }
+    .onOpenURL { url in
+      guard let reference = EntityReference(url: url) else {
+        model.notice = "This Foundation link is not a supported entity reference."
+        return
+      }
+      if model.connected {
+        model.openReference(reference)
+      } else {
+        pendingReference = reference
+        model.section = .connection
+        model.notice = "Connect to Foundation to open the linked record."
+      }
+    }
+    .onChange(of: model.connected) { _, connected in
+      if connected, let reference = pendingReference {
+        pendingReference = nil
+        model.openReference(reference)
+      }
+    }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) {
       _ in model.setVisible(false)
     }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) {
       _ in model.setVisible(true)
     }
+    .entityLinks(model: model) { model.openReference($0) }
   }
 
   private var sidebar: some View {
@@ -169,6 +191,15 @@ public struct WorkspaceView: View {
     case .notes: NotesWorkspace(model: model)
     case .files: SharedLibraryWorkspace(model: model, files: true)
     case .publications: SharedLibraryWorkspace(model: model, files: false)
+    case .reference:
+      if let reference = model.selectedReference {
+        EntityRecordContent(model: model, reference: reference)
+          .id(reference)
+          .task(id: reference) {
+            model.activeQueries = [reference.query]
+            await model.load(reference.query)
+          }
+      }
     case .projects: RegistryWorkspace(model: model, kind: .projects)
     case .agents: RegistryWorkspace(model: model, kind: .agents)
     case .knowledge: KnowledgeWorkspace(model: model)

@@ -80,7 +80,7 @@ struct OverviewView: View {
         let work = value["work"]
         if let id = work?["task_id"]?.string, !id.isEmpty {
           if let task = tasks.first(where: { $0.id == id }) {
-            Text(task["title"]?.string ?? id).font(.title2.weight(.semibold))
+            EntityText(task["title"]?.string ?? id).font(.title2.weight(.semibold))
             Text(model.name(for: task["project_id"]?.string)).foregroundStyle(.secondary)
             HStack {
               StateBadge(text: task["status"]?.string ?? "unknown")
@@ -146,8 +146,9 @@ struct OverviewView: View {
           } label: {
             VStack(alignment: .leading, spacing: 7) {
               Text(model.name(for: message["sender_id"]?.string)).font(.headline)
-              MarkdownPreview(message["body"]?.string ?? "Body not supplied").lineLimit(2).foregroundStyle(
-                .secondary)
+              MarkdownPreview(message["body"]?.string ?? "Body not supplied").lineLimit(2)
+                .foregroundStyle(
+                  .secondary)
               EntityTimestamp(seconds: message["created_at"]?.integer, label: "Sent")
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
           }.buttonStyle(.plain)
@@ -175,7 +176,7 @@ struct OverviewView: View {
           } label: {
             HStack(alignment: .top) {
               VStack(alignment: .leading, spacing: 7) {
-                Text(task["title"]?.string ?? "Title not supplied").font(.headline)
+                EntityText(task["title"]?.string ?? "Title not supplied").font(.headline)
                 Text(model.name(for: task["project_id"]?.string)).font(.caption).foregroundStyle(
                   .secondary)
               }

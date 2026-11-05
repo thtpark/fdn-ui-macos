@@ -47,6 +47,7 @@ struct WorkspaceRoute: Equatable {
   var message: String?
   var agent: String?
   var project: String?
+  var reference: EntityReference?
   var noteScope: String
   var noteTarget: String
   var taskFilters: TaskFilters

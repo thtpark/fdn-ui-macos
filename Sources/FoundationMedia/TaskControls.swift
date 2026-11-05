@@ -167,9 +167,9 @@ public struct TaskIssueRow: View {
   public var body: some View {
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 12) {
-        Text(key).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+        Text("Task").font(.caption).foregroundStyle(.secondary)
           .lineLimit(1).truncationMode(.middle).frame(width: 100, alignment: .leading)
-        Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+        EntityText(title).font(.subheadline.weight(.semibold)).lineLimit(1)
           .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
         TaskStateLabel(status: status).frame(width: 150, alignment: .leading)
         Text(project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -191,12 +191,12 @@ public struct TaskIssueRow: View {
       }.frame(minWidth: 900, minHeight: 44)
       VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-          Text(key).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+          Text("Task").font(.caption).foregroundStyle(.secondary)
             .lineLimit(1).truncationMode(.middle)
           Spacer(minLength: 0)
           Label("P\(priority)", systemImage: "flag").font(.caption).help("Priority \(priority)")
         }
-        Text(title).font(.subheadline.weight(.semibold)).lineLimit(2)
+        EntityText(title).font(.subheadline.weight(.semibold)).lineLimit(2)
           .frame(maxWidth: .infinity, alignment: .leading)
         HStack(spacing: 10) {
           Text(project).lineLimit(1)

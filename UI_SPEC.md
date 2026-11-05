@@ -182,7 +182,7 @@ List and Board:
 - Board lanes separate Backlog (draft/backlogged), To Do, In Progress (including
   paused), Awaiting Verification (completed), Done, and other closed outcomes.
   Unknown future statuses remain visible in Other, never treated as accepted.
-- Compact rows show title, actual task ID/issue key, project, assignee, numeric
+- Compact rows show the linked task title, project, assignee, numeric
   priority and updated time. Wide lists use a single-line arrangement.
 - Search is "Search loaded tasks" until supported server search exists.
   Updated-time ordering and lane counts describe loaded data only.
@@ -191,7 +191,8 @@ List and Board:
 
 Detail:
 
-- Title and real issue key lead the detail. Description, full acceptance
+- The title leads the detail; raw IDs stay in technical details/tooltips. Full
+  description, acceptance
   criteria and result evidence occupy the central column.
 - A separate inspector contains project, state, priority, importance,
   assignee/provider/model, workspace, parent/repetitive context, timestamps and

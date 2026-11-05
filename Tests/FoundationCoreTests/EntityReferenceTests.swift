@@ -1,0 +1,157 @@
+import Foundation
+import XCTest
+
+@testable import FoundationCore
+
+final class EntityReferenceTests: XCTestCase {
+  private let suffix = String(repeating: "a", count: 32)
+
+  func testEveryEntityHasAnExactRoundTrippingRouteAndReadQuery() throws {
+    let queries: [(String, ReadQuery.Kind)] = [
+      ("agent", .agent), ("project", .project), ("task", .task), ("message", .message),
+      ("comment", .entry), ("worklog", .entry), ("entry", .entry), ("run", .run),
+      ("session", .session), ("assistance", .grant), ("device", .devices), ("file", .file),
+      ("publication", .publication), ("publication_version", .publicationVersion),
+    ]
+    for (prefix, kind) in queries {
+      let reference = try XCTUnwrap(EntityReference(id: "\(prefix)_\(suffix)"))
+      XCTAssertEqual(EntityReference(url: reference.url), reference)
+      XCTAssertEqual(reference.query.kind, kind)
+      if kind != .devices { XCTAssertEqual(reference.query.id, reference.id) }
+    }
+    for (id, scope, target) in [
+      ("note_company", "company", ""),
+      ("note_project_adhoc", "project", "project_adhoc"),
+      ("note_project_\(suffix)", "project", "project_\(suffix)"),
+      ("note_agent_\(suffix)", "agent", "agent_\(suffix)"),
+    ] {
+      let reference = try XCTUnwrap(EntityReference(id: id))
+      XCTAssertEqual(reference.query, ReadQuery(.note, id: target, scope: scope))
+      XCTAssertEqual(EntityReference(url: reference.url), reference)
+    }
+    XCTAssertEqual(
+      try ReadQuery(.run, id: "run_\(suffix)").arguments(), ["task", "run", "run_\(suffix)"])
+  }
+
+  func testReferencesUseNamesAndPreserveFormattingPunctuationAndUnicode() throws {
+    let message = try XCTUnwrap(EntityReference(id: "message_\(suffix)"))
+    let task = try XCTUnwrap(EntityReference(id: "task_\(suffix)"))
+    let text =
+      "Review **@\(message.id)**, then @{Atlas Lee}: (@{\(task.id)}). Legacy \(message.id)."
+    let atlas = try XCTUnwrap(EntityReference(id: "agent_\(suffix)"))
+    let blocks = try AttachmentMarkdown.blocks(
+      text, agentNamed: { $0 == "Atlas Lee" ? atlas : nil },
+      referenceLabel: {
+        $0 == message ? "Release notes" : $0 == task ? "Ship the app" : "Atlas Lee"
+      })
+    XCTAssertEqual(
+      String(blocks[0].content.characters),
+      "Review Release notes, then Atlas Lee: (Ship the app). Legacy Release notes.")
+    XCTAssertTrue(
+      blocks[0].content.runs.contains {
+        $0.link == message.url && $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+      })
+    XCTAssertEqual(
+      try EntityReference.references(in: text, agentNamed: { $0 == "Atlas Lee" ? atlas : nil }),
+      [message, atlas, task])
+    let unicode = try EntityReference.linked(
+      AttributedString("\u{1F680} Caf\u{00E9} @\(message.id)!")
+    ) { _ in
+      "R\u{00E9}sum\u{00E9}"
+    }
+    XCTAssertEqual(String(unicode.characters), "\u{1F680} Caf\u{00E9} R\u{00E9}sum\u{00E9}!")
+    XCTAssertTrue(unicode.runs.contains { $0.link == message.url })
+  }
+
+  func testCodeExistingExternalLinksEmailsPathsAndMalformedIDsStayLiteral() throws {
+    let id = "message_\(suffix)"
+    let text = """
+      `@\(id)` [@\(id)](https://example.org)
+
+      ```text
+      @\(id)
+      ```
+
+      person@\(id).org https://example.org/\(id) /\(id) @\(id)x @\(id)_extra
+      """
+    let blocks = try AttachmentMarkdown.blocks(text, referenceLabel: { _ in "Wrong replacement" })
+    XCTAssertFalse(blocks.contains { String($0.content.characters).contains("Wrong replacement") })
+    XCTAssertTrue(try EntityReference.references(in: text).isEmpty)
+    for id in [
+      "task_short", "task_\(suffix)1", "task_\(suffix.uppercased())", "unknown_\(suffix)", "@\(id)",
+      "task_\(suffix)\n", " task_\(suffix)",
+    ] {
+      XCTAssertNil(EntityReference(id: id), id)
+    }
+    let ambiguous = try EntityReference.references(
+      in: "@{Ambiguous name}", agentNamed: { _ in nil })
+    XCTAssertTrue(ambiguous.isEmpty)
+  }
+
+  func testInternalURLsRejectExtraAuthorityPathsQueriesAndEncodedTargets() throws {
+    let id = "message_\(suffix)"
+    for address in [
+      "https://entity/\(id)", "foundation://other/\(id)", "foundation://entity/\(id)/extra",
+      "foundation://entity/\(id)?actor=other", "foundation://entity/\(id)#extra",
+      "foundation://user@entity/\(id)", "foundation://entity:123/\(id)",
+      "foundation://entity/%6dessage_\(suffix)", "foundation://entity/../\(id)",
+      "foundation://entity//\(id)", "foundation://entity/task_short",
+    ] {
+      XCTAssertNil(EntityReference(url: try XCTUnwrap(URL(string: address))), address)
+    }
+    let reference = try XCTUnwrap(EntityReference(id: id))
+    let blocks = try AttachmentMarkdown.blocks(
+      "[**old** identifier](\(reference.url.absoluteString)) [unsafe](foundation://entity/task_short)",
+      referenceLabel: { _ in "The actual message title" })
+    XCTAssertEqual(String(blocks[0].content.characters), "The actual message title unsafe")
+    XCTAssertEqual(blocks[0].content.runs.compactMap(\.link), [reference.url])
+    XCTAssertEqual(
+      try EntityReference.references(in: "[Message](\(reference.url.absoluteString))"), [reference])
+  }
+
+  func testMessageCommentRunAndVersionLabelsComeFromTheActualRecord() throws {
+    for prefix in ["message", "comment", "worklog"] {
+      let reference = try XCTUnwrap(EntityReference(id: "\(prefix)_\(suffix)"))
+      XCTAssertEqual(
+        try reference.title(for: .object(["body": .string("# **Deployment review**\n\nDetails.")])),
+        "Deployment review")
+    }
+    let run = try XCTUnwrap(EntityReference(id: "run_\(suffix)"))
+    XCTAssertEqual(
+      try run.title(for: .object(["kind": .string("verification"), "attempt": .integer(2)])),
+      "Verification run 2")
+    XCTAssertEqual(
+      try run.title(for: .object(["summary": .string("Verified all acceptance checks.")])),
+      "Verified all acceptance checks.")
+    let version = try XCTUnwrap(EntityReference(id: "publication_version_\(suffix)"))
+    XCTAssertEqual(
+      try version.title(
+        for: .object(["publication": .object(["title": .string("Release diary")])])),
+      "Release diary")
+    let device = try XCTUnwrap(EntityReference(id: "device_\(suffix)"))
+    let record: JSONValue = .object([
+      "device_id": .string(device.id), "device_name": .string("Founder phone"),
+    ])
+    XCTAssertEqual(device.record(in: .array([record])), record)
+    XCTAssertEqual(try device.title(for: record), "Founder phone")
+  }
+
+  func testRunAndEntryResponsesCannotRouteToAnUnrelatedRecord() throws {
+    let query = ReadQuery(.run, id: "run_\(suffix)")
+    let record: JSONValue = .object([
+      "id": .string(query.id), "task_id": .string(PreviewIDs.task),
+      "agent_id": .string(PreviewIDs.mira), "state": .string("completed"),
+      "attempt": .integer(1), "evidence": .array([]),
+    ])
+    XCTAssertNoThrow(try query.validate(record))
+    XCTAssertThrowsError(try ReadQuery(.run, id: "run_other").validate(record))
+    XCTAssertThrowsError(
+      try ReadQuery(.run, id: query.id).validate(.object(["id": .string(query.id)])))
+    XCTAssertThrowsError(
+      try ReadQuery(.entry, id: "comment_\(suffix)").validate(
+        .object([
+          "id": .string("comment_other"), "kind": .string("comment"),
+          "body": .string("Wrong record"),
+        ])))
+  }
+}

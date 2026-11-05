@@ -79,11 +79,6 @@ public struct AttachmentContent: View {
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .environment(
-      \.openURL,
-      OpenURLAction { url in
-        ["http", "https"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
-      })
   }
 }
 

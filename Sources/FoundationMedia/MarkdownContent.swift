@@ -3,37 +3,7 @@ import SwiftUI
 
 public struct MarkdownPreview: View {
   public let text: String
-
-  public init(_ text: String) {
-    self.text = text
-  }
-
-  public var body: some View {
-    switch Result(catching: { try AttachmentMarkdown.blocks(text) }) {
-    case .success(let blocks):
-      Text(
-        blocks.reduce(into: AttributedString()) { result, block in
-          if !result.characters.isEmpty { result.append(AttributedString(" ")) }
-          if let marker = block.listMarker { result.append(AttributedString(marker + " ")) }
-          var content = block.content
-          content.link = nil
-          result.append(content)
-        })
-    case .failure(let error):
-      VStack(alignment: .leading, spacing: 4) {
-        Label(
-          "Markdown rendering failed: " + error.localizedDescription,
-          systemImage: "exclamationmark.triangle"
-        )
-        .font(.caption).foregroundStyle(.orange)
-        Text(text)
-      }
-    }
-  }
-}
-
-public struct MarkdownContent: View {
-  public let text: String
+  @Environment(\.entityLinks) private var links
 
   public init(_ text: String) {
     self.text = text
@@ -41,7 +11,51 @@ public struct MarkdownContent: View {
 
   public var body: some View {
     Group {
-      switch Result(catching: { try AttachmentMarkdown.blocks(text) }) {
+      switch Result(catching: {
+        try AttachmentMarkdown.blocks(
+          text, agentNamed: links?.model.agentNamed,
+          referenceLabel: links.map { context in { try context.model.referenceTitle($0) } })
+      }) {
+      case .success(let blocks):
+        Text(
+          blocks.reduce(into: AttributedString()) { result, block in
+            if !result.characters.isEmpty { result.append(AttributedString(" ")) }
+            if let marker = block.listMarker { result.append(AttributedString(marker + " ")) }
+            var content = block.content
+            for run in content.runs where run.link.flatMap(EntityReference.init(url:)) == nil {
+              content[run.range].link = nil
+            }
+            result.append(content)
+          })
+      case .failure(let error):
+        VStack(alignment: .leading, spacing: 4) {
+          Label(
+            "Markdown rendering failed: " + error.localizedDescription,
+            systemImage: "exclamationmark.triangle"
+          )
+          .font(.caption).foregroundStyle(.orange)
+          Text(text)
+        }
+      }
+    }.entityReferenceContent(text)
+  }
+}
+
+public struct MarkdownContent: View {
+  public let text: String
+  @Environment(\.entityLinks) private var links
+
+  public init(_ text: String) {
+    self.text = text
+  }
+
+  public var body: some View {
+    Group {
+      switch Result(catching: {
+        try AttachmentMarkdown.blocks(
+          text, agentNamed: links?.model.agentNamed,
+          referenceLabel: links.map { context in { try context.model.referenceTitle($0) } })
+      }) {
       case .success(let blocks):
         VStack(alignment: .leading, spacing: 10) {
           ForEach(sections(blocks)) { section in
@@ -64,11 +78,7 @@ public struct MarkdownContent: View {
       }
     }
     .textSelection(.enabled)
-    .environment(
-      \.openURL,
-      OpenURLAction { url in
-        ["http", "https"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
-      })
+    .entityReferenceContent(text)
   }
 
   private struct Section: Identifiable {

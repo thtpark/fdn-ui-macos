@@ -5,6 +5,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
   case overview, inbox, tasks, projects, agents, notes, activity, knowledge, workspaces, providers,
     sessions, devices, diagnostics, help, connection
   case files, publications
+  case reference
   public var id: String { rawValue }
   public var title: String {
     switch self {
@@ -16,6 +17,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     case .notes: "Notes"
     case .files: "Files & transfers"
     case .publications: "Diaries, skills & ideas"
+    case .reference: "Linked record"
     case .activity: "Activity & mentions"
     case .knowledge: "Local knowledge"
     case .workspaces: "Workspaces & inventory"
@@ -37,6 +39,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     case .notes: "note.text"
     case .files: "paperclip"
     case .publications: "square.and.pencil"
+    case .reference: "link"
     case .activity: "at"
     case .knowledge: "books.vertical"
     case .workspaces: "desktopcomputer"
@@ -87,6 +90,7 @@ public final class AppModel {
   public var selectedMessageID: String? { didSet { navigationChanged() } }
   public var selectedAgentID: String? { didSet { navigationChanged() } }
   public var selectedProjectID: String? { didSet { navigationChanged() } }
+  public var selectedReference: EntityReference? { didSet { navigationChanged() } }
   public var noteScope = "company" { didSet { navigationChanged() } }
   public var noteTarget = "" { didSet { navigationChanged() } }
   public var taskFilters = TaskFilters() { didSet { navigationChanged() } }
@@ -188,6 +192,75 @@ public final class AppModel {
     guard let id, !id.isEmpty else { return "Unassigned" }
     return agents.first { $0.id == id }?["name"]?.string ?? projects.first { $0.id == id }?["name"]?
       .string ?? id
+  }
+
+  public func agentNamed(_ name: String) -> EntityReference? {
+    let matches = agents.filter {
+      $0["name"]?.string?.caseInsensitiveCompare(name) == .orderedSame
+    }
+    guard matches.count == 1, let id = matches.first?.id else { return nil }
+    return EntityReference(id: id)
+  }
+
+  public func referenceRecord(_ reference: EntityReference) -> JSONValue? {
+    let state = resource(reference.query)
+    if let record = reference.record(in: state.value) { return record }
+    return resources.values.sorted {
+      ($0.capturedAt ?? .distantPast) > ($1.capturedAt ?? .distantPast)
+    }.lazy.compactMap { state in
+      reference.record(in: state.value) ?? state.items.first { $0.id == reference.id }
+    }.first
+  }
+
+  public func referenceTitle(_ reference: EntityReference) throws -> String {
+    if resource(reference.query).failure != nil { return reference.kind.title + " unavailable" }
+    guard let record = referenceRecord(reference) else {
+      if resource(reference.query).value != nil { return reference.kind.title + " unavailable" }
+      if !connected { return reference.kind.title + " (connect to view)" }
+      return "Loading " + reference.kind.title.lowercased() + "..."
+    }
+    if reference.kind == .note, let target = record["target_id"]?.string,
+      let entity = EntityReference(id: target), let name = referenceRecord(entity)?["name"]?.string
+    {
+      return name + " notes"
+    }
+    return try reference.title(for: record)
+  }
+
+  public func loadReferences(_ references: [EntityReference]) async {
+    var attempted = Set<ReadQuery>()
+    for reference in references {
+      guard !Task.isCancelled, connected else { return }
+      let state = resource(reference.query)
+      if referenceRecord(reference) == nil && state.value == nil && state.failure == nil,
+        attempted.insert(reference.query).inserted
+      {
+        await load(reference.query)
+      }
+    }
+  }
+
+  public func openReference(_ reference: EntityReference) {
+    captureRoute()
+    switch reference.kind {
+    case .task:
+      selectedTaskID = reference.id
+      taskTab = "Overview"
+      section = .tasks
+    case .agent:
+      selectedAgentID = reference.id
+      section = .agents
+    case .project:
+      selectedProjectID = reference.id
+      section = .projects
+    case .note:
+      noteScope = reference.query.scope
+      noteTarget = reference.query.id
+      section = .notes
+    default:
+      selectedReference = reference
+      section = .reference
+    }
   }
 
   public func connect() async {
@@ -312,6 +385,7 @@ public final class AppModel {
     selectedMessageID = nil
     selectedAgentID = nil
     selectedProjectID = nil
+    selectedReference = nil
     watchError = nil
     previousRoutes.removeAll()
     currentRoute = nil
@@ -527,7 +601,8 @@ public final class AppModel {
   private func route() -> WorkspaceRoute {
     WorkspaceRoute(
       section: section, task: selectedTaskID, message: selectedMessageID, agent: selectedAgentID,
-      project: selectedProjectID, noteScope: noteScope, noteTarget: noteTarget,
+      project: selectedProjectID, reference: selectedReference, noteScope: noteScope,
+      noteTarget: noteTarget,
       taskFilters: taskFilters,
       taskTab: taskTab, inboxFolder: inboxFolder, inboxUrgent: inboxUrgent)
   }
@@ -548,6 +623,7 @@ public final class AppModel {
         currentRoute.section != next.section || currentRoute.task != next.task
         || currentRoute.message != next.message || currentRoute.agent != next.agent
         || currentRoute.project != next.project || currentRoute.noteScope != next.noteScope
+        || currentRoute.reference != next.reference
         || currentRoute.noteTarget != next.noteTarget || currentRoute.taskTab != next.taskTab
         || currentRoute.inboxFolder != next.inboxFolder
       if changedScreen { previousRoutes.append(currentRoute) }
@@ -569,6 +645,7 @@ public final class AppModel {
     selectedMessageID = previous.message
     selectedAgentID = previous.agent
     selectedProjectID = previous.project
+    selectedReference = previous.reference
     noteScope = previous.noteScope
     noteTarget = previous.noteTarget
     taskFilters = previous.taskFilters

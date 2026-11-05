@@ -1,4 +1,15 @@
-# Foundation for macOS 0.4.6
+# Foundation for macOS 0.4.7 (development)
+
+- Render complete entity IDs as readable named links in Markdown, previews and
+  relationship fields, with shared iOS parsing and strict internal URL handling.
+- Open exact messages, comments, worklogs, runs, files and publication versions
+  independently of loaded list pages; preserve back navigation and read policy.
+- Support `foundation://entity/ID` links without executing actions. Raw IDs remain
+  in technical details/tooltips, not task issue headings.
+- Exact run lookup requires compatible Foundation 0.3.36 CLI/server/proxy source.
+  No Foundation upgrade, signing or deployment is performed by this source change.
+
+## Foundation for macOS 0.4.6
 
 - Displayed incoming message bodies acknowledge reading independently of response
   requests and disposition. Background fetches, sent messages and protected
