@@ -145,6 +145,7 @@ struct ConversationView: View {
           ).map { model.name(for: $0) } ?? "Conversation"
         ) {
           if let latest = messages.last, let latestID = latest.id,
+            MessageConversation.otherParty(latest, actorID: model.actor?.id) != nil,
             ["direct", "request", "request-update"].contains(latest["kind"]?.string ?? "")
           {
             ManualButton(
@@ -260,7 +261,9 @@ private struct ConversationMessageView: View {
   }
 
   @ViewBuilder private func actions(_ id: String) -> some View {
-    if ["direct", "request", "request-update"].contains(message["kind"]?.string ?? "") {
+    if MessageConversation.otherParty(message, actorID: model.actor?.id) != nil,
+      ["direct", "request", "request-update"].contains(message["kind"]?.string ?? "")
+    {
       ManualButton(
         title: "Reply", symbol: "arrowshape.turn.up.left", model: model,
         request: EditorRequest(.reply, target: id, basis: message))

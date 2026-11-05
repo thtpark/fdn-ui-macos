@@ -682,6 +682,9 @@ public actor PreviewCLI: AgentCLI {
       tasks[index] = .object(task)
       result = tasks[index]
     case .messageSend:
+      guard object["recipient_id"]?.string != PreviewIDs.mira else {
+        throw CLIFailure.invalid("Messages to yourself are not allowed. Choose another recipient.")
+      }
       object["id"] = .string(
         "message_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
       object["sender_id"] = .string(PreviewIDs.mira)
@@ -762,6 +765,15 @@ public actor PreviewCLI: AgentCLI {
       agent["status"] = .object(["text": object["text"] ?? .string("")])
       agents[0] = .object(agent)
       result = agents[0]
+    case .agentPreferences:
+      let index = try index(agents, mutation.target)
+      var agent = agents[index].object!
+      object["revision"] = .integer((mutation.revision ?? 1) + 1)
+      object["updated_by"] = .string(PreviewIDs.mira)
+      object["updated_at"] = .integer(Int64(Date().timeIntervalSince1970))
+      agent["preferences"] = .object(object)
+      agents[index] = .object(agent)
+      result = .object(object)
     case .preferences, .mentionAcknowledge, .workspaceBind, .workspaceEnable, .workspaceDisable:
       result = mutation.body
     }

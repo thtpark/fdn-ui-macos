@@ -42,6 +42,7 @@ struct EditorView: View {
     loaded && !saving && !model.writing && !hasUnresolvedDraft
       && storageBinding != nil && model.binding == storageBinding
       && model.settings == storageSettings
+      && (![.message, .reply].contains(request.kind) || draft.recipient != model.actor?.id)
       && (model.manualAvailable
         || (request.kind == .messageRead && model.messageReadAvailable)
         || (request.kind == .mode && draft.choice == "manual" && model.actor?.founder == true))
@@ -104,7 +105,7 @@ struct EditorView: View {
                 ? $draft.description : $draft.body)
           }
           if needsReason { field("Change reason", text: $draft.reason) }
-          if let revision = request.basis?["revision"]?.integer {
+          if let revision = request.reviewedRevision {
             Text("Based on revision \(revision)").font(.caption).foregroundStyle(.secondary)
           }
           if needsEffectAcknowledgement {
@@ -377,9 +378,14 @@ struct EditorView: View {
       )
       .foregroundStyle(.orange)
     case .preferences:
+      if !request.target.isEmpty {
+        Text("Defaults for \(model.name(for: request.target))").font(.headline)
+      }
       providerFields
       Text(
-        "Changes configured reply preferences, not another agent's required execution provider/model. This local command has no server replay receipt."
+        request.target.isEmpty
+          ? "Local defaults apply when Founder has not set agent defaults. This local command has no server replay receipt."
+          : "Founder defaults apply to new sessions unless a task overrides them. This change has an independent revision and exact server replay receipt."
       ).font(.caption).foregroundStyle(.secondary)
     case .mention:
       choice("Exact-generation attention", options: ["handled", "deferred"])
@@ -412,7 +418,16 @@ struct EditorView: View {
 
   private var messageFields: some View {
     VStack(alignment: .leading, spacing: 20) {
-      agentPicker("Recipient", selection: $draft.recipient).disabled(request.kind == .reply)
+      Picker("Recipient", selection: $draft.recipient) {
+        Text("Choose agent").tag("")
+        ForEach(model.messageRecipients, id: \.id) { agent in
+          Text(agent["name"]?.string ?? "Name not supplied").tag(agent.id ?? "")
+        }
+      }.disabled(request.kind == .reply)
+      if draft.recipient == model.actor?.id {
+        Text("Messages to yourself are not allowed. Choose another recipient.")
+          .foregroundStyle(.red)
+      }
       multiline("Private message", text: $draft.body)
       HStack {
         Toggle("Urgent", isOn: $draft.urgent)
@@ -439,6 +454,9 @@ struct EditorView: View {
       field("Title (up to 512 UTF-8 bytes)", text: $draft.title)
       multiline("Instructions", text: $draft.description)
       multiline("Acceptance criteria", text: $draft.criteria)
+      if request.kind == .taskCreate {
+        DisclosureGroup("Preferred provider & model (optional)") { providerFields }
+      }
       HStack {
         Picker("Priority", selection: $draft.priority) {
           ForEach(1...4, id: \.self) { Text(String($0)).tag($0) }
@@ -492,11 +510,21 @@ struct EditorView: View {
   }
   private var providerFields: some View {
     VStack(alignment: .leading, spacing: 20) {
-      Picker("Provider", selection: $draft.provider) {
+      Picker(
+        "Preferred provider",
+        selection: Binding(get: { draft.provider }, set: { draft.selectProvider($0) })
+      ) {
+        if request.kind != .preferences || !request.target.isEmpty {
+          Text(request.kind == .preferences ? "Worker local defaults" : "Inherit agent defaults")
+            .tag("")
+        }
         Text("Copilot").tag("copilot")
         Text("Codex").tag("codex")
       }
-      field("Model (empty uses provider default)", text: $draft.model)
+      field("Preferred model (optional)", text: $draft.model)
+      Text(
+        "Task preferences take priority. If the model is unavailable, the provider chooses for the session. New defaults do not change running sessions."
+      ).font(.callout).foregroundStyle(.secondary)
     }
   }
   private var generationContext: some View {
@@ -514,12 +542,14 @@ struct EditorView: View {
     }
   }
   private var needsReason: Bool {
-    [
-      .taskEdit, .taskAssign, .taskProvider, .taskWorkspace, .taskStatus, .taskApprove, .taskVerify,
-      .taskStop, .taskWithdraw, .taskArchive, .note, .projectEdit, .mode, .requestReport,
-      .signInRequest,
-      .publicationEdit,
-    ].contains(request.kind)
+    (request.kind == .preferences && !request.target.isEmpty)
+      || [
+        .taskEdit, .taskAssign, .taskProvider, .taskWorkspace, .taskStatus, .taskApprove,
+        .taskVerify,
+        .taskStop, .taskWithdraw, .taskArchive, .note, .projectEdit, .mode, .requestReport,
+        .signInRequest,
+        .publicationEdit,
+      ].contains(request.kind)
   }
   private func field(_ label: String, text: Binding<String>) -> some View {
     VStack(alignment: .leading, spacing: 8) {

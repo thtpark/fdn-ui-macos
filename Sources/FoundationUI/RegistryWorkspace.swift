@@ -122,6 +122,15 @@ struct RegistryWorkspace: View {
           Text(value["founder"]?.boolean == true ? "Founder" : "Agent")
         }
         LabeledContent("Active", value: value["active"]?.display ?? "Unknown")
+        LabeledContent(
+          "Default provider",
+          value: value["preferences"]?["provider"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            ?? "Worker local default")
+        LabeledContent(
+          "Preferred model",
+          value: value["preferences"]?["model"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            ?? ((value["preferences"]?["provider"]?.string ?? "").isEmpty
+              ? "Worker local default" : "Provider-selected"))
         if let status = value["status"] {
           FullTextSection(title: "Public activity", text: status["text"]?.string)
           JSONInspector(value: status, title: "Activity details")
@@ -132,6 +141,9 @@ struct RegistryWorkspace: View {
             request: EditorRequest(.status, target: value.id ?? "", basis: value))
         }
         if model.actor?.founder == true {
+          ManualButton(
+            title: "Set provider & model defaults", symbol: "slider.horizontal.3", model: model,
+            request: EditorRequest(.preferences, target: value.id ?? "", basis: value))
           Button("Pause / resume this agent...") {
             model.editor = EditorRequest(.mode, target: value.id ?? "", basis: value)
           }.disabled(model.writing)

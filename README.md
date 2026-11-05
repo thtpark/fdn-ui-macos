@@ -11,6 +11,41 @@ DTOs, commands, editor drafts, thread projections, paging, manual policy and exa
 proposal storage have one implementation. macOS process adapters remain
 platform-gated; the native macOS app still uses its installed local CLI.
 
+## Task workspace
+
+Tasks offers List and Board views with separate Backlog, To Do, In Progress,
+Awaiting Verification and Done lanes; cancelled/won't-do work stays in Closed.
+Compact rows show the real task ID as the issue key, project, assignee, numeric
+priority and updated time. Missing timestamps remain explicitly unavailable.
+Project, assignee and exact-status filters use existing CLI arguments; named
+filters and archive inclusion are saved locally per actor. Search and updated-time
+ordering apply only to loaded tasks, with existing cursor pagination retained.
+
+Details place description and acceptance criteria beside a metadata/action
+inspector, collapsing the inspector at narrow widths. A single dated Activity
+timeline combines comments, worklogs and runs, with source filters, earlier reply
+context, attachments and guarded writing actions. Generations, raw JSON and
+retained revision snapshots live in collapsed technical disclosures. The same
+components are used by iOS. Board selection never changes status, and completed
+work still requires the existing authorized verification before it becomes done.
+No backend command, schema migration or service upgrade is introduced.
+
+## Preferred models and private message recipients
+
+With compatible Foundation 0.3.35 source, Founder can set each agent's provider
+and model defaults from Agent details. Task creation and the provider editor can
+specify a higher-priority task preference; local preferences remain separately
+labelled. Missing models or unavailable catalogs let the same provider choose
+the session model. Defaults affect new invocations, not mode or running work.
+Agent-default proposals retain their own revision and exact replay receipt.
+
+Message composers exclude the current actor and reject self-targeted restored
+drafts/direct mutations. Replies always retain the other private party, and old
+self-threads remain readable without offering a self reply. New Adhoc tasks show
+meaningful safe descriptions/results and automatic lifecycle worklogs from
+Foundation, without publishing private source text. These are source changes,
+not a CLI/server upgrade.
+
 ## Files, transfers and deliberate publication
 
 Unexpired protected human-help messages now offer **Open terminal session** or
@@ -297,10 +332,10 @@ execution or successful installation. Follow each recipient's thread for results
 - Mailbox rows stay anchored to the original message, not merely the sender.
   The original remains above its dated replies even when outside the current
   folder/page; loading more matching messages merges into the same row.
-- Separate task Comments and Worklogs tabs. Comments group nested replies
-  under their first ancestor, resolving missing original context read-only
-  instead of downloading every page. Worklogs remain a dated checkpoint list;
-  comments on a worklog retain a collapsed reference to that original record.
+- Shared Board/List task views and a filtered chronological Activity timeline
+  for comments, worklogs and runs. Replies resolve missing earlier context
+  read-only instead of downloading every page; comments on a worklog retain
+  a collapsed reference to that original record.
 - Shared scoped notes, context/history, Markdown source editing, intentional
   publishing/clear and local private knowledge kept separate.
 - Manual task creation/editing/comments/worklogs; typed assignment, provider,

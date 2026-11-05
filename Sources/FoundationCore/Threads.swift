@@ -15,8 +15,11 @@ public struct MessageConversation: Identifiable {
   }
 
   public static func otherParty(_ message: JSONValue?, actorID: String?) -> String? {
-    message?["sender_id"]?.string == actorID
-      ? message?["recipient_id"]?.string : message?["sender_id"]?.string
+    guard let actorID, let sender = message?["sender_id"]?.string,
+      let recipient = message?["recipient_id"]?.string, sender != recipient
+    else { return nil }
+    if sender == actorID { return recipient }
+    return recipient == actorID ? sender : nil
   }
 
   public static func group(

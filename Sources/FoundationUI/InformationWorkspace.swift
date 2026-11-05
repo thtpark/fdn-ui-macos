@@ -136,12 +136,20 @@ struct InformationWorkspace: View {
     }
     if query.kind == .preferences {
       ManualButton(
-        title: "Edit reply preferences...", symbol: "slider.horizontal.3", model: model,
+        title: "Edit local defaults...", symbol: "slider.horizontal.3", model: model,
         request: EditorRequest(.preferences, basis: value))
     }
   }
   @ViewBuilder private var extras: some View {
     if section == .providers {
+      if let preferences = model.actor?.raw["preferences"],
+        !(preferences["provider"]?.string ?? "").isEmpty
+      {
+        WorkspaceCard {
+          Text("Founder defaults take priority over local defaults").font(.headline)
+          JSONInspector(value: preferences, title: "Agent defaults for new sessions")
+        }
+      }
       WorkspaceCard {
         Text("Check actual provider readiness").font(.headline)
         Text(
@@ -264,7 +272,7 @@ struct InformationWorkspace: View {
     case .mentions: "Your pending mentions"
     case .workspaces: "Local workspace bindings"
     case .inventory: "Saved computer inventory"
-    case .preferences: "Configured reply preferences"
+    case .preferences: "Local defaults (used when Founder defaults are unset)"
     case .sessions: "Your visible sessions"
     case .grants: "Visible assistance grants"
     case .screens: "Configured screen profiles"

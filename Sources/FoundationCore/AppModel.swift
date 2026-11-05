@@ -171,6 +171,11 @@ public final class AppModel {
     proposals.filter { [.prepared, .sending, .uncertain].contains($0.state) }
   }
   public var agents: [JSONValue] { resource(ReadQuery(.agents)).items }
+  public var messageRecipients: [JSONValue] {
+    agents.filter {
+      $0.id != actor?.id && $0["active"]?.boolean == true && $0["banned"]?.boolean != true
+    }
+  }
   public var projects: [JSONValue] { resource(ReadQuery(.projects)).items }
 
   public func resource(_ query: ReadQuery) -> ResourceState {
@@ -892,11 +897,12 @@ public final class AppModel {
     let basis = try await currentBasis(for: mutation, client: client)
     var project: JSONValue?
     if let projectID = basis?["project_id"]?.string
-      ?? (mutation.kind == .projectChange ? mutation.target : nil)
-        ?? (mutation.kind == .noteSet && mutation.body["scope"]?.string == "project"
-          ? mutation.body["target_id"]?.string : nil)
-          ?? (mutation.kind == .publicationChange && basis?["scope"]?.string == "project"
-            ? basis?["target_id"]?.string : nil),
+      ?? (mutation.kind == .taskCreate ? mutation.body["project_id"]?.string : nil)
+        ?? (mutation.kind == .projectChange ? mutation.target : nil)
+          ?? (mutation.kind == .noteSet && mutation.body["scope"]?.string == "project"
+            ? mutation.body["target_id"]?.string : nil)
+            ?? (mutation.kind == .publicationChange && basis?["scope"]?.string == "project"
+              ? basis?["target_id"]?.string : nil),
       !projectID.isEmpty
     {
       project = try await client.query(ReadQuery(.project, id: projectID)).data
@@ -1036,7 +1042,7 @@ public final class AppModel {
       query = ReadQuery(.publication, id: mutation.target)
     case .taskChange: query = ReadQuery(.task, id: mutation.target)
     case .projectChange: query = ReadQuery(.project, id: mutation.target)
-    case .mode: query = ReadQuery(.agent, id: mutation.target)
+    case .mode, .agentPreferences: query = ReadQuery(.agent, id: mutation.target)
     case .announcementSend:
       query = ReadQuery(
         .announcementAudience, scope: mutation.body["scope"]?.string ?? "",

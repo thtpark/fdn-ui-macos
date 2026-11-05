@@ -175,32 +175,37 @@ not interface copy.
 
 See [task-detail mockup](designs/task-detail.svg).
 
-List:
+List and Board:
 
-- "Assigned to me", project, assignee, exact status, archived, priority filters.
-- Search is "Filter loaded tasks" until a supported server search exists.
-- Load more retains its cursor/filter binding and identifies incomplete results.
-- Optional sortable columns are a presentation of loaded data, not a claim of
-  a globally sorted server search.
+- A compact toolbar contains project, any assignee (including Me), exact status,
+  and locally saved named filters. The saved-filter menu also controls archives.
+- Board lanes separate Backlog (draft/backlogged), To Do, In Progress (including
+  paused), Awaiting Verification (completed), Done, and other closed outcomes.
+  Unknown future statuses remain visible in Other, never treated as accepted.
+- Compact rows show title, actual task ID/issue key, project, assignee, numeric
+  priority and updated time. Wide lists use a single-line arrangement.
+- Search is "Search loaded tasks" until supported server search exists.
+  Updated-time ordering and lane counts describe loaded data only.
+- Load more retains its cursor/filter binding; view switching does not write
+  task state or replace the selected issue.
 
 Detail:
 
-- Title, project, status, priority, importance, assignee/provider/model.
-- Tabs: Overview, Comments, Worklogs, Runs & result, History, Technical details.
-- Overview includes **all** instructions and acceptance criteria, parent/
-  repetitive information, workspace reference, policy, approvals/readiness,
-  blockers/questions, spec/result generations, revision, archive state and
-  relevant timestamps. Private paths are local details, never a shared summary.
-- Comments display one conversation per original comment, with chronological
-  replies, authors, mentions, generations and timestamps. Resolve earlier
-  ancestors through `discussion show`, not by downloading every page.
-- Worklogs are a separate dated checkpoint list, never interleaved with comment
-  rows. Comments on a worklog remain comment threads with a collapsed context
-  reference back to Worklogs.
-- Runs show execution versus verification, actual actor/provider, attempts,
-  stopped/result evidence, and uncertainty.
-- History states "Latest three retained snapshots", with actor/action/reason.
-- Technical details expose applicable fields without raw keys/tokens/journals.
+- Title and real issue key lead the detail. Description, full acceptance
+  criteria and result evidence occupy the central column.
+- A separate inspector contains project, state, priority, importance,
+  assignee/provider/model, workspace, parent/repetitive context, timestamps and
+  guarded typed actions. Narrow windows collapse it into Details & actions.
+- Activity merges loaded comments, worklogs and runs in descending timestamp
+  order, with All activity / Comments / Worklogs / Runs filters.
+- Replies retain collapsed parent context, resolved through `discussion show`
+  rather than downloading every page. Attachments and creator-only comment
+  editing remain available; worklogs retain their comment action.
+- Runs distinguish execution/recovery/verification, actor, state, decision,
+  summary and evidence. Complete records are technically disclosed.
+- Revision history lazily loads the retained snapshots with actor/action/reason.
+  Technical details hold generations, revisions and redacted raw JSON, including
+  policy, readiness, blockers and archive fields. Private paths stay local.
 
 Manual editing uses a sheet with title, full instructions, acceptance criteria,
 priority, importance, reason, and the reviewed revision. Edit does not contain
@@ -212,13 +217,13 @@ ordinary status transitions, readiness, and verification for eligible actors.
 No drag-and-drop or checkbox can create in-progress, completed, or done.
 Accept/rework must show the exact specification/result and independent policy.
 
-The Comments tab has Start a thread, per-comment Reply and creator-only Edit
+The Comments activity filter has Add comment, per-comment Reply and creator-only Edit
 actions, using the native multiline editor sheet.
 Mention suggestions insert supported `@{Name}` / stable-ID syntax; ambiguous
 names resolve through the supported command behavior, never a guessed actor.
 Editing comments is creator-only with an explicit current revision.
-The Worklogs tab has Add worklog; publication is intentional and never copies
-a terminal transcript. Both tabs retain the existing shared CLI pagination,
+The Worklogs activity filter has Add worklog; publication is intentional and never copies
+a terminal transcript. All filters retain the existing shared CLI pagination,
 label loaded scope honestly and preserve all current-revision checks.
 
 ## 5. Inbox and conversations

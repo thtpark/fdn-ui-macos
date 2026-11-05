@@ -55,7 +55,8 @@ final class AppModelTests: XCTestCase {
     Mutation(
       .messageSend,
       body: .object([
-        "recipient_id": .string(PreviewIDs.mira), "body": .string("An intentional fixture message"),
+        "recipient_id": .string(PreviewIDs.atlas),
+        "body": .string("An intentional fixture message"),
         "origin": .string("human"), "kind": .string("direct"), "response_requested": .bool(false),
       ]))
   }
@@ -65,6 +66,8 @@ final class AppModelTests: XCTestCase {
     await app.connect()
     XCTAssertTrue(app.connected)
     XCTAssertTrue(app.manualAvailable)
+    XCTAssertFalse(app.messageRecipients.contains { $0.id == app.actor?.id })
+    XCTAssertTrue(app.messageRecipients.allSatisfy { $0["active"]?.boolean == true })
     let message = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
     let id = try XCTUnwrap(message.id)
     await app.load(ReadQuery(.message, id: id))
@@ -101,8 +104,8 @@ final class AppModelTests: XCTestCase {
     let transport = LostAcknowledgementCLI()
     let app = model(client: transport)
     await app.connect()
-    let inbox = ReadQuery(.inbox, limit: 200)
-    let initial = try await transport.query(inbox).data["items"]?.array?.count
+    let sent = ReadQuery(.messageHistory, folder: "sent", limit: 200)
+    let initial = try await transport.query(sent).data["items"]?.array?.count
     do {
       _ = try await app.perform(directMessage)
       XCTFail("Expected an unknown outcome")
@@ -116,9 +119,9 @@ final class AppModelTests: XCTestCase {
       _ = try await app.perform(directMessage)
       XCTFail("An uncertain action must not get a replacement operation.")
     } catch { XCTAssertEqual((error as? CLIFailure)?.code, "prerequisite") }
-    let before = try await transport.query(inbox).data["items"]?.array?.count
+    let before = try await transport.query(sent).data["items"]?.array?.count
     try await app.replay(proposal)
-    let after = try await transport.query(inbox).data["items"]?.array?.count
+    let after = try await transport.query(sent).data["items"]?.array?.count
     let operations = await transport.operations
     XCTAssertEqual(before, try XCTUnwrap(initial) + 1)
     XCTAssertEqual(before, after)

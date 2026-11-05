@@ -40,7 +40,7 @@ public enum EditorKind: String, Codable, Sendable {
     case .projectEdit: "Edit project"
     case .status: "Edit public status"
     case .mode: "Automation mode"
-    case .preferences: "Reply preferences"
+    case .preferences: "Provider & model defaults"
     case .mention: "Update mention"
     case .workspaceBind: "Authorize workspace"
     case .workspaceEnable: "Enable workspace tools"
@@ -91,6 +91,12 @@ public struct EditorRequest: Identifiable, Codable, Sendable {
     self.target = target
     self.basis = basis
   }
+  public var reviewedRevision: Int64? {
+    if kind == .preferences && !target.isEmpty {
+      return basis?["preferences"]?["revision"]?.integer ?? 1
+    }
+    return basis?["revision"]?.integer
+  }
   public var draftKey: String { kind.rawValue + ":" + target + ":" + (basis?.id ?? "") }
 }
 
@@ -139,8 +145,10 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     allowProjectEdits = basis?["allow_project_edits"]?.boolean ?? false
     project = basis?["project_id"]?.string ?? ""
     assignee = basis?["assignee_id"]?.string ?? ""
-    provider = basis?["provider"]?.string ?? "copilot"
-    model = basis?["model"]?.string ?? ""
+    let remotePreferences = request.kind == .preferences && !request.target.isEmpty
+    let preferenceBasis = remotePreferences ? basis?["preferences"] : basis
+    provider = preferenceBasis?["provider"]?.string ?? (remotePreferences ? "" : "copilot")
+    model = preferenceBasis?["model"]?.string ?? ""
     priority = Int(basis?["priority"]?.integer ?? 2)
     importance = Int(basis?["importance"]?.integer ?? 2)
     name = basis?["name"]?.string ?? ""
@@ -148,10 +156,9 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     selected = basis?["selected"]?.boolean ?? false
     archived = basis?["archived"]?.boolean ?? false
     switch request.kind {
+    case .taskCreate: provider = ""
     case .reply:
-      recipient =
-        basis?["sender_id"]?.string == actorID
-        ? basis?["recipient_id"]?.string ?? "" : basis?["sender_id"]?.string ?? ""
+      recipient = MessageConversation.otherParty(basis, actorID: actorID) ?? ""
     case .mode: choice = basis?["mode"]?.string == "manual" ? "ai" : "manual"
     case .taskStatus:
       choice = Self.ordinaryStatuses(from: basis?["status"]?.string ?? "").first ?? ""
@@ -159,6 +166,13 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     case .messageReceipt, .mention: choice = "handled"
     case .requestReport: choice = "deferred"
     default: break
+    }
+  }
+
+  public mutating func selectProvider(_ value: String) {
+    if provider != value {
+      provider = value
+      model = ""
     }
   }
 
@@ -173,7 +187,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   }
 
   public func mutation(for request: EditorRequest) throws -> Mutation {
-    let revision = request.basis?["revision"]?.integer
+    let revision = request.reviewedRevision
     func text(_ value: String, _ label: String, maximum: Int, required: Bool = true) throws {
       guard value.utf8.count <= maximum, !value.contains("\0"),
         !required || !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -225,6 +239,10 @@ public struct EditorDraft: Codable, Hashable, Sendable {
       if request.kind == .taskCreate {
         try text(project, "Project", maximum: 128)
         fields["project_id"] = .string(project)
+        if !provider.isEmpty || !model.isEmpty {
+          fields["provider"] = .string(provider)
+          fields["model"] = .string(model)
+        }
         result = Mutation(.taskCreate, body: .object(fields))
       } else {
         if (attachmentIDs ?? []) == (request.basis?["attachments"]?.array?.compactMap(\.id) ?? []) {
@@ -368,8 +386,17 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         .mode, target: request.target,
         body: .object(["mode": .string(choice), "reason": .string(reason)]), revision: revision)
     case .preferences:
-      result = Mutation(
-        .preferences, body: .object(["provider": .string(provider), "model": .string(model)]))
+      if request.target.isEmpty {
+        result = Mutation(
+          .preferences, body: .object(["provider": .string(provider), "model": .string(model)]))
+      } else {
+        try text(reason, "Reason", maximum: 8192)
+        result = Mutation(
+          .agentPreferences, target: request.target,
+          body: .object([
+            "provider": .string(provider), "model": .string(model), "reason": .string(reason),
+          ]), revision: revision)
+      }
     case .mention:
       guard let generation = request.basis?["generation"]?.integer else {
         throw CLIFailure.invalid("Read the exact mention body generation first.")

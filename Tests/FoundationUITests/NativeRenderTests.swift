@@ -35,8 +35,10 @@ final class NativeRenderTests: XCTestCase {
       WorkspaceCard {
         AttachmentContent(model: model, record: .object(["body": .string(body)]))
       }.padding(24), name: "markdown-message-populated", width: 720, height: 650)
-    for expected in ["File analysis", "The document is ready", "First finding", "Second finding",
-      "Verify the source", "Tool", "State", "Parser", "Ready", "indented line"] {
+    for expected in [
+      "File analysis", "The document is ready", "First finding", "Second finding",
+      "Verify the source", "Tool", "State", "Parser", "Ready", "indented line",
+    ] {
       XCTAssertTrue(text.contains(expected), text)
     }
     XCTAssertFalse(text.contains("**"), text)
@@ -49,10 +51,14 @@ final class NativeRenderTests: XCTestCase {
     XCTAssertTrue(plain.contains("Second line"), plain)
     XCTAssertTrue(plain.contains("A separate paragraph"), plain)
     _ = NSApplication.shared
-    let single = NSHostingView(rootView: MarkdownContent("First line Second line").frame(width: 500))
-      .fittingSize.height
-    let multiline = NSHostingView(rootView: MarkdownContent("First line\nSecond line").frame(width: 500))
-      .fittingSize.height
+    let single = NSHostingView(
+      rootView: MarkdownContent("First line Second line").frame(width: 500)
+    )
+    .fittingSize.height
+    let multiline = NSHostingView(
+      rootView: MarkdownContent("First line\nSecond line").frame(width: 500)
+    )
+    .fittingSize.height
     XCTAssertGreaterThan(multiline, single + 10)
   }
 
@@ -70,7 +76,8 @@ final class NativeRenderTests: XCTestCase {
         AttachmentContent(
           model: model,
           record: .object([
-            "body": .string("![Private image](foundation-file://file_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)")
+            "body": .string(
+              "![Private image](foundation-file://file_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)")
           ]))
       }.padding(24), name: "markdown-message-attachment-error", width: 760, height: 260)
     XCTAssertTrue(error.contains("authorized attachments"), error)
@@ -158,6 +165,119 @@ final class NativeRenderTests: XCTestCase {
     XCTAssertGreaterThan(described, omitted + 15)
   }
 
+  func testTaskRowsShowIssueMetadataInCompactAndWideLayouts() async throws {
+    let task = JSONValue.object([
+      "id": .string("task-review"), "title": .string("Review the release"),
+      "status": .string("completed"), "priority": .integer(4),
+      "updated_at": .integer(Int64(Date().timeIntervalSince1970) - 120),
+    ])
+    for width: CGFloat in [360, 1100] {
+      let text = try await render(
+        TaskIssueRow(task: task, project: "Orion", assignee: "Atlas").padding(16),
+        name: "task-row-\(Int(width))", width: width, height: 180)
+      for expected in ["task-review", "Review the release", "Orion", "Atlas", "P4", "Awaiting"] {
+        XCTAssertTrue(text.contains(expected), text)
+      }
+      XCTAssertFalse(text.contains("Done"), text)
+    }
+    var undated = try XCTUnwrap(task.object)
+    undated.removeValue(forKey: "updated_at")
+    let text = try await render(
+      TaskIssueRow(task: .object(undated), project: "Orion", assignee: "Atlas").padding(16),
+      name: "task-row-missing-update", width: 1100, height: 180)
+    XCTAssertTrue(text.contains("No update time"), text)
+  }
+
+  func testTaskBoardRendersBacklogVerificationAndDoneAsSeparateLanes() async throws {
+    let tasks: [JSONValue] = [
+      ("backlog-issue", "Backlog item", "backlogged"),
+      ("review-issue", "Verification item", "completed"),
+      ("accepted-issue", "Accepted item", "done"),
+    ].map { id, title, status in
+      .object([
+        "id": .string(id), "title": .string(title), "status": .string(status),
+        "priority": .integer(2), "updated_at": .integer(Int64(Date().timeIntervalSince1970)),
+      ])
+    }
+    let text = try await render(
+      TaskBoardView(tasks: tasks) { task in
+        TaskIssueRow(task: task, project: "Orion", assignee: "Atlas")
+      }, name: "task-board-separated-lanes", width: 1440, height: 620)
+    for expected in [
+      "Backlog", "To Do", "In Progress", "Awaiting Verification", "Done",
+      "Backlog item", "Verification item", "Accepted item",
+    ] {
+      XCTAssertTrue(text.contains(expected), text)
+    }
+  }
+
+  func testTaskDetailsUseAnInspectorAndKeepTechnicalGenerationsCollapsed() async throws {
+    let model = AppModel(preview: true)
+    let id = "task_fixture"
+    model.resource(ReadQuery(.task, id: id)).value = .object([
+      "id": .string(id), "title": .string("Review the release"), "status": .string("completed"),
+      "description": .string("A focused description."),
+      "acceptance_criteria": .string("A clear acceptance criterion."),
+      "priority": .integer(2), "importance": .integer(2), "spec_generation": .integer(7),
+      "result_generation": .integer(2), "revision": .integer(12),
+    ])
+    model.resource(ReadQuery(.discussion, id: id)).value = .object(["items": .array([])])
+    model.resource(ReadQuery(.runs, id: id)).value = .array([])
+    let wide = try await render(
+      TaskDetailContent(
+        model: model, id: id, activityFilter: .constant(.all), actionsEnabled: false),
+      name: "task-two-column-inspector", width: 1000, height: 960)
+    for expected in [
+      "Description", "Acceptance criteria", "A focused description", "Details",
+      "Assignee", "Priority", "Activity", "All activity", "Revision history", "Technical details",
+    ] {
+      XCTAssertTrue(wide.contains(expected), wide)
+    }
+    XCTAssertFalse(wide.contains("Specification generation"), wide)
+    XCTAssertFalse(wide.contains("spec_generation"), wide)
+    let narrow = try await render(
+      TaskDetailContent(
+        model: model, id: id, activityFilter: .constant(.all), actionsEnabled: false),
+      name: "task-compact-inspector", width: 390, height: 850)
+    XCTAssertTrue(narrow.contains("Details & actions"), narrow)
+    XCTAssertTrue(narrow.contains("A focused description"), narrow)
+    XCTAssertFalse(narrow.contains("Provider default"), narrow)
+  }
+
+  func testTaskTimelineRendersCombinedAndFilteredActivity() async throws {
+    let model = AppModel(preview: true)
+    let id = "task_activity_fixture"
+    let now = Int64(Date().timeIntervalSince1970)
+    model.resource(ReadQuery(.discussion, id: id)).value = .object([
+      "items": .array([
+        .object([
+          "id": .string("comment_fixture"), "task_id": .string(id), "kind": .string("comment"),
+          "body": .string("A comment entry."), "created_at": .integer(now - 30),
+        ]),
+        .object([
+          "id": .string("worklog_fixture"), "task_id": .string(id), "kind": .string("worklog"),
+          "body": .string("A worklog entry."), "created_at": .integer(now - 20),
+        ]),
+      ])
+    ])
+    model.resource(ReadQuery(.runs, id: id)).value = .array([
+      .object([
+        "id": .string("run_fixture"), "task_id": .string(id), "state": .string("completed"),
+        "summary": .string("A run entry."), "started_at": .integer(now - 10),
+      ])
+    ])
+    for filter in [TaskActivityFilter.all, .worklogs] {
+      let text = try await render(
+        TaskActivityTimeline(
+          model: model, taskID: id, task: .object(["id": .string(id)]),
+          filter: .constant(filter), actionsEnabled: false
+        ).padding(20), name: "task-timeline-\(filter.id)", width: 700, height: 900)
+      XCTAssertTrue(text.contains("A worklog entry"), text)
+      XCTAssertEqual(text.contains("A comment entry"), filter == .all, text)
+      XCTAssertEqual(text.contains("A run entry"), filter == .all, text)
+    }
+  }
+
   func testNativeEmptyAndErrorScreensDoNotConfuseFailureWithEmptyData() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "FoundationStateRender-\(UUID().uuidString)")
@@ -178,8 +298,8 @@ final class NativeRenderTests: XCTestCase {
     let empty = try await render(
       WorkspaceView(model: model).environment(\.scenePhase, .active),
       name: "tasks-empty", width: 1440, height: 960)
-    XCTAssertTrue(empty.contains("No loaded tasks match these filters"), empty)
-    XCTAssertTrue(empty.contains("Choose a task"), empty)
+    XCTAssertTrue(empty.contains("No matching tasks"), empty)
+    XCTAssertFalse(empty.contains("Choose a task"), empty)
 
     let missing = "task_00000000000000000000000000000000"
     model.selectedTaskID = missing

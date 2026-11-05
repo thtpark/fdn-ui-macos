@@ -204,7 +204,10 @@ public struct ReadQuery: Codable, Hashable, Sendable {
         data["terminal_id"]?.string != nil, data["screen_id"]?.string != nil,
         (data["selection_revision"]?.integer ?? -1) >= 0,
         (data["server_observed_at"]?.integer ?? 0) > 0
-      else { throw CLIFailure.protocolError("Sharing lacks the selected target/resource and server observation.") }
+      else {
+        throw CLIFailure.protocolError(
+          "Sharing lacks the selected target/resource and server observation.")
+      }
     }
     if kind == .environment {
       guard data["agent_id"]?.string == id, data["computers"]?.array != nil,
@@ -358,13 +361,15 @@ public struct Mutation: Codable, Hashable, Sendable {
     case taskCreate, taskChange, commentAdd, commentEdit, worklog, messageSend, messageRead,
       messageReceipt
     case projectCreate, projectChange, noteSet, knowledgePut, status, mode, preferences,
+      agentPreferences,
       mentionAcknowledge, requestReport
     case workspaceBind, workspaceEnable, workspaceDisable
     case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
     case announcementSend
     case fileBegin, filePutChunk, fileFinalize, filePublish, fileGrant, fileDelete, fileDownloaded
     case publicationCreate, publicationChange
-    case sharingOpen, sharingSelect, sharingApprove, sharingRevoke, sharingInput, sharingReleaseInput
+    case sharingOpen, sharingSelect, sharingApprove, sharingRevoke, sharingInput,
+      sharingReleaseInput
   }
   public let kind: Kind
   public let target: String
@@ -390,8 +395,15 @@ public struct Mutation: Codable, Hashable, Sendable {
     ].contains(
       kind)
   }
-  public var requiresProtectedTerminal: Bool { [.agentAdd, .assistanceOpen, .sharingOpen].contains(kind) }
-  public var isSharing: Bool { [.sharingOpen, .sharingSelect, .sharingApprove, .sharingRevoke, .sharingInput, .sharingReleaseInput].contains(kind) }
+  public var requiresProtectedTerminal: Bool {
+    [.agentAdd, .assistanceOpen, .sharingOpen].contains(kind)
+  }
+  public var isSharing: Bool {
+    [
+      .sharingOpen, .sharingSelect, .sharingApprove, .sharingRevoke, .sharingInput,
+      .sharingReleaseInput,
+    ].contains(kind)
+  }
   public var isPause: Bool { kind == .mode && body["mode"]?.string == "manual" }
 
   public func arguments() throws -> [String] {
@@ -419,7 +431,8 @@ public struct Mutation: Codable, Hashable, Sendable {
       var args = ["share", "open", target, "--mode", body["mode"]?.string ?? ""]
       if let grant = body["grant_id"]?.string, !grant.isEmpty { args += ["--grant", grant] }
       if body["mode"]?.string == "vnc" {
-        guard let assets = body["assets_dir"]?.string, assets.hasPrefix("/"), !assets.contains("\0") else {
+        guard let assets = body["assets_dir"]?.string, assets.hasPrefix("/"), !assets.contains("\0")
+        else {
           throw CLIFailure.invalid("Bundled trusted VNC viewer assets are required.")
         }
         args += ["--viewer", "browser", "--listen", "127.0.0.1:0", "--assets-dir", assets]
@@ -479,8 +492,11 @@ public struct Mutation: Codable, Hashable, Sendable {
       guard !target.isEmpty, !target.hasPrefix("-"), !target.contains("\0"),
         ["tmux", "vnc"].contains(body["mode"]?.string ?? ""),
         let provider = body["provider"]?.string,
-        ["codex", "copilot"].contains(provider) || (provider.isEmpty && body["purpose"]?.string == "terminal")
-      else { throw CLIFailure.invalid("Select an active assistance grant and exact purpose/provider.") }
+        ["codex", "copilot"].contains(provider)
+          || (provider.isEmpty && body["purpose"]?.string == "terminal")
+      else {
+        throw CLIFailure.invalid("Select an active assistance grant and exact purpose/provider.")
+      }
       var args = ["assistance", "open", target, "--ttl", "300"]
       if !provider.isEmpty { args += ["--provider", provider] }
       if let help = body["help_message_id"]?.string {
@@ -529,6 +545,9 @@ public struct Mutation: Codable, Hashable, Sendable {
       prefix = ["agent", "mode"]
       needsTarget = true
     case .preferences: prefix = ["preferences", "set"]
+    case .agentPreferences:
+      prefix = ["agent", "preferences"]
+      needsTarget = true
     case .mentionAcknowledge:
       prefix = ["mention", "acknowledge"]
       needsTarget = true
@@ -560,7 +579,9 @@ public struct Mutation: Codable, Hashable, Sendable {
       guard let localFilePath, localFilePath.hasPrefix("/"),
         !localFilePath.contains("\0"), !localFilePath.contains("\n"),
         !localFilePath.contains("\r")
-      else { throw CLIFailure.invalid("A verified receiver-local file is required before receipt.") }
+      else {
+        throw CLIFailure.invalid("A verified receiver-local file is required before receipt.")
+      }
       localArguments = ["--path", localFilePath]
     } else if localFilePath != nil {
       throw CLIFailure.invalid("Local download evidence is only valid for a file receipt.")
@@ -582,14 +603,21 @@ public struct Mutation: Codable, Hashable, Sendable {
         let target = body["target_id"]?.string, !target.isEmpty, requester != target,
         ["tmux", "vnc", "both"].contains(body["mode"]?.string ?? ""),
         let duration = body["duration_seconds"]?.integer, (1...86400).contains(duration),
-        let reason = body["reason"]?.string, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      else { throw CLIFailure.invalid("Review the exact delegate/target and a fixed 1-86400 second approval.") }
+        let reason = body["reason"]?.string,
+        !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else {
+        throw CLIFailure.invalid(
+          "Review the exact delegate/target and a fixed 1-86400 second approval.")
+      }
     }
     if kind == .sharingSelect {
       guard ["tmux", "vnc"].contains(body["mode"]?.string ?? ""),
         let id = body["resource_id"]?.string, !id.isEmpty,
-        let reason = body["reason"]?.string, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      else { throw CLIFailure.invalid("Choose an existing resource and an intentional selection reason.") }
+        let reason = body["reason"]?.string,
+        !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else {
+        throw CLIFailure.invalid("Choose an existing resource and an intentional selection reason.")
+      }
     }
     if kind == .announcementSend {
       guard ["global", "project"].contains(body["scope"]?.string ?? ""),
@@ -606,9 +634,10 @@ public struct Mutation: Codable, Hashable, Sendable {
       }
     }
     if [.signInRequest, .assistanceGrant].contains(kind) {
-      guard (kind == .assistanceGrant && body["purpose"]?.string == "terminal"
-        ? (body["provider"]?.string ?? "").isEmpty
-        : ["codex", "copilot"].contains(body["provider"]?.string ?? "")),
+      guard
+        kind == .assistanceGrant && body["purpose"]?.string == "terminal"
+          ? (body["provider"]?.string ?? "").isEmpty
+          : ["codex", "copilot"].contains(body["provider"]?.string ?? ""),
         let reason = body["reason"]?.string,
         !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         reason.utf8.count <= 8192, !reason.contains("\0")
@@ -625,7 +654,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     }
     let needsRevision: [Kind] = [
       .taskChange, .commentEdit, .messageReceipt, .projectChange, .noteSet, .mode, .requestReport,
-      .sessionClose, .assistanceRevoke,
+      .sessionClose, .assistanceRevoke, .agentPreferences,
       .sharingSelect, .sharingRevoke, .sharingInput, .sharingReleaseInput,
     ]
     if needsRevision.contains(kind), revision == nil {
@@ -661,13 +690,30 @@ public struct Mutation: Codable, Hashable, Sendable {
         throw CLIFailure.invalid("Public status must be one line, up to 160 Unicode characters.")
       }
     }
-    if [.taskChange, .projectChange, .noteSet, .mode, .assistanceRevoke].contains(kind) {
+    if [.taskChange, .projectChange, .noteSet, .mode, .assistanceRevoke, .agentPreferences]
+      .contains(kind)
+    {
       guard let reason = body["reason"]?.string,
         !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         reason.utf8.count <= 8192, !reason.contains("\0")
       else {
         throw CLIFailure.invalid(
           "Provide an intentional nonempty change reason (at most 8,192 UTF-8 bytes).")
+      }
+    }
+    if [.preferences, .agentPreferences].contains(kind)
+      || (kind == .taskCreate && (body["provider"] != nil || body["model"] != nil))
+      || (kind == .taskChange && ["assign", "provider"].contains(body["kind"]?.string ?? ""))
+    {
+      guard let provider = body["provider"]?.string,
+        ["codex", "copilot", ""].contains(provider),
+        kind != .preferences || !provider.isEmpty,
+        let model = body["model"]?.string, model.utf8.count <= 256, !model.contains("\0"),
+        !provider.isEmpty || model.isEmpty
+      else {
+        throw CLIFailure.invalid(
+          "Choose Codex or Copilot for a model preference (up to 256 UTF-8 bytes), or clear both to inherit defaults."
+        )
       }
     }
     if kind == .taskChange {

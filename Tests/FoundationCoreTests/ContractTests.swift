@@ -19,6 +19,100 @@ final class ContractTests: XCTestCase {
     XCTAssertNotNil(state.failure, "Hiding the loader must not suppress a refresh error.")
   }
 
+  func testTaskBoardKeepsBacklogVerificationAndDoneSeparate() {
+    XCTAssertEqual(TaskBoardColumn(status: "draft"), .backlog)
+    XCTAssertEqual(TaskBoardColumn(status: "backlogged"), .backlog)
+    XCTAssertEqual(TaskBoardColumn(status: "todo"), .todo)
+    XCTAssertEqual(TaskBoardColumn(status: "in-progress"), .inProgress)
+    XCTAssertEqual(TaskBoardColumn(status: "paused"), .inProgress)
+    XCTAssertEqual(TaskBoardColumn(status: "completed"), .awaitingVerification)
+    XCTAssertEqual(TaskBoardColumn(status: "done"), .done)
+    XCTAssertEqual(TaskBoardColumn(status: "cancelled"), .closed)
+    XCTAssertEqual(TaskBoardColumn(status: "wont-do"), .closed)
+    XCTAssertEqual(TaskBoardColumn(status: "future-state"), .other)
+    XCTAssertEqual(TaskPresentation.statusLabel("completed"), "Awaiting Verification")
+    XCTAssertNotEqual(TaskPresentation.statusLabel("completed"), "Done")
+  }
+
+  func testTaskTimelineCombinesSourcesWithoutLosingRepliesOrCollidingIDs() {
+    let discussion: [JSONValue] = [
+      .object([
+        "id": .string("shared"), "kind": .string("comment"), "created_at": .integer(10),
+      ]),
+      .object([
+        "id": .string("reply"), "kind": .string("comment"), "parent_id": .string("shared"),
+        "created_at": .integer(30),
+      ]),
+      .object([
+        "id": .string("worklog"), "kind": .string("worklog"), "created_at": .integer(20),
+      ]),
+    ]
+    let runs: [JSONValue] = [
+      .object([
+        "id": .string("shared"), "started_at": .integer(5), "finished_at": .integer(40),
+      ]),
+      .object([
+        "id": .string("active"), "started_at": .integer(35), "finished_at": .integer(0),
+      ]),
+    ]
+    let activity = TaskPresentation.timeline(discussion: discussion, runs: runs)
+    XCTAssertEqual(activity.map(\.timestamp), [40, 35, 30, 20, 10])
+    XCTAssertEqual(Set(activity.map(\.id)).count, 5)
+    XCTAssertEqual(activity[2].record["parent_id"]?.string, "shared")
+    for (filter, count) in [(TaskActivityFilter.comments, 2), (.worklogs, 1), (.runs, 2)] {
+      let filtered = TaskPresentation.timeline(discussion: discussion, runs: runs, filter: filter)
+      XCTAssertEqual(filtered.count, count)
+      XCTAssertTrue(filtered.allSatisfy { $0.kind == filter })
+    }
+    XCTAssertTrue(TaskPresentation.timeline(discussion: [], runs: []).isEmpty)
+  }
+
+  func testTaskTimelineOrderingIsStableForEqualOrMissingTimestamps() {
+    let entries: [JSONValue] = ["b", "a"].map {
+      .object(["id": .string($0), "kind": .string("comment")])
+    }
+    let activity = TaskPresentation.timeline(discussion: entries, runs: [])
+    XCTAssertEqual(activity.map { $0.record.id }, ["a", "b"])
+    XCTAssertEqual(activity.map(\.timestamp), [0, 0])
+  }
+
+  func testTaskFiltersUseExplicitAssigneeAndPreserveBackendArguments() throws {
+    var filters = TaskFilters()
+    filters.project = "project_fixture"
+    filters.status = "completed"
+    filters.assignee = "agent_selected"
+    filters.archived = true
+    XCTAssertEqual(filters.query(actorID: "agent_me").assignee, "agent_me")
+    filters.mine = false
+    XCTAssertEqual(
+      try filters.query(actorID: "agent_me").arguments(),
+      [
+        "task", "list", "--project", "project_fixture", "--assignee", "agent_selected",
+        "--status", "completed", "--include-archived", "--limit", "50",
+      ])
+    let saved = SavedTaskFilter(name: "Review queue", filters: filters)
+    let restored = try JSONDecoder().decode(
+      SavedTaskFilter.self, from: JSONEncoder().encode(saved))
+    XCTAssertEqual(restored, saved)
+    XCTAssertEqual(restored.filters.query(actorID: "another_actor").assignee, "agent_selected")
+    filters.mine = true
+    let mine = try JSONDecoder().decode(TaskFilters.self, from: JSONEncoder().encode(filters))
+    XCTAssertEqual(mine.query(actorID: "another_actor").assignee, "another_actor")
+  }
+
+  func testTaskSearchMatchesIssueKeysAndSortsByUpdatedTime() {
+    var filters = TaskFilters()
+    let tasks: [JSONValue] = [
+      .object(["id": .string("task_b"), "title": .string("Old"), "updated_at": .integer(10)]),
+      .object(["id": .string("task_a"), "title": .string("New"), "updated_at": .integer(20)]),
+    ]
+    XCTAssertEqual(filters.matching(tasks).map(\.id), ["task_a", "task_b"])
+    filters.search = " TASK_B "
+    XCTAssertEqual(filters.matching(tasks).map(\.id), ["task_b"])
+    filters.search = "new"
+    XCTAssertEqual(filters.matching(tasks).map(\.id), ["task_a"])
+  }
+
   func testEditorActionsNameTheirEffectInsteadOfUsingAGenericPublishLabel() {
     let titles: [EditorKind: String] = [
       .message: "Send", .reply: "Send", .taskCreate: "Create task", .taskEdit: "Save changes",

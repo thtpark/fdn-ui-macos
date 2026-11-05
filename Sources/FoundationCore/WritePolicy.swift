@@ -24,7 +24,10 @@ public enum HumanWritePolicy {
     let projectAuthority =
       actor.founder || project?["delegates"]?.array?.contains(.string(actor.id)) == true
     if let revision = mutation.revision {
-      guard let basis, try basis.requiredInteger("revision") == revision else {
+      let basisRevision =
+        mutation.kind == .agentPreferences
+        ? basis?["preferences"]?["revision"]?.integer ?? 1 : basis?["revision"]?.integer
+      guard basis != nil, basisRevision == revision else {
         throw CLIFailure(
           code: "conflict",
           message:
@@ -33,8 +36,15 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
-    case .sharingOpen, .sharingApprove, .sharingRevoke, .sharingSelect, .sharingInput, .sharingReleaseInput:
-      guard actor.founder else { throw denied("Only Founder may operate sharing controls from this human app.") }
+    case .messageSend:
+      guard mutation.body["recipient_id"]?.string != actor.id else {
+        throw CLIFailure.invalid("Messages to yourself are not allowed. Choose another recipient.")
+      }
+    case .sharingOpen, .sharingApprove, .sharingRevoke, .sharingSelect, .sharingInput,
+      .sharingReleaseInput:
+      guard actor.founder else {
+        throw denied("Only Founder may operate sharing controls from this human app.")
+      }
       if mutation.kind == .sharingOpen {
         guard basis?["agent_id"]?.string == mutation.target else {
           throw denied("Sharing must use the exact current selected target resource.")
@@ -86,6 +96,14 @@ public enum HumanWritePolicy {
       }
     case .mode:
       guard actor.founder else { throw denied("Only Founder may change automation mode.") }
+    case .agentPreferences:
+      guard actor.founder else {
+        throw denied("Only Founder may set an agent's default provider and model.")
+      }
+    case .taskCreate:
+      if (mutation.body["provider"]?.string ?? "") != "" && !projectAuthority {
+        throw denied("Task provider/model preferences require current project authority.")
+      }
     case .commentEdit:
       guard basis?["author_id"]?.string == actor.id else {
         throw denied("Only a comment's creator may edit it.")
