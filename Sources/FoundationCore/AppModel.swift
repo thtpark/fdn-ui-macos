@@ -53,6 +53,18 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
   }
 }
 
+public enum AppNotice: Equatable, Sendable {
+  case success(String)
+  case warning(String)
+  case error(String)
+
+  public var message: String {
+    switch self {
+    case .success(let message), .warning(let message), .error(let message): message
+    }
+  }
+}
+
 @MainActor @Observable
 public final class AppModel {
   public var section: WorkspaceSection? = .overview {
@@ -78,7 +90,11 @@ public final class AppModel {
       }
     }
   }
-  public var notice: String?
+  public private(set) var feedback: AppNotice?
+  public var notice: String? {
+    get { feedback?.message }
+    set { feedback = newValue.map { .error($0) } }
+  }
   public var connectionError: String?
   public var watchError: String?
   public var editor: EditorRequest?
@@ -1220,10 +1236,11 @@ public final class AppModel {
     }
     setResource(
       ReadQuery(.file, id: id), response: CLIResponse(data: file, operationID: nil, warnings: []))
-    notice =
+    feedback = .success(
       recipient.isEmpty
-      ? "File uploaded privately. It is shared only when you send or publish an attachment."
-      : "Private transfer finalized. The recipient can receive it immediately; inspect its receipt for delivery and deletion status."
+        ? "File uploaded privately. It is shared only when you send or publish an attachment."
+        : "Private transfer finalized. The recipient can receive it immediately; inspect its receipt for delivery and deletion status."
+    )
     return file
   }
 
@@ -1237,20 +1254,21 @@ public final class AppModel {
     let receipt = transferJournals.first {
       $0.complete && $0.receipt?["file_id"]?.string == attachment.id
     }?.receipt
-    notice = "Download verified and persisted privately; receipt recorded."
+    var message = "Download verified and persisted privately; receipt recorded."
     if !(receipt?["notification_id"]?.string ?? "").isEmpty {
-      notice = (notice ?? "") + " The owner was notified."
+      message += " The owner was notified."
     }
-    notice =
-      (notice ?? "")
-      + (receipt?["content_deleted"]?.boolean == true
-        ? " Private transfer content was deleted." : " Foundation content remains retained.")
+    message +=
+      receipt?["content_deleted"]?.boolean == true
+      ? " Private transfer content was deleted." : " Foundation content remains retained."
+    feedback = .success(message)
     return URL(fileURLWithPath: path)
   }
 
   public func resumeTransfer(_ journal: FileTransferJournal) async throws {
     _ = try await runTransfer(resume: true) { try await $0.resume(journal) }
-    notice = "Exact retained transfer reconciled. No replacement operation was inferred."
+    feedback = .success(
+      "Exact retained transfer reconciled. No replacement operation was inferred.")
   }
 
   public func previewAttachment(_ attachment: FileAttachment) async throws -> URL {
@@ -1300,14 +1318,14 @@ public final class AppModel {
       guard session == dispatchSession else { return proposal }
       proposals = saved
       if notifyOnSuccess {
-        notice =
+        feedback = .success(
           preview
-          ? "Preview action simulated. Nothing was published or executed."
-          : "CLI accepted the action (\(proposal.id)). This is not proof of external completion."
+            ? "Preview action simulated. Nothing was published or executed."
+            : "CLI accepted the action (\(proposal.id)). This is not proof of external completion.")
       }
       if !result.warnings.isEmpty {
         let warnings = "CLI warnings: " + result.warnings.joined(separator: "\n")
-        notice = notifyOnSuccess ? (notice ?? "") + "\n" + warnings : warnings
+        feedback = .warning(notifyOnSuccess ? (notice ?? "") + "\n" + warnings : warnings)
       }
       await refreshCurrent()
       return proposal
