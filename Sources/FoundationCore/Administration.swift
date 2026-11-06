@@ -6,6 +6,7 @@ public struct AgentAdditionDraft: Equatable, Sendable {
   public var user = ""
   public var port = "22"
   public var identityFile = ""
+  public var viaFoundation = false
 
   public init() {}
 
@@ -23,12 +24,12 @@ public struct AgentAdditionDraft: Equatable, Sendable {
         "Provide an agent name, literal IP, existing non-root SSH username, port 1-65535 and an optional absolute key-file path."
       )
     }
-    return Mutation(
-      .agentAdd,
-      body: .object([
-        "name": .string(name), "host": .string(host), "user": .string(user),
-        "port": .integer(Int64(port)), "identity_file": .string(identityFile),
-      ]))
+    var fields: [String: JSONValue] = [
+      "name": .string(name), "host": .string(host), "user": .string(user),
+      "port": .integer(Int64(port)), "identity_file": .string(identityFile),
+    ]
+    if viaFoundation { fields["via_foundation"] = .bool(true) }
+    return Mutation(.agentAdd, body: .object(fields))
   }
 }
 

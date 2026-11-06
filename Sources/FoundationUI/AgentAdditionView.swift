@@ -84,6 +84,14 @@ struct AgentAdditionView: View {
         TextField("SSH port", text: $draft.port).frame(width: 100)
       }
       TextField("Existing SSH username (not root)", text: $draft.user)
+      Toggle("Connect through Foundation", isOn: $draft.viaFoundation)
+        .disabled(!model.availableCommands.contains("agent add-relay"))
+      Text(
+        draft.viaFoundation
+          ? "Foundation must be able to reach this IP and SSH port. Worker SSH authentication and host-key verification stay on this Founder computer; there is no direct-connection fallback."
+          : "This IP and SSH port must be reachable directly from this Founder computer. Foundation-routed SSH requires compatible Foundation 0.3.39 CLI, server and identity proxies."
+      )
+      .font(.callout).foregroundStyle(.secondary)
       HStack {
         TextField("Optional SSH private-key file", text: $draft.identityFile)
         Button("Choose key...") {
@@ -116,6 +124,13 @@ struct AgentAdditionView: View {
     do {
       guard model.actor?.founder == true else {
         throw CLIFailure(code: "permission-denied", message: "Only Founder may add an agent.")
+      }
+      if draft.viaFoundation && !model.availableCommands.contains("agent add-relay") {
+        throw CLIFailure(
+          code: "prerequisite",
+          message:
+            "The selected CLI does not support Foundation-routed SSH. Upgrade it separately; the route will not fall back to direct SSH."
+        )
       }
       let mutation = try draft.mutation()
       try mutation.validate()

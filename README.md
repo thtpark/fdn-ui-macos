@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.7 development source includes Founder SSH onboarding, protected sign-in clients,
+The 0.4.8 development source includes optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
 computer environment monitoring, scoped announcements, deliberate publications
 and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
@@ -149,6 +149,13 @@ does not silently upgrade that CLI or fall back to a shell. New-worker setup
 selects the exact published running-server release and commit, not latest or a
 development build. Publication and live rollout remain separately authorized.
 
+The optional **Connect through Foundation** route requires compatible Foundation
+**0.3.39** CLI, server and identity proxies. Its new typed relay payload changes
+the locked native payload fingerprint, not API/schema/protocol numbers or SQL.
+Upgrade compatible programs together under a separately authorized rollout.
+The option is unavailable when the local CLI lacks `agent add-relay`; older
+direct-add proposals remain unchanged.
+
 The 0.3.10-to-0.3.13 Foundation cutover changes the locked native payload-schema
 fingerprint. Old identity proxies/control receivers cannot communicate with the
 new server merely because API/protocol version numbers remain 2. Coordinate
@@ -270,6 +277,15 @@ Linux needs an existing user manager; macOS needs that user's GUI login domain.
 There is no sudo, OS-account/desktop creation or direct provider install/login.
 New workers start in normal **AI mode** without an implicit pause; their runner
 retains the existing authentication, task, workspace and spending boundaries.
+
+Enable **Connect through Foundation** when the worker IP/SSH port is reachable
+from the Foundation host but not this Founder computer. The native authenticated
+relay carries end-to-end worker SSH; operator keys/passwords stay on Founder,
+and worker host-key checks remain strict. Direct SSH stays the default, with no
+automatic route fallback. The selected route is retained with the exact proposal
+and installation journal; interrupted native stages still require inspection.
+This does not enable sshd forwarding, provide reverse/NAT bootstrap or change
+the worker's need to reach Foundation for normal runtime connections.
 
 Agent details and **Sessions & assistance** offer Founder **Request fresh
 sign-in** with provider, non-secret reason and optional project. The protected

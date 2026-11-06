@@ -107,6 +107,7 @@ final class AdministrationViewTests: XCTestCase {
           printf '%s\\n' '{"ok":true,"data":{"operation_id":"op_pty_fixture","installed":true,"enrolled":true,"connected":true,"mode":"ai"},"warnings":[]}'
           ;;
         *)
+          case " $* " in *" --via-foundation "*) ;; *) exit 7 ;; esac
           test -t 0 && test -t 1 && test -t 2 || exit 6
           printf '%s\\n' 'Fictional protected terminal, no credentials.'
           ;;
@@ -118,6 +119,7 @@ final class AdministrationViewTests: XCTestCase {
     draft.name = "Fixture"
     draft.host = "192.0.2.10"
     draft.user = "worker"
+    draft.viaFoundation = true
     let session = ProtectedTerminalSession()
     let invocation = try ProtectedInvocation(
       settings: .init(executable: executable.path), mutation: draft.mutation(),

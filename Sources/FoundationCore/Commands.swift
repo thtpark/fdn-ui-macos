@@ -484,6 +484,12 @@ public struct Mutation: Codable, Hashable, Sendable {
         }
         args += ["--identity-file", key]
       }
+      if let route = body["via_foundation"] {
+        guard let viaFoundation = route.boolean else {
+          throw CLIFailure.invalid("Choose an explicit direct or Foundation-relayed SSH route.")
+        }
+        if viaFoundation { args.append("--via-foundation") }
+      }
       return args
     case .signInRequest:
       prefix = ["agent", "request-sign-in"]

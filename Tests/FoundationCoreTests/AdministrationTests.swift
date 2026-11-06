@@ -97,6 +97,7 @@ final class AdministrationTests: XCTestCase {
     XCTAssertFalse(invocation.arguments.contains("--non-interactive"))
     XCTAssertTrue(invocation.arguments.contains("agent"))
     XCTAssertTrue(invocation.arguments.contains("add"))
+    XCTAssertFalse(invocation.arguments.contains("--via-foundation"))
     XCTAssertEqual(invocation.operationID, "op_fixture")
     XCTAssertFalse(mutation.exactReplaySupported)
     XCTAssertEqual(
@@ -110,6 +111,29 @@ final class AdministrationTests: XCTestCase {
     draft.host = "192.0.2.1"
     draft.port = "65536"
     XCTAssertThrowsError(try draft.mutation())
+  }
+
+  func testAgentAdditionFoundationRelayIsExplicitAndRetained() throws {
+    var draft = AgentAdditionDraft()
+    draft.name = "RelayAgent"
+    draft.host = "192.0.2.10"
+    draft.user = "worker"
+    draft.viaFoundation = true
+    let mutation = try draft.mutation()
+    XCTAssertEqual(mutation.body["via_foundation"]?.boolean, true)
+    let invocation = try ProtectedInvocation(
+      settings: .init(executable: "/installed/agent-cli"), mutation: mutation,
+      operationID: "add_relay_fixture")
+    XCTAssertEqual(invocation.arguments.filter { $0 == "--via-foundation" }.count, 1)
+    XCTAssertFalse(invocation.arguments.contains("--json"))
+    XCTAssertFalse(invocation.arguments.contains("--non-interactive"))
+    XCTAssertFalse(mutation.exactReplaySupported)
+    var fields = try XCTUnwrap(mutation.body.object)
+    fields["via_foundation"] = .string("true")
+    XCTAssertThrowsError(try Mutation(.agentAdd, body: .object(fields)).validate())
+    draft.viaFoundation = false
+    XCTAssertNil(try draft.mutation().body["via_foundation"])
+    XCTAssertFalse(try draft.mutation().arguments().contains("--via-foundation"))
   }
 
   func testVNCRequiresRealScreenApplicationAndExplicitDesktopFallback() throws {
