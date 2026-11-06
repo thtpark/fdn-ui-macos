@@ -25,7 +25,8 @@ public struct TaskFilterToolbar: View {
           HStack(spacing: 10) { TaskFilterFields(model: model, filters: $filters) }
         }.scrollIndicators(.hidden)
       }
-    }.controlSize(.small).accessibilityIdentifier("task-filter-toolbar")
+    }.controlSize(.small).accessibilityElement(children: .contain)
+      .accessibilityIdentifier("task-filter-toolbar")
   }
 }
 

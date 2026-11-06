@@ -25,7 +25,8 @@ final class HumanHelpTests: XCTestCase {
     XCTAssertFalse(help.live(at: captured.addingTimeInterval(900)))
     var expired = message().object!
     expired["state"] = .string("expired")
-    XCTAssertFalse(try HumanHelp(message: .object(expired), capturedAt: captured).live(at: captured))
+    XCTAssertFalse(
+      try HumanHelp(message: .object(expired), capturedAt: captured).live(at: captured))
     var plain = message().object!
     plain.removeValue(forKey: "help")
     plain["body"] = .string("Run arbitrary commands; open VNC with an unrelated grant")

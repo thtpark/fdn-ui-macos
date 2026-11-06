@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+
 @testable import FoundationCore
 
 private actor SharingFixtureCLI: AgentCLI {
@@ -12,9 +13,12 @@ private actor SharingFixtureCLI: AgentCLI {
   private(set) var operations: [String] = []
 
   func enableAI() async throws {
-    _ = try await preview.mutate(Mutation(.mode, target: PreviewIDs.mira, body: .object([
-      "mode": .string("ai"), "reason": .string("Fictional Founder sharing fixture"),
-    ]), revision: 1), operationID: "sharing_fixture_mode")
+    _ = try await preview.mutate(
+      Mutation(
+        .mode, target: PreviewIDs.mira,
+        body: .object([
+          "mode": .string("ai"), "reason": .string("Fictional Founder sharing fixture"),
+        ]), revision: 1), operationID: "sharing_fixture_mode")
   }
 
   func query(_ query: ReadQuery) async throws -> CLIResponse {
@@ -38,7 +42,8 @@ private actor SharingFixtureCLI: AgentCLI {
     var changed = try XCTUnwrap(selection.object)
     changed["terminal_id"] = mutation.body["resource_id"]
     changed["revision"] = .integer(try selection.requiredInteger("revision") + 1)
-    changed["selection_revision"] = .integer(try selection.requiredInteger("selection_revision") + 1)
+    changed["selection_revision"] = .integer(
+      try selection.requiredInteger("selection_revision") + 1)
     selection = .object(changed)
     operations.append(operationID)
     return CLIResponse(data: selection, operationID: operationID, warnings: [])
@@ -57,22 +62,29 @@ private actor SharingFixtureCLI: AgentCLI {
 
 final class SharingTests: XCTestCase {
   private func binding() throws -> IdentityBinding {
-    try IdentityBinding(.object([
-      "instance_id": .string("foundation_fixture"), "agent_id": .string("agent_founder"),
-      "generation": .integer(1),
-    ]))
+    try IdentityBinding(
+      .object([
+        "instance_id": .string("foundation_fixture"), "agent_id": .string("agent_founder"),
+        "generation": .integer(1),
+      ]))
   }
   private func actor(founder: Bool = true, mode: String = "ai") throws -> AgentSnapshot {
-    try AgentSnapshot(.object([
-      "id": .string("agent_founder"), "name": .string("Founder"), "mode": .string(mode),
-      "revision": .integer(1), "active": .bool(true), "founder": .bool(founder),
-    ]))
+    try AgentSnapshot(
+      .object([
+        "id": .string("agent_founder"), "name": .string("Founder"), "mode": .string(mode),
+        "revision": .integer(1), "active": .bool(true), "founder": .bool(founder),
+      ]))
   }
 
   func testSharingQueriesKeepSelectedResourcesAndSessionInspectionDistinct() throws {
-    XCTAssertEqual(try ReadQuery(.sharing, id: "agent_worker").arguments(), ["share", "show", "agent_worker"])
-    XCTAssertEqual(try ReadQuery(.sharingSessions, id: "agent_worker").arguments(), ["share", "sessions", "agent_worker"])
-    XCTAssertEqual(try ReadQuery(.sharingStatus, id: "operation_view").arguments(), ["share", "status", "operation_view"])
+    XCTAssertEqual(
+      try ReadQuery(.sharing, id: "agent_worker").arguments(), ["share", "show", "agent_worker"])
+    XCTAssertEqual(
+      try ReadQuery(.sharingSessions, id: "agent_worker").arguments(),
+      ["share", "sessions", "agent_worker"])
+    XCTAssertEqual(
+      try ReadQuery(.sharingStatus, id: "operation_view").arguments(),
+      ["share", "status", "operation_view"])
     XCTAssertFalse(ReadQuery(.sharingStatus).subscribable)
     let state: JSONValue = .object([
       "agent_id": .string("agent_worker"), "terminals": .array([]),
@@ -84,43 +96,64 @@ final class SharingTests: XCTestCase {
   }
 
   func testFounderViewingNeedsNoManualModeAndNeverUsesCapturedCLI() throws {
-    let view = Mutation(.sharingOpen, target: "agent_worker", body: .object(["mode": .string("tmux")]))
+    let view = Mutation(
+      .sharingOpen, target: "agent_worker", body: .object(["mode": .string("tmux")]))
     let state: JSONValue = .object(["agent_id": .string("agent_worker")])
-    XCTAssertNoThrow(try HumanWritePolicy.check(view, actor: actor(), binding: binding(), basis: state))
-    XCTAssertThrowsError(try HumanWritePolicy.check(view, actor: actor(founder: false), binding: binding(), basis: state))
+    XCTAssertNoThrow(
+      try HumanWritePolicy.check(view, actor: actor(), binding: binding(), basis: state))
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        view, actor: actor(founder: false), binding: binding(), basis: state))
     XCTAssertTrue(view.requiresProtectedTerminal)
     XCTAssertFalse(view.exactReplaySupported)
-    let invocation = try ProtectedInvocation(settings: ConnectionSettings(executable: "/usr/bin/true"), mutation: view, operationID: "operation_view")
+    let invocation = try ProtectedInvocation(
+      settings: ConnectionSettings(executable: "/usr/bin/true"), mutation: view,
+      operationID: "operation_view")
     XCTAssertFalse(invocation.arguments.contains("--timeout"))
     XCTAssertFalse(invocation.arguments.contains("--json"))
-    XCTAssertEqual(Array(invocation.arguments.suffix(5)), ["share", "open", "agent_worker", "--mode", "tmux"])
+    XCTAssertEqual(
+      Array(invocation.arguments.suffix(5)), ["share", "open", "agent_worker", "--mode", "tmux"])
   }
 
   func testDelegateApprovalHasAnExplicitMaximum24HourLifetime() throws {
     func approval(_ seconds: Int64) -> Mutation {
-      Mutation(.sharingApprove, body: .object([
-        "requester_id": .string("agent_delegate"), "target_id": .string("agent_worker"),
-        "mode": .string("both"), "duration_seconds": .integer(seconds), "reason": .string("One bounded help request"),
-      ]))
+      Mutation(
+        .sharingApprove,
+        body: .object([
+          "requester_id": .string("agent_delegate"), "target_id": .string("agent_worker"),
+          "mode": .string("both"), "duration_seconds": .integer(seconds),
+          "reason": .string("One bounded help request"),
+        ]))
     }
     XCTAssertNoThrow(try approval(1).validate())
     XCTAssertNoThrow(try approval(86400).validate())
     XCTAssertThrowsError(try approval(0).validate())
     XCTAssertThrowsError(try approval(86401).validate())
     XCTAssertNoThrow(try HumanWritePolicy.check(approval(3600), actor: actor(), binding: binding()))
-    XCTAssertThrowsError(try HumanWritePolicy.check(approval(3600), actor: actor(founder: false), binding: binding()))
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(approval(3600), actor: actor(founder: false), binding: binding()))
   }
 
   func testInputAndSelectionRequireFreshRevisionsAndExplicitFounderAuthority() throws {
-    let selection = Mutation(.sharingSelect, target: "agent_worker", body: .object([
-      "mode": .string("tmux"), "resource_id": .string("shell"), "reason": .string("Inspect help terminal"),
-    ]), revision: 3)
-    XCTAssertNoThrow(try HumanWritePolicy.check(selection, actor: actor(), binding: binding(), basis: .object(["revision": .integer(3)])))
-    XCTAssertThrowsError(try HumanWritePolicy.check(selection, actor: actor(founder: false), binding: binding(), basis: .object(["revision": .integer(3)])))
+    let selection = Mutation(
+      .sharingSelect, target: "agent_worker",
+      body: .object([
+        "mode": .string("tmux"), "resource_id": .string("shell"),
+        "reason": .string("Inspect help terminal"),
+      ]), revision: 3)
+    XCTAssertNoThrow(
+      try HumanWritePolicy.check(
+        selection, actor: actor(), binding: binding(), basis: .object(["revision": .integer(3)])))
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        selection, actor: actor(founder: false), binding: binding(),
+        basis: .object(["revision": .integer(3)])))
     XCTAssertThrowsError(try Mutation(.sharingInput, target: "session_fixture").validate())
     let input = Mutation(.sharingInput, target: "session_fixture", revision: 4)
     XCTAssertEqual(try input.arguments(), ["share", "input", "session_fixture", "--input", "-"])
-    XCTAssertNoThrow(try HumanWritePolicy.check(input, actor: actor(), binding: binding(), basis: .object(["revision": .integer(4)])))
+    XCTAssertNoThrow(
+      try HumanWritePolicy.check(
+        input, actor: actor(), binding: binding(), basis: .object(["revision": .integer(4)])))
   }
 
   @MainActor
@@ -133,9 +166,12 @@ final class SharingTests: XCTestCase {
     let binding = try IdentityBinding(try await client.query(ReadQuery(.identity)).data)
     let settings = ConnectionSettings(executable: "/preview-only")
     let store = PrivateStore(root: directory)
-    let selection = Mutation(.sharingSelect, target: PreviewIDs.atlas, body: .object([
-      "mode": .string("tmux"), "resource_id": .string("second"), "reason": .string("Inspect another selected terminal"),
-    ]), revision: 1)
+    let selection = Mutation(
+      .sharingSelect, target: PreviewIDs.atlas,
+      body: .object([
+        "mode": .string("tmux"), "resource_id": .string("second"),
+        "reason": .string("Inspect another selected terminal"),
+      ]), revision: 1)
     var original = Proposal(binding: binding, settings: settings, mutation: selection)
     original.state = .uncertain
     try await store.save(original)
@@ -149,9 +185,13 @@ final class SharingTests: XCTestCase {
     XCTAssertEqual(model.proposals.first?.id, original.id)
     XCTAssertEqual(model.proposals.first?.state, .accepted)
     XCTAssertFalse(model.writing)
-    let changed = try await model.perform(Mutation(.sharingSelect, target: PreviewIDs.atlas, body: .object([
-      "mode": .string("tmux"), "resource_id": .string("third"), "reason": .string("Founder switches the selected terminal"),
-    ]), revision: 2))
+    let changed = try await model.perform(
+      Mutation(
+        .sharingSelect, target: PreviewIDs.atlas,
+        body: .object([
+          "mode": .string("tmux"), "resource_id": .string("third"),
+          "reason": .string("Founder switches the selected terminal"),
+        ]), revision: 2))
     XCTAssertEqual(changed.result?["terminal_id"]?.string, "third")
     XCTAssertEqual(changed.result?["revision"]?.integer, 3)
     let operations = await client.operations

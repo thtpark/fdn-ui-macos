@@ -54,10 +54,13 @@ public struct HumanHelpReview: View {
       Text(original.title).font(.title2.bold())
       if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
       LabeledContent("Target", value: model.name(for: original.target))
-      LabeledContent("Connection", value: original.mode == "vnc" ? "VNC screen" : "Protected tmux terminal")
+      LabeledContent(
+        "Connection", value: original.mode == "vnc" ? "VNC screen" : "Protected tmux terminal")
       LabeledContent("Purpose", value: original.purpose)
       if !original.provider.isEmpty { LabeledContent("Provider", value: original.provider) }
-      if let screen = original.scope["screen_id"]?.string { LabeledContent("Screen", value: screen) }
+      if let screen = original.scope["screen_id"]?.string {
+        LabeledContent("Screen", value: screen)
+      }
       if let application = original.scope["application_id"]?.string {
         LabeledContent("Application", value: application)
       }
@@ -73,7 +76,8 @@ public struct HumanHelpReview: View {
           "No exact active grant exists. Review this scope before authorizing a persistent, revocable grant; opening remains a separate explicit action."
         ).font(.callout).foregroundStyle(.secondary)
         if original.scope["desktop_fallback"]?.boolean == true {
-          Toggle("I explicitly authorize whole-desktop capture for this scope", isOn: $desktopConfirmed)
+          Toggle(
+            "I explicitly authorize whole-desktop capture for this scope", isOn: $desktopConfirmed)
         }
       } else {
         Text("An exact active grant will be reused. This connection lasts at most five minutes.")
@@ -92,8 +96,10 @@ public struct HumanHelpReview: View {
           .disabled(
             busy || model.writing || !(current?.live(at: context.date) ?? false)
               || !model.manualAvailable
-              || (grant == nil && (!model.founderAdministrationAvailable
-                || (original.scope["desktop_fallback"]?.boolean == true && !desktopConfirmed))))
+              || (grant == nil
+                && (!model.founderAdministrationAvailable
+                  || (original.scope["desktop_fallback"]?.boolean == true && !desktopConfirmed)))
+          )
         }
       }
     }
@@ -133,7 +139,8 @@ public struct HumanHelpReview: View {
         let proposal = try await model.perform(
           current.authorization(requester: model.actor?.id ?? ""))
         guard proposal.state == .accepted else {
-          throw CLIFailure.invalid("Assistance authorization is not confirmed; inspect the retained operation.")
+          throw CLIFailure.invalid(
+            "Assistance authorization is not confirmed; inspect the retained operation.")
         }
         try await revalidate()
       }

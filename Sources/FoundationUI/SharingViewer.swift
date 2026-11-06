@@ -14,16 +14,22 @@ struct SharingViewer: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Text("\(model.name(for: target)) / \(mode == "vnc" ? "Screen" : "Terminal")").font(.title2.bold())
+        Text("\(model.name(for: target)) / \(mode == "vnc" ? "Screen" : "Terminal")").font(
+          .title2.bold())
         Spacer()
         if terminal.running {
           Button("Disconnect") { terminal.disconnect() }
         } else {
-          Button("Close") { terminal.erase(); dismiss() }
+          Button("Close") {
+            terminal.erase()
+            dismiss()
+          }
         }
       }
-      Text("View-only during execution. Input is accepted only after Founder requests it and the target acknowledges a task-safe handoff. Closing this viewer does not cancel the task.")
-        .font(.caption).foregroundStyle(.secondary)
+      Text(
+        "View-only during execution. Input is accepted only after Founder requests it and the target acknowledges a task-safe handoff. Closing this viewer does not cancel the task."
+      )
+      .font(.caption).foregroundStyle(.secondary)
       if let failure { ErrorNotice(message: failure) }
       ScrollView {
         ProtectedSessionContent(session: terminal)
@@ -35,7 +41,10 @@ struct SharingViewer: View {
     .interactiveDismissDisabled(terminal.running)
     .task { await open() }
     .onChange(of: model.connected) { _, connected in if !connected { terminal.cancel() } }
-    .onDisappear { terminal.cancel(); terminal.erase() }
+    .onDisappear {
+      terminal.cancel()
+      terminal.erase()
+    }
   }
 
   private func open() async {
@@ -51,7 +60,8 @@ struct SharingViewer: View {
       let settings = model.settings
       let session = terminal
       let proposal = try await model.perform(mutation, notifyOnSuccess: false) { operation in
-        try await session.run(ProtectedInvocation(settings: settings, mutation: mutation, operationID: operation))
+        try await session.run(
+          ProtectedInvocation(settings: settings, mutation: mutation, operationID: operation))
       }
       result = proposal.result
     } catch { failure = error.localizedDescription }

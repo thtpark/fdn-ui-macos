@@ -12,7 +12,8 @@ struct MessageHelpSheet: View {
       SharingViewer(model: model, target: help.target, mode: help.mode)
     } else if let grant {
       AssistanceViewer(
-        model: model, grant: grant, provider: help.provider, helpMessageID: help.id, autoConnect: true)
+        model: model, grant: grant, provider: help.provider, helpMessageID: help.id,
+        autoConnect: true)
     } else {
       HumanHelpReview(model: model, help: help) { _, selected in grant = selected }
         .frame(minWidth: 560, idealWidth: 650, minHeight: 470)

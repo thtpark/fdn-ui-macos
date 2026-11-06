@@ -44,9 +44,12 @@ public struct HumanHelp: Identifiable, Sendable {
   }
 
   public func authorization(requester: String) throws -> Mutation {
-    guard live() else { throw CLIFailure.invalid("This human-help request has expired or resolved.") }
+    guard live() else {
+      throw CLIFailure.invalid("This human-help request has expired or resolved.")
+    }
     guard purpose != "sharing" else {
-      throw CLIFailure.invalid("Founder sharing needs no grant; delegate approval uses the bounded sharing controls.")
+      throw CLIFailure.invalid(
+        "Founder sharing needs no grant; delegate approval uses the bounded sharing controls.")
     }
     var body: [String: JSONValue] = [
       "requester_id": .string(requester), "target_id": .string(target),
@@ -60,7 +63,9 @@ public struct HumanHelp: Identifiable, Sendable {
   }
 
   public func opening(grant: JSONValue, assets: String? = nil) throws -> Mutation {
-    guard live() else { throw CLIFailure.invalid("This human-help request has expired or resolved.") }
+    guard live() else {
+      throw CLIFailure.invalid("This human-help request has expired or resolved.")
+    }
     if purpose == "sharing" {
       var fields: [String: JSONValue] = ["mode": .string(mode)]
       if let assets { fields["assets_dir"] = .string(assets) }

@@ -127,7 +127,8 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     }
     try Task.checkCancellation()
     let query = ReadQuery(
-      invocation.kind == .agentAdd ? .additionStatus : (invocation.kind == .sharingOpen ? .sharingStatus : .assistanceStatus),
+      invocation.kind == .agentAdd
+        ? .additionStatus : (invocation.kind == .sharingOpen ? .sharingStatus : .assistanceStatus),
       id: invocation.operationID)
     let inspection = try Invocation(settings: invocation.settings, command: query.arguments())
     let output = try await NativeProcessRunner().run(inspection, onLine: nil)
@@ -144,7 +145,10 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
         )
       }
     } else {
-      guard (invocation.kind == .sharingOpen ? result.data["target_id"]?.string : result.data["grant_id"]?.string) == invocation.target else {
+      guard
+        (invocation.kind == .sharingOpen
+          ? result.data["target_id"]?.string : result.data["grant_id"]?.string) == invocation.target
+      else {
         throw CLIFailure.protocolError("Viewer inspection belongs to another assistance grant.")
       }
       guard

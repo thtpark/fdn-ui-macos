@@ -86,13 +86,17 @@ public struct ProtectedInvocation: Sendable {
       operationID.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", options: .regularExpression)
         != nil
     else { throw CLIFailure.invalid("Choose an explicit protected action and operation.") }
-    var prefix = mutation.kind == .sharingOpen ? ["--operation-id", operationID] : ["--timeout", "300", "--operation-id", operationID]
+    var prefix =
+      mutation.kind == .sharingOpen
+      ? ["--operation-id", operationID] : ["--timeout", "300", "--operation-id", operationID]
     if !settings.configuration.isEmpty { prefix += ["--config", settings.configuration] }
     self.settings = settings
     self.arguments = prefix + (try mutation.arguments())
     self.operationID = operationID
     self.kind = mutation.kind
     self.target = mutation.target
-    self.vnc = [.assistanceOpen, .sharingOpen].contains(mutation.kind) && mutation.body["mode"]?.string == "vnc"
+    self.vnc =
+      [.assistanceOpen, .sharingOpen].contains(mutation.kind)
+      && mutation.body["mode"]?.string == "vnc"
   }
 }
