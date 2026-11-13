@@ -1,4 +1,17 @@
-# Foundation for macOS 0.4.7 (development)
+# Foundation for macOS 0.4.9 (development)
+
+- Add complete per-agent diagnostics with explicit stale/offline/missing states,
+  separate observation clocks, provider information, component problems and safe
+  full records; retain private snapshots across disconnect and offline reopen.
+- Add live Founder-only fresh inspection, proven closed-session recovery,
+  confirmed runtime reset and supervised native restart, with exact durable
+  operation results and uncertain-response reconciliation.
+- Preserve identity/state/mode/journals/fences and existing publication policy.
+  Native restart requires compatible Foundation 0.3.41 programs and independent
+  administrator-provisioned Foundation routes/worker policy; no deployment or
+  force-clear follows from this app source change.
+
+## Foundation for macOS 0.4.7 (development)
 
 - Render complete entity IDs as readable named links in Markdown, previews and
   relationship fields, with shared iOS parsing and strict internal URL handling.

@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.8 development source includes optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
+The 0.4.9 development source includes optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
 computer environment monitoring, scoped announcements, deliberate publications
 and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
@@ -10,6 +10,32 @@ The portable `FoundationCore` library is now shared with the sibling iOS app:
 DTOs, commands, editor drafts, thread projections, paging, manual policy and exact
 proposal storage have one implementation. macOS process adapters remain
 platform-gated; the native macOS app still uses its installed local CLI.
+
+## Per-agent diagnostics and Founder recovery
+
+Open **Agent diagnostics** from Agent details or Diagnostics, and choose a
+specific agent by name/complete ID. Full safe health reports, component problems,
+provider/authentication observations, pending counts, reasons/next actions and
+separate server/target clocks are readable without manual mode or target
+cooperation. Private snapshots remain available when disconnected, scoped to
+the original connection, identity/device and key generation. Stale, missing
+and offline observations are explicitly labelled, never called healthy.
+
+Founder can request a fresh inspection, recover an exact proven closed-session
+fence, reset the responsive runtime, or request an independent native service
+restart. Recovery/reset/restart require a reviewed non-secret reason and explicit
+confirmation. Only live authenticated Founder authority enables controls, in
+either AI or manual mode; delegates/self cannot reset or restart an agent.
+Every proposal and returned operation is retained for exact result inspection
+and uncertain-response reconciliation. Queued/checking is not completion.
+
+Runtime reset preserves identity, sign-in, mode, history, journals and budgets;
+it cannot revive a dead native daemon. Native restart requires compatible
+Foundation **0.3.41**, an independent Foundation root maintenance receiver and
+administrator-pinned worker routes/policies. It preserves state and only restores
+unchanged verified prior mode; newer/manual intent and independent work/report/
+session fences win. No app installs policies, changes privileges or force-clears
+work. Native deployment and physical/production qualification remain separate.
 
 ## Task workspace
 

@@ -12,6 +12,7 @@ public enum HumanWritePolicy {
     }
     guard
       actor.mode == "manual" || mutation.kind == .messageRead
+        || (mutation.isAgentControl && actor.founder)
         || (mutation.isSharing && actor.founder)
         || (mutation.isPause && actor.founder)
     else {
@@ -36,6 +37,27 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
+    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart:
+      guard actor.founder else {
+        throw denied(
+          "Only Founder may inspect, recover, reset or restart an agent through protected controls."
+        )
+      }
+      if mutation.kind == .sessionRepair {
+        guard let basis else {
+          throw CLIFailure.invalid("Read a fresh diagnostic operation before recovering a session.")
+        }
+        let operation = try AgentControlOperation(basis)
+        guard operation.id == mutation.inspectionID, operation.targetID == mutation.target,
+          operation.value["requester_id"]?.string == actor.id, operation.remainingSeconds() > 0,
+          let fence = operation.recoverableFence,
+          fence["session_id"] == mutation.body["session_id"],
+          fence["fingerprint"] == mutation.body["expected_fence"]
+        else {
+          throw denied(
+            "Session recovery requires this Founder's unexpired exact target/fence observation.")
+        }
+      }
     case .messageSend:
       guard mutation.body["recipient_id"]?.string != actor.id else {
         throw CLIFailure.invalid("Messages to yourself are not allowed. Choose another recipient.")

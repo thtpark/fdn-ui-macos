@@ -176,10 +176,9 @@ struct RegistryWorkspace: View {
       }
     }
     if agentRegistry, let id = value.id { AgentEnvironmentView(model: model, agentID: id) }
-    if agentRegistry, let id = value.id, model.actor?.founder == true || id == model.actor?.id {
-      QueryInspector(
-        model: model, query: ReadQuery(.diagnostics, id: id),
-        title: "Saved diagnostics")
+    if agentRegistry, let id = value.id, model.canReadDiagnostics(id) {
+      Button("Agent diagnostics", systemImage: "stethoscope") { model.openAgentDiagnostics(id) }
+        .accessibilityIdentifier("open-agent-diagnostics")
     }
   }
 }

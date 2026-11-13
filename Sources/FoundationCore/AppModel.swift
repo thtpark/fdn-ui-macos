@@ -107,6 +107,10 @@ public final class AppModel {
   public var selectedAgentID: String? { didSet { navigationChanged() } }
   public var selectedProjectID: String? { didSet { navigationChanged() } }
   public var selectedReference: EntityReference? { didSet { navigationChanged() } }
+  public var selectedDiagnosticsAgentID: String? { didSet { navigationChanged() } }
+  public private(set) var diagnosticCache: AgentDiagnosticsCache?
+  public private(set) var diagnosticProposals: [Proposal] = []
+  public private(set) var diagnosticCacheFailure: String?
   public var noteScope = "company" { didSet { navigationChanged() } }
   public var noteTarget = "" { didSet { navigationChanged() } }
   public var taskFilters = TaskFilters() { didSet { navigationChanged() } }
@@ -139,6 +143,8 @@ public final class AppModel {
   @ObservationIgnored private var pendingReadIDs = Set<String>()
   @ObservationIgnored private var attemptedReadIDs = Set<String>()
   @ObservationIgnored private var acknowledgingMessageReads = false
+  @ObservationIgnored private var diagnosticsIdentity: IdentityBinding?
+  @ObservationIgnored private var operationObservedAt: [String: ContinuousClock.Instant] = [:]
   private var previousRoutes: [WorkspaceRoute] = []
   private var currentRoute: WorkspaceRoute?
 
@@ -326,7 +332,10 @@ public final class AppModel {
       let saved = try await privateStore.proposals(binding: newBinding)
       guard session == attempt else { return }
       binding = newBinding
+      diagnosticsIdentity = newBinding
       actor = newActor
+      if diagnosticCache?.binding != newBinding { diagnosticCache = nil }
+      diagnosticProposals = []
       version = versionResponse.data
       connectedSettings = settings
       modeObservedAt = Date()
@@ -339,6 +348,7 @@ public final class AppModel {
       connecting = false
       setResource(ReadQuery(.identity), response: identity)
       setResource(ReadQuery(.status), response: status)
+      await loadDiagnosticCache()
       if let local = status.data["local"] {
         setResource(
           ReadQuery(.work), response: CLIResponse(data: local, operationID: nil, warnings: []))
@@ -393,6 +403,7 @@ public final class AppModel {
     connectedSettings = nil
     availableCommands = []
     resources.removeAll()
+    operationObservedAt.removeAll()
     proposals.removeAll()
     modeObservedAt = nil
     observingReady = false
@@ -440,6 +451,7 @@ public final class AppModel {
       let response = try await request(actual, transport: client)
       guard session == attempt else { return }
       let value = response.data
+      if [.diagnostics, .operation].contains(query.kind) { try query.validate(value) }
       if query.isPaged {
         if reset { state.resetPages() }
         state.installPage(
@@ -452,6 +464,11 @@ public final class AppModel {
         resubscribe()
       } else {
         setResource(query, response: response)
+      }
+      if query.kind == .diagnostics {
+        try await persistDiagnostics(AgentDiagnosticsRecord(value, agentID: query.id))
+      } else if query.kind == .operation {
+        try await persistDiagnostics(operation: value)
       }
       if query.kind == .status, let raw = value["agent"] {
         let updated = try AgentSnapshot(raw)
@@ -475,6 +492,7 @@ public final class AppModel {
   }
 
   private func setResource(_ query: ReadQuery, response: CLIResponse) {
+    if query.kind == .operation { operationObservedAt[query.id] = .now }
     let state = resource(query)
     state.value = response.data
     state.failure = nil
@@ -617,7 +635,8 @@ public final class AppModel {
   private func route() -> WorkspaceRoute {
     WorkspaceRoute(
       section: section, task: selectedTaskID, message: selectedMessageID, agent: selectedAgentID,
-      project: selectedProjectID, reference: selectedReference, noteScope: noteScope,
+      project: selectedProjectID, reference: selectedReference,
+      diagnostics: selectedDiagnosticsAgentID, noteScope: noteScope,
       noteTarget: noteTarget,
       taskFilters: taskFilters,
       taskTab: taskTab, inboxFolder: inboxFolder, inboxUrgent: inboxUrgent)
@@ -640,6 +659,7 @@ public final class AppModel {
         || currentRoute.message != next.message || currentRoute.agent != next.agent
         || currentRoute.project != next.project || currentRoute.noteScope != next.noteScope
         || currentRoute.reference != next.reference
+        || currentRoute.diagnostics != next.diagnostics
         || currentRoute.noteTarget != next.noteTarget || currentRoute.taskTab != next.taskTab
         || currentRoute.inboxFolder != next.inboxFolder
       if changedScreen { previousRoutes.append(currentRoute) }
@@ -662,6 +682,7 @@ public final class AppModel {
     selectedAgentID = previous.agent
     selectedProjectID = previous.project
     selectedReference = previous.reference
+    selectedDiagnosticsAgentID = previous.diagnostics
     noteScope = previous.noteScope
     noteTarget = previous.noteTarget
     taskFilters = previous.taskFilters
@@ -894,6 +915,20 @@ public final class AppModel {
     } else {
       setResource(query, response: response)
     }
+    if [.diagnostics, .operation].contains(query.kind) {
+      let token = session
+      let originalBinding = binding
+      Task {
+        guard session == token, binding == originalBinding, connected else { return }
+        do {
+          if query.kind == .diagnostics {
+            try await persistDiagnostics(AgentDiagnosticsRecord(response.data, agentID: query.id))
+          } else {
+            try await persistDiagnostics(operation: response.data)
+          }
+        } catch { diagnosticCacheFailure = error.localizedDescription }
+      }
+    }
     if query.kind == .agent, query.id == actor?.id {
       do {
         actor = try AgentSnapshot(response.data)
@@ -935,7 +970,7 @@ public final class AppModel {
       throw CLIFailure(
         code: "prerequisite", message: "Preview never starts SSH, login or a remote viewer.")
     }
-    if mutation.isSharing
+    if mutation.isSharing || mutation.isAgentControl
       || [.agentAdd, .signInRequest, .assistanceGrant, .assistanceRevoke, .assistanceOpen].contains(
         mutation.kind)
     {
@@ -946,6 +981,11 @@ public final class AppModel {
           message:
             "The selected agent-cli does not support \(command). A compatible CLI must be installed separately."
         )
+      }
+      if mutation.isAgentControl && !availableCommands.contains("agent operation") {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "A compatible CLI/runtime with agent operation result lookup is required.")
       }
       if mutation.kind == .announcementSend && !availableCommands.contains("announcement send") {
         throw CLIFailure(
@@ -969,6 +1009,8 @@ public final class AppModel {
     guard
       !unresolved.contains(where: {
         $0.mutation == mutation || (draftKey != nil && $0.draftKey == draftKey)
+          || (mutation.isAgentControl && $0.mutation.isAgentControl
+            && mutation.target == $0.mutation.target)
       })
     else {
       throw CLIFailure(
@@ -1031,6 +1073,7 @@ public final class AppModel {
     let fresh = try await revalidate(client: client, original: binding)
     guard
       fresh.mode == "manual" || original.mutation.kind == .messageRead
+        || (original.mutation.isAgentControl && fresh.founder)
         || (original.mutation.isSharing && fresh.founder)
         || (original.mutation.isPause && fresh.founder)
     else {
@@ -1124,8 +1167,28 @@ public final class AppModel {
 
   private func currentBasis(for mutation: Mutation, client: any AgentCLI) async throws -> JSONValue?
   {
+    if mutation.kind == .sessionRepair {
+      guard let inspectionID = mutation.inspectionID else {
+        throw CLIFailure.invalid("Recover only from an exact fresh diagnostic operation.")
+      }
+      let started = ContinuousClock.now
+      let response = try await client.query(ReadQuery(.operation, id: inspectionID))
+      let operation = try AgentControlOperation(response.data)
+      let elapsed = started.duration(to: .now).components
+      let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+      guard operation.remainingSeconds(elapsed: seconds) > 0 else {
+        throw CLIFailure(
+          code: "prerequisite",
+          message:
+            "The exact diagnostic expired during inspection. Request a new diagnostic, not a guessed recovery."
+        )
+      }
+      return response.data
+    }
     let query: ReadQuery?
     switch mutation.kind {
+    case .diagnosticRefresh, .runtimeReset, .nativeRestart:
+      query = ReadQuery(.agent, id: mutation.target)
     case .sharingOpen, .sharingSelect: query = ReadQuery(.sharing, id: mutation.target)
     case .sharingRevoke: query = ReadQuery(.grant, id: mutation.target)
     case .sharingInput, .sharingReleaseInput: query = ReadQuery(.session, id: mutation.target)
@@ -1309,6 +1372,23 @@ public final class AppModel {
       } onCancel: {
         pending.cancel()
       }
+      if mutation.isAgentControl {
+        let operation = try AgentControlOperation(result.data)
+        let expectedKind: String
+        switch mutation.kind {
+        case .diagnosticRefresh: expectedKind = "diagnostics"
+        case .sessionRepair: expectedKind = "session-recovery"
+        case .runtimeReset: expectedKind = "runtime-reset"
+        default: expectedKind = "native-restart"
+        }
+        guard operation.targetID == mutation.target, operation.kind == expectedKind,
+          operation.value["requester_id"]?.string == proposal.binding.agentID
+        else {
+          throw CLIFailure.protocolError(
+            "Agent control receipt belongs to another target, requester or action.")
+        }
+        setResource(ReadQuery(.operation, id: operation.id), response: result)
+      }
       proposal.state = .accepted
       proposal.result = result.data
       proposal.failure = nil
@@ -1317,6 +1397,7 @@ public final class AppModel {
       let saved = try await privateStore.proposals(binding: proposal.binding)
       guard session == dispatchSession else { return proposal }
       proposals = saved
+      if mutation.isAgentControl { try await persistDiagnostics(operation: result.data) }
       if notifyOnSuccess {
         feedback = .success(
           preview
@@ -1351,5 +1432,141 @@ public final class AppModel {
       }
       throw fault
     }
+  }
+}
+
+extension AppModel {
+  public var founderAgentControlsAvailable: Bool {
+    connected && actor?.active == true && actor?.founder == true && observingReady && !writing
+      && settings == connectedSettings
+  }
+
+  public func canReadDiagnostics(_ agentID: String) -> Bool {
+    if let actor { return actor.active && (actor.founder || actor.id == agentID) }
+    guard let cache = diagnosticCache, cache.settings == settings else { return false }
+    return cache.actor["founder"]?.boolean == true || cache.binding.agentID == agentID
+  }
+
+  public var diagnosticAgents: [JSONValue] {
+    let cached = diagnosticCache?.settings == settings ? diagnosticCache?.records ?? [] : []
+    let records = cached.map { JSONValue.object(["id": .string($0.id), "name": .string($0.name)]) }
+    var seen = Set<String>()
+    return (agents + records).filter {
+      guard let id = $0.id else { return false }
+      return canReadDiagnostics(id) && seen.insert(id).inserted
+    }
+  }
+
+  public func cachedDiagnostics(_ agentID: String) -> AgentDiagnosticsRecord? {
+    guard canReadDiagnostics(agentID), diagnosticCache?.settings == settings else { return nil }
+    return diagnosticCache?.records.first { $0.id == agentID }
+  }
+
+  public func diagnosticActions(_ agentID: String) -> [Proposal] {
+    let values = connected ? proposals : diagnosticProposals
+    return values.filter {
+      $0.settings == settings && $0.mutation.isAgentControl && $0.mutation.target == agentID
+        && canReadDiagnostics(agentID)
+    }
+  }
+
+  public func diagnosticOperation(_ proposal: Proposal) -> JSONValue? {
+    guard let id = proposal.result?["id"]?.string else { return proposal.result }
+    if connected, let value = resource(ReadQuery(.operation, id: id)).value { return value }
+    return diagnosticCache?.operations.first { $0.id == id } ?? proposal.result
+  }
+
+  public func diagnosticRemainingSeconds(_ value: JSONValue, at now: ContinuousClock.Instant = .now)
+    -> TimeInterval
+  {
+    guard connected, let id = value["id"]?.string, let captured = operationObservedAt[id],
+      let operation = try? AgentControlOperation(value)
+    else { return 0 }
+    let elapsed = captured.duration(to: now).components
+    return operation.remainingSeconds(
+      elapsed: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+  }
+
+  public func openAgentDiagnostics(_ agentID: String) {
+    captureRoute()
+    selectedDiagnosticsAgentID = agentID
+    section = .diagnostics
+  }
+
+  public func loadDiagnosticCache() async {
+    let originalSettings = settings
+    let token = session
+    do {
+      let saved = try await privateStore.diagnostics(settings: originalSettings)
+      let retained: [Proposal]
+      if let saved {
+        retained = try await privateStore.proposals(binding: saved.binding)
+      } else {
+        retained = []
+      }
+      guard session == token, settings == originalSettings else { return }
+      let expectedIdentity = binding ?? diagnosticsIdentity
+      guard expectedIdentity == nil || expectedIdentity == saved?.binding,
+        actor?.founder != false || saved?.records.allSatisfy({ $0.id == actor?.id }) != false
+      else {
+        diagnosticCache = nil
+        diagnosticProposals = []
+        diagnosticCacheFailure = nil
+        return
+      }
+      diagnosticCache = saved
+      diagnosticProposals = retained
+      diagnosticCacheFailure = nil
+    } catch {
+      guard session == token, settings == originalSettings else { return }
+      diagnosticCacheFailure =
+        "Saved diagnostics could not be loaded: " + error.localizedDescription
+    }
+  }
+
+  private func persistDiagnostics(
+    _ record: AgentDiagnosticsRecord? = nil, operation: JSONValue? = nil
+  ) async throws {
+    guard let binding, let actor, connected, settings == connectedSettings else {
+      throw CLIFailure.invalid(
+        "An authenticated connection is required to retain a diagnostic observation.")
+    }
+    var cache = diagnosticCache
+    if cache?.binding != binding || cache?.settings != settings {
+      cache = AgentDiagnosticsCache(
+        settings: settings, binding: binding, actor: actor.raw, records: [])
+    }
+    guard let scoped = cache else {
+      throw CLIFailure.protocolError("Diagnostic cache scope is missing.")
+    }
+    var saved = AgentDiagnosticsCache(
+      settings: settings, binding: binding, actor: actor.raw,
+      records: scoped.records.filter { actor.founder || $0.id == actor.id })
+    saved.operations = scoped.operations.filter {
+      $0["requester_id"]?.string == actor.id || $0["target_id"]?.string == actor.id
+    }
+    if let record {
+      guard actor.founder || record.id == actor.id else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Diagnostics are Founder or self only.")
+      }
+      saved.records.removeAll { $0.id == record.id }
+      saved.records.append(record)
+    }
+    if let operation {
+      let observed = try AgentControlOperation(operation)
+      guard observed.value["requester_id"]?.string == actor.id || observed.targetID == actor.id
+      else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Operation observations are private to the requester and target.")
+      }
+      saved.operations.removeAll { $0.id == observed.id }
+      saved.operations.append(operation)
+    }
+    diagnosticCache = saved
+    diagnosticProposals = proposals
+    try await privateStore.saveDiagnostics(saved)
+    diagnosticCacheFailure = nil
   }
 }

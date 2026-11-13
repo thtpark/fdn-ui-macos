@@ -22,6 +22,7 @@ public actor PreviewCLI: AgentCLI {
   private var knowledge: [JSONValue]
   private var grants: [JSONValue] = []
   private var receipts: [String: (Mutation, JSONValue)] = [:]
+  private var agentOperations: [String: JSONValue] = [:]
   private var sequence: Int64 = 1
   private var watchers: [UUID: AsyncThrowingStream<JSONValue, any Error>.Continuation] = [:]
   private var observers: [UUID: AsyncThrowingStream<ObservationEvent, any Error>.Continuation] = [:]
@@ -354,6 +355,7 @@ public actor PreviewCLI: AgentCLI {
             "status", "agent identity", "agent list", "task list", "message inbox", "message list",
             "message thread-page", "note show",
             "discussion list", "discussion show", "task run",
+            "agent diagnose", "agent reset", "agent repair", "agent restart", "agent operation",
             "watch", "observe",
             "agent add", "agent add-status", "agent add-relay", "agent request-sign-in",
             "assistance grant",
@@ -547,12 +549,29 @@ public actor PreviewCLI: AgentCLI {
       throw CLIFailure(
         code: "prerequisite", message: "Preview has no native installation or viewer operation.")
     case .grant: data = try find(grants, query.id)
-    case .session, .operation:
+    case .operation:
+      guard let value = agentOperations[query.id] else {
+        throw CLIFailure(
+          code: "not-found", message: "No such operation exists in the fictional preview.")
+      }
+      data = value
+    case .session:
       throw CLIFailure(code: "not-found", message: "No such item exists in the fictional preview.")
     case .devices: data = .array([try await self.query(ReadQuery(.identity)).data])
     case .diagnostics:
+      let agent = try find(agents, query.id)
+      guard agents[0]["founder"]?.boolean == true || query.id == PreviewIDs.mira else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Preview diagnostics are Founder/self only.")
+      }
       data = .object([
-        "agent_id": .string(query.id), "mode": .string("manual"), "stale": .bool(false),
+        "agent_id": .string(query.id), "name": agent["name"] ?? .string("Agent"),
+        "mode": agent["mode"] ?? .string("manual"), "state": .string("paused"),
+        "stale": .bool(false),
+        "observed_at": .integer(timestamp), "last_seen": .integer(timestamp),
+        "received_at": .integer(timestamp),
+        "pending_replies": .integer(0),
+        "next_action": .string("Fictional preview only; no live diagnostics were collected."),
         "reason": .string("Fictional preview; not a diagnostic observation."),
         "health": localStatus()["work"]?["health"] ?? .null,
       ])
@@ -599,6 +618,31 @@ public actor PreviewCLI: AgentCLI {
     var object = mutation.body.object ?? [:]
     let result: JSONValue
     switch mutation.kind {
+    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart:
+      guard agents[0]["founder"]?.boolean == true else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Only Founder may submit protected agent controls.")
+      }
+      _ = try find(agents, mutation.target)
+      let id =
+        "agent_operation_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+      let kind: String
+      switch mutation.kind {
+      case .diagnosticRefresh: kind = "diagnostics"
+      case .sessionRepair: kind = "session-recovery"
+      case .runtimeReset: kind = "runtime-reset"
+      default: kind = "native-restart"
+      }
+      result = .object([
+        "version": .integer(1), "id": .string(id), "revision": .integer(1),
+        "kind": .string(kind), "state": .string("queued"),
+        "requester_id": .string(PreviewIDs.mira), "target_id": .string(mutation.target),
+        "requester_generation": .integer(1), "target_generation": .integer(1),
+        "reason": mutation.body["reason"] ?? .string("Preview control"),
+        "created_at": .integer(timestamp), "expires_at": .integer(timestamp + 900),
+        "server_observed_at": .integer(timestamp),
+      ])
+      agentOperations[id] = result
     case .fileBegin, .filePutChunk, .fileFinalize, .filePublish, .fileGrant, .fileDelete,
       .fileDownloaded:
       throw CLIFailure.invalid("Preview never uploads, downloads, publishes or deletes real files.")
@@ -951,6 +995,7 @@ public actor PreviewCLI: AgentCLI {
         "blockers": .array([]), "pending_reports": .integer(0),
         "authentication_requests": .array([]), "activity_text": .string("Fictional preview only"),
         "health": .object([
+          "version": .integer(1), "pending_reports": .integer(0), "problems": .array([]),
           "phase": .string("idle"), "provider": .string("copilot"),
           "authentication": .string("unknown"), "observed_at": .integer(timestamp),
           "last_progress_at": .integer(timestamp - 120),

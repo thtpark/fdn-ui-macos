@@ -61,6 +61,33 @@ public actor PrivateStore {
       .sorted { $0.createdAt > $1.createdAt }
   }
 
+  public func saveDiagnostics(_ cache: AgentDiagnosticsCache) throws {
+    try cache.validate()
+    try write(JSONEncoder().encode(cache), name: diagnosticsName(cache.settings))
+  }
+
+  public func diagnostics(settings: ConnectionSettings) throws -> AgentDiagnosticsCache? {
+    try ensureDirectory()
+    let url = root.appendingPathComponent(try diagnosticsName(settings))
+    var info = stat()
+    if lstat(url.path, &info) != 0 {
+      if errno == ENOENT { return nil }
+      throw fileError("Inspect saved diagnostics")
+    }
+    let cache = try JSONDecoder().decode(AgentDiagnosticsCache.self, from: read(url))
+    guard cache.settings == settings else {
+      throw CLIFailure.protocolError("Saved diagnostics belong to another connection.")
+    }
+    try cache.validate()
+    return cache
+  }
+
+  private func diagnosticsName(_ settings: ConnectionSettings) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return "diagnostics_" + FileAttachment.digest(try encoder.encode(settings)) + ".json"
+  }
+
   public func saveDraft(_ value: JSONValue, key: String, binding: IdentityBinding) throws {
     try write(value.encoded(), name: draftName(key, binding))
   }

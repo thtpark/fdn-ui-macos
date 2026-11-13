@@ -31,6 +31,8 @@ public struct WorkspaceView: View {
         }
         if model.section == .help && !model.connected {
           OfflineHelpView(model: model)
+        } else if model.section == .diagnostics && !model.connected {
+          ScrollView { AgentDiagnosticsBrowser(model: model) }
         } else if model.connected && model.section != .connection {
           sectionContent
         } else {

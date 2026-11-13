@@ -30,6 +30,9 @@ struct InformationWorkspace: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         PageHeading(title: section.title) {}
+        if section == .diagnostics {
+          AgentDiagnosticsBrowser(model: model)
+        }
         if section == .devices && model.actor?.founder != true {
           ErrorNotice(
             message:
@@ -196,14 +199,14 @@ struct InformationWorkspace: View {
         TextField("Agent ID or operation request ID", text: $lookupID).textFieldStyle(
           .roundedBorder)
         HStack {
-          if model.actor?.founder == true {
-            Button("Saved agent diagnosis") { lookupQuery = ReadQuery(.diagnostics, id: lookupID) }
+          if model.actor?.founder == true || lookupID == model.actor?.id {
+            Button("Agent diagnostics") { model.openAgentDiagnostics(lookupID) }
           }
           Button("Operation result") { lookupQuery = ReadQuery(.operation, id: lookupID) }
           Button("Local connection doctor (read-only)") { lookupQuery = ReadQuery(.doctor) }
         }
         Text(
-          "No fresh target diagnostic, reset, repair, upgrade, retry or native restart is submitted."
+          "Operation lookup and connection doctor are read-only. Per-agent controls require explicit Founder confirmation; no control is submitted by opening this screen."
         ).font(.caption).foregroundStyle(.secondary)
       }
       proposals

@@ -8,8 +8,79 @@ import XCTest
 
 @testable import FoundationUI
 
+private actor DiagnosticRenderingCLI: AgentCLI {
+  let diagnostic: JSONValue
+  let preview = PreviewCLI()
+  init(_ diagnostic: JSONValue) { self.diagnostic = diagnostic }
+  func query(_ query: ReadQuery) async throws -> CLIResponse {
+    if query.kind == .diagnostics {
+      return CLIResponse(data: diagnostic, operationID: nil, warnings: [])
+    }
+    return try await preview.query(query)
+  }
+  func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    throw CLIFailure(
+      code: "permission-denied", message: "Rendering never executes a native control.")
+  }
+  func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+    await preview.watch(since: since)
+  }
+  func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+    await preview.observations()
+  }
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {
+    try await preview.setSubscriptions(queries)
+  }
+  func close() async { await preview.close() }
+}
+
 @MainActor
 final class NativeRenderTests: XCTestCase {
+  func testPerAgentDiagnosticsRenderOfflineStateAndFounderControlsWithoutClaimingSuccess()
+    async throws
+  {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "DiagnosticRender-\(UUID().uuidString)")
+    let now = Int64(Date().timeIntervalSince1970)
+    let value: JSONValue = .object([
+      "agent_id": .string(PreviewIDs.atlas), "name": .string("Atlas"),
+      "mode": .string("ai"), "state": .string("offline"), "stale": .bool(true),
+      "observed_at": .integer(now), "last_seen": .integer(now - 600),
+      "pending_replies": .integer(3), "reason": .string("heartbeat-missing"),
+      "next_action": .string("Inspect the native services."),
+    ])
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: root), client: DiagnosticRenderingCLI(value))
+    addTeardownBlock {
+      _ = await model.shutdown()
+      if FileManager.default.fileExists(atPath: root.path) {
+        try FileManager.default.removeItem(at: root)
+      }
+    }
+    await model.connect()
+    XCTAssertTrue(model.connected)
+    XCTAssertEqual(model.actor?.founder, true)
+    model.resource(ReadQuery(.diagnostics, id: PreviewIDs.atlas)).value = value
+    let text = try await render(
+      AgentDiagnosticsPanel(model: model, agentID: PreviewIDs.atlas).padding(20).environment(
+        \.scenePhase, .active),
+      name: "agent-diagnostics-offline-target", width: 1100, height: 1300)
+    for expected in [
+      "Atlas", "offline", "Stale observations", "heartbeat-missing", "No worker health",
+      "Founder controls", "Reset runtime", "Restart native services",
+    ] {
+      XCTAssertTrue(text.localizedCaseInsensitiveContains(expected), text)
+    }
+    XCTAssertFalse(text.contains("reset completed"), text)
+    XCTAssertTrue(model.proposals.isEmpty)
+    model.disconnect()
+    let offline = try await render(
+      ScrollView { AgentDiagnosticsPanel(model: model, agentID: PreviewIDs.atlas).padding(20) },
+      name: "agent-diagnostics-offline-client", width: 1000, height: 640)
+    XCTAssertTrue(offline.contains("Offline"), offline)
+    XCTAssertFalse(offline.contains("Founder controls"), offline)
+  }
+
   func testNamedReferencesRenderTitlesInsteadOfIDsInMarkdownPreviewsAndRelationships() async throws
   {
     let model = AppModel(preview: true)

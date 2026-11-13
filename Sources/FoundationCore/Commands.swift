@@ -200,6 +200,13 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   }
 
   public func validate(_ data: JSONValue) throws {
+    if kind == .diagnostics { _ = try AgentDiagnosticsRecord(data, agentID: id) }
+    if kind == .operation {
+      let operation = try AgentControlOperation(data)
+      guard operation.id == id else {
+        throw CLIFailure.protocolError("Agent operation belongs to another request.")
+      }
+    }
     if kind == .run {
       guard data.id == id, data["task_id"]?.string?.isEmpty == false,
         data["agent_id"]?.string?.isEmpty == false, data["state"]?.string?.isEmpty == false,
@@ -372,6 +379,7 @@ public struct Mutation: Codable, Hashable, Sendable {
       mentionAcknowledge, requestReport
     case workspaceBind, workspaceEnable, workspaceDisable
     case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
+    case diagnosticRefresh, sessionRepair, runtimeReset, nativeRestart
     case announcementSend
     case fileBegin, filePutChunk, fileFinalize, filePublish, fileGrant, fileDelete, fileDownloaded
     case publicationCreate, publicationChange
@@ -383,16 +391,18 @@ public struct Mutation: Codable, Hashable, Sendable {
   public let body: JSONValue
   public let revision: Int64?
   public let localFilePath: String?
+  public let inspectionID: String?
 
   public init(
     _ kind: Kind, target: String = "", body: JSONValue = .object([:]), revision: Int64? = nil,
-    localFilePath: String? = nil
+    localFilePath: String? = nil, inspectionID: String? = nil
   ) {
     self.kind = kind
     self.target = target
     self.body = body
     self.revision = revision
     self.localFilePath = localFilePath
+    self.inspectionID = inspectionID
   }
   public var exactReplaySupported: Bool {
     ![
@@ -412,12 +422,29 @@ public struct Mutation: Codable, Hashable, Sendable {
     ].contains(kind)
   }
   public var isPause: Bool { kind == .mode && body["mode"]?.string == "manual" }
+  public var isAgentControl: Bool {
+    [.diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart].contains(kind)
+  }
 
   public func arguments() throws -> [String] {
     let prefix: [String]
     var needsTarget = false
     var input = true
     switch kind {
+    case .diagnosticRefresh:
+      guard EntityReference(id: target)?.kind == .agent else {
+        throw CLIFailure.invalid("Choose an exact agent.")
+      }
+      return ["agent", "diagnose", target, "--refresh"]
+    case .sessionRepair:
+      prefix = ["agent", "repair"]
+      needsTarget = true
+    case .runtimeReset:
+      prefix = ["agent", "reset"]
+      needsTarget = true
+    case .nativeRestart:
+      prefix = ["agent", "restart"]
+      needsTarget = true
     case .sharingSelect:
       prefix = ["share", "select"]
       needsTarget = true
@@ -610,6 +637,38 @@ public struct Mutation: Codable, Hashable, Sendable {
     }
     guard try body.encoded().count <= 1_048_576 else {
       throw CLIFailure.invalid("The CLI input exceeds 1 MiB.")
+    }
+    if isAgentControl {
+      guard EntityReference(id: target)?.kind == .agent, revision == nil,
+        let reason = body["reason"]?.string,
+        !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        reason.utf8.count <= 8192, !reason.contains("\0")
+      else {
+        throw CLIFailure.invalid(
+          "Agent controls require an exact agent and a bounded non-secret reason, without a revision."
+        )
+      }
+      let keys = Set(body.object?.keys.map { $0 } ?? [])
+      if kind == .sessionRepair {
+        guard keys == ["reason", "session_id", "expected_fence"], inspectionID?.isEmpty == false,
+          body["session_id"]?.string?.isEmpty == false,
+          body["expected_fence"]?.string?.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression)
+            != nil
+        else {
+          throw CLIFailure.invalid(
+            "Recovery needs an exact fresh diagnostic and its proven session/fence; caller proof is not accepted."
+          )
+        }
+      } else {
+        guard keys == ["reason"], inspectionID == nil,
+          kind != .diagnosticRefresh || reason == "Founder requested fresh diagnostics"
+        else {
+          throw CLIFailure.invalid("This agent control accepts only its exact non-secret reason.")
+        }
+      }
+    } else if inspectionID != nil {
+      throw CLIFailure.invalid(
+        "Diagnostic inspection references are only valid for exact session recovery.")
     }
     if kind == .sharingApprove {
       guard let requester = body["requester_id"]?.string, !requester.isEmpty,
