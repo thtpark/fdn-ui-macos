@@ -7,7 +7,7 @@ public enum EditorKind: String, Codable, Sendable {
   case comment, commentEdit, worklog, note, knowledge, projectCreate, projectEdit, status, mode,
     preferences, mention
   case workspaceBind, workspaceEnable, workspaceDisable
-  case signInRequest
+  case signInRequest, modelRequest
   case publicationCreate, publicationEdit
 
   public var title: String {
@@ -15,6 +15,7 @@ public enum EditorKind: String, Codable, Sendable {
     case .publicationCreate: "New publication"
     case .publicationEdit: "Edit publication"
     case .signInRequest: "Request sign-in"
+    case .modelRequest: "Ask agent to choose a preferred model"
     case .message: "New message"
     case .reply: "Reply"
     case .messageRead: "Mark message read"
@@ -77,6 +78,7 @@ public enum EditorKind: String, Codable, Sendable {
     case .workspaceEnable: "Enable tools"
     case .workspaceDisable: "Disable tools"
     case .signInRequest: "Request sign-in"
+    case .modelRequest: "Send request"
     }
   }
 }
@@ -126,6 +128,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var publicationScope: String?
   public var publicationTarget: String?
   public var allowProjectEdits: Bool?
+  public var catalogBinding: JSONValue?
 
   public init(request: EditorRequest, actorID: String) {
     let basis = request.basis
@@ -156,6 +159,10 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     selected = basis?["selected"]?.boolean ?? false
     archived = basis?["archived"]?.boolean ?? false
     switch request.kind {
+    case .modelRequest:
+      recipient = request.target
+      body =
+        "Please choose and publish your own preferred provider/model for future calls from the fresh authenticated options on your computer. Explain the choice. You may change your preferred default again as needed. Do not change task-specific provider/model choices, task approvals, mode, spending authority, retry budgets or retained work. If no provider is authenticated, report the sign-in prerequisite; do not start login or invent a model choice."
     case .taskCreate: provider = ""
     case .reply:
       recipient = MessageConversation.otherParty(basis, actorID: actorID) ?? ""
@@ -204,7 +211,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
       var fields: [String: JSONValue] = ["provider": .string(provider), "reason": .string(reason)]
       if !project.isEmpty { fields["project_id"] = .string(project) }
       result = Mutation(.signInRequest, target: request.target, body: .object(fields))
-    case .message, .reply:
+    case .message, .reply, .modelRequest:
       try text(recipient, "Recipient", maximum: 128)
       var fields: [String: JSONValue] = [
         "recipient_id": .string(recipient), "body": .string(body), "origin": .string("human"),
@@ -272,6 +279,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
       if [.taskAssign, .taskProvider].contains(request.kind) {
         fields["provider"] = .string(provider)
         fields["model"] = .string(model)
+        if !provider.isEmpty, let catalogBinding { fields["catalog"] = catalogBinding }
       }
       if request.kind == .taskWorkspace {
         try text(body, "Workspace reference", maximum: 128)
@@ -391,11 +399,13 @@ public struct EditorDraft: Codable, Hashable, Sendable {
           .preferences, body: .object(["provider": .string(provider), "model": .string(model)]))
       } else {
         try text(reason, "Reason", maximum: 8192)
+        var fields: [String: JSONValue] = [
+          "provider": .string(provider), "model": .string(model), "reason": .string(reason),
+        ]
+        if !provider.isEmpty, let catalogBinding { fields["catalog"] = catalogBinding }
         result = Mutation(
           .agentPreferences, target: request.target,
-          body: .object([
-            "provider": .string(provider), "model": .string(model), "reason": .string(reason),
-          ]), revision: revision)
+          body: .object(fields), revision: revision)
       }
     case .mention:
       guard let generation = request.basis?["generation"]?.integer else {

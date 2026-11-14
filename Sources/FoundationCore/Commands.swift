@@ -11,6 +11,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       preferences, provider
     case sessions, session, grants, grant, screens, devices, diagnostics, operation, upgrade,
       configuration, guides, guide, doctor, events, additionStatus, assistanceStatus, environment,
+      modelOptions,
       announcementAudience
     case files, file, fileChunk, publications, publication, publicationVersions, publicationVersion
     case sharing, sharingSessions, sharingStatus
@@ -126,6 +127,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .agents: return ["agent", "list"]
     case .agent: return try entity(["agent", "show"])
     case .environment: return try entity(["agent", "environment"])
+    case .modelOptions: return try entity(["agent", "model-options"])
     case .announcementAudience:
       return ["announcement", "audience", "--scope", scope]
         + (project.isEmpty ? [] : ["--project", project])
@@ -229,6 +231,10 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       else {
         throw CLIFailure.protocolError(
           "Agent environment lacks computer-bound observations and a server timestamp.")
+      }
+      if kind == .modelOptions {
+        _ = try AuthenticatedModelOptions(
+          data, agentID: id, requestStartedUptime: ProcessInfo.processInfo.systemUptime)
       }
       for computer in data["computers"]?.array ?? [] {
         _ = try computer.requiredString("binding_id")
@@ -532,7 +538,7 @@ public struct Mutation: Codable, Hashable, Sendable {
       guard !target.isEmpty, !target.hasPrefix("-"), !target.contains("\0"),
         ["tmux", "vnc"].contains(body["mode"]?.string ?? ""),
         let provider = body["provider"]?.string,
-        ["codex", "copilot"].contains(provider)
+        ["codex", "copilot", "antigravity"].contains(provider)
           || (provider.isEmpty && body["purpose"]?.string == "terminal")
       else {
         throw CLIFailure.invalid("Select an active assistance grant and exact purpose/provider.")
@@ -709,11 +715,13 @@ public struct Mutation: Codable, Hashable, Sendable {
       guard
         kind == .assistanceGrant && body["purpose"]?.string == "terminal"
           ? (body["provider"]?.string ?? "").isEmpty
-          : ["codex", "copilot"].contains(body["provider"]?.string ?? ""),
+          : ["codex", "copilot", "antigravity"].contains(body["provider"]?.string ?? ""),
         let reason = body["reason"]?.string,
         !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         reason.utf8.count <= 8192, !reason.contains("\0")
-      else { throw CLIFailure.invalid("Choose Codex or Copilot and provide a non-secret reason.") }
+      else {
+        throw CLIFailure.invalid("Choose a supported provider and provide a non-secret reason.")
+      }
     }
     if kind == .assistanceGrant {
       guard let requester = body["requester_id"]?.string, !requester.isEmpty,
@@ -778,13 +786,13 @@ public struct Mutation: Codable, Hashable, Sendable {
       || (kind == .taskChange && ["assign", "provider"].contains(body["kind"]?.string ?? ""))
     {
       guard let provider = body["provider"]?.string,
-        ["codex", "copilot", ""].contains(provider),
+        ["codex", "copilot", "antigravity", ""].contains(provider),
         kind != .preferences || !provider.isEmpty,
         let model = body["model"]?.string, model.utf8.count <= 256, !model.contains("\0"),
         !provider.isEmpty || model.isEmpty
       else {
         throw CLIFailure.invalid(
-          "Choose Codex or Copilot for a model preference (up to 256 UTF-8 bytes), or clear both to inherit defaults."
+          "Choose a supported provider for a model preference (up to 256 UTF-8 bytes), or clear both to inherit defaults."
         )
       }
     }

@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.9 development source includes optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
+The 0.4.10 development source includes optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
 computer environment monitoring, scoped announcements, deliberate publications
 and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
@@ -36,6 +36,22 @@ administrator-pinned worker routes/policies. It preserves state and only restore
 unchanged verified prior mode; newer/manual intent and independent work/report/
 session fences win. No app installs policies, changes privileges or force-clears
 work. Native deployment and physical/production qualification remain separate.
+
+## Authenticated model choices
+
+Provider/model editors offer only fresh authenticated choices reported by the
+selected agent computer. Unverified credentials, signed-out providers, missing
+catalogs and stale reports never become model options. Separate Founder devices
+retain their own catalogs; a choice pins the actual computer/key generation.
+The model field is a picker, not an arbitrary model-ID textbox.
+
+Founder or the agent itself may change its preferred defaults, including an
+earlier Founder choice. **Ask agent to choose a model** sends an ordinary private
+request; the agent can propose a checked default and explain it. Task-specific
+choices, mode, spending authority and running calls remain unchanged.
+Compatible Foundation **0.3.42** server/proxies/CLI/workers are required.
+Antigravity choices refer to the official standalone CLI provider, never IDE
+automation. Publication/deployment and authenticated paid inference are separate.
 
 ## Task workspace
 

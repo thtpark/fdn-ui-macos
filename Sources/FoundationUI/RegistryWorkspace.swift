@@ -141,10 +141,17 @@ struct RegistryWorkspace: View {
             title: "Write your public status", symbol: "text.bubble", model: model,
             request: EditorRequest(.status, target: value.id ?? "", basis: value))
         }
-        if model.actor?.founder == true {
+        if model.actor?.founder == true || value.id == model.actor?.id {
           ManualButton(
             title: "Set provider & model defaults", symbol: "slider.horizontal.3", model: model,
             request: EditorRequest(.preferences, target: value.id ?? "", basis: value))
+        }
+        if model.actor?.founder == true {
+          if value.id != model.actor?.id {
+            ManualButton(
+              title: "Ask agent to choose a model", symbol: "sparkles", model: model,
+              request: EditorRequest(.modelRequest, target: value.id ?? "", basis: value))
+          }
           Button("Pause / resume this agent...") {
             model.editor = EditorRequest(.mode, target: value.id ?? "", basis: value)
           }.disabled(model.writing)

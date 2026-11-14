@@ -63,6 +63,7 @@ struct AssistanceWorkspace: View {
             Picker("Provider", selection: $authorization.provider) {
               Text("Codex").tag("codex")
               Text("Copilot").tag("copilot")
+              Text("Antigravity CLI").tag("antigravity")
             }.frame(maxWidth: 240)
           }
           if model.actor?.founder == true {

@@ -377,6 +377,32 @@ public actor PreviewCLI: AgentCLI {
     case .work: data = localStatus()
     case .agents: data = .array(agents)
     case .agent: data = try find(agents, query.id)
+    case .modelOptions:
+      _ = try find(agents, query.id)
+      data = .object([
+        "agent_id": .string(query.id), "server_observed_at": .integer(timestamp),
+        "computers": .array([
+          .object([
+            "binding_id": .string(query.id), "device_name": .string("Fictional preview computer"),
+            "generation": .integer(1), "received_at": .integer(timestamp), "stale": .bool(false),
+            "observation": .object([
+              "version": .integer(1), "observed_at": .integer(timestamp),
+              "providers": .array([
+                .object([
+                  "provider": .string("copilot"), "authentication": .string("authenticated"),
+                  "version": .string("1.0.1"), "observed_at": .integer(timestamp),
+                  "models": .array([.string("preview-model")]),
+                ]),
+                .object([
+                  "provider": .string("codex"),
+                  "authentication": .string("credentials-present-unverified"),
+                  "observed_at": .integer(timestamp), "models": .array([]),
+                ]),
+              ]),
+            ]),
+          ])
+        ]),
+      ])
     case .environment:
       _ = try find(agents, query.id)
       data = .object([

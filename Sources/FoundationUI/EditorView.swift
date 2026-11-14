@@ -26,6 +26,10 @@ struct EditorView: View {
   @State private var autoSaveTask: Task<Void, Never>?
   @State private var storageBinding: IdentityBinding?
   @State private var storageSettings: ConnectionSettings
+  @State private var modelOptions: AuthenticatedModelOptions?
+  @State private var modelComputer = ""
+  @State private var modelOptionsFailure: String?
+  @State private var modelUptime = ProcessInfo.processInfo.systemUptime
   @Environment(\.dismiss) private var dismiss
 
   init(model: AppModel, request: EditorRequest) {
@@ -47,6 +51,29 @@ struct EditorView: View {
         || (request.kind == .messageRead && model.messageReadAvailable)
         || (request.kind == .mode && draft.choice == "manual" && model.actor?.founder == true))
       && (!needsEffectAcknowledgement || acknowledgedEffects)
+      && modelSelectionAllowed
+  }
+  private var needsModelOptions: Bool {
+    [.preferences, .taskAssign, .taskProvider, .taskCreate].contains(request.kind)
+  }
+  private var modelTarget: String {
+    switch request.kind {
+    case .preferences: request.target.isEmpty ? model.actor?.id ?? "" : request.target
+    case .taskAssign: draft.assignee
+    case .taskProvider: request.basis?["assignee_id"]?.string ?? ""
+    default: ""
+    }
+  }
+  private var modelProviders: [AuthenticatedModelProvider] {
+    modelOptions?.providers(on: modelComputer, uptime: modelUptime) ?? []
+  }
+  private var modelSelectionAllowed: Bool {
+    guard needsModelOptions, !draft.provider.isEmpty else { return true }
+    guard let modelOptions, modelOptions.agentID == modelTarget else { return false }
+    return
+      (try? modelOptions.binding(
+        for: modelComputer, provider: draft.provider, model: draft.model, uptime: modelUptime))
+      != nil
   }
   private var storageKey: String {
     [storageSettings.executable, storageSettings.configuration, request.draftKey].joined(
@@ -216,6 +243,7 @@ struct EditorView: View {
       Picker("Provider", selection: $draft.provider) {
         Text("Codex").tag("codex")
         Text("Copilot").tag("copilot")
+        Text("Antigravity CLI").tag("antigravity")
       }
       Picker("Project scope", selection: $draft.project) {
         Text("No project (Founder bootstrap)").tag("")
@@ -226,7 +254,7 @@ struct EditorView: View {
       Text(
         "Expires after 15 minutes. Checks authentication only; open assistance separately to sign in."
       ).font(.callout).foregroundStyle(.secondary)
-    case .message, .reply: messageFields
+    case .message, .reply, .modelRequest: messageFields
     case .messageRead:
       Text(
         "Marks this message read without marking it handled."
@@ -384,8 +412,8 @@ struct EditorView: View {
       providerFields
       Text(
         request.target.isEmpty
-          ? "Local defaults apply when Founder has not set agent defaults. This local command has no server replay receipt."
-          : "Founder defaults apply to new sessions unless a task overrides them. This change has an independent revision and exact server replay receipt."
+          ? "Local defaults apply when agent defaults are unset. This local command has no server replay receipt."
+          : "Agents may change their own preferred defaults again as needed. Task choices and running calls stay pinned. This change has its own revision and exact replay receipt."
       ).font(.caption).foregroundStyle(.secondary)
     case .mention:
       choice("Exact-generation attention", options: ["handled", "deferred"])
@@ -510,6 +538,12 @@ struct EditorView: View {
   }
   private var providerFields: some View {
     VStack(alignment: .leading, spacing: 20) {
+      if let options = modelOptions, options.computers.count > 1 {
+        Picker("Agent computer", selection: $modelComputer) {
+          Text("Choose computer").tag("")
+          ForEach(options.computers) { Text($0.name).tag($0.id) }
+        }
+      }
       Picker(
         "Preferred provider",
         selection: Binding(get: { draft.provider }, set: { draft.selectProvider($0) })
@@ -518,13 +552,63 @@ struct EditorView: View {
           Text(request.kind == .preferences ? "Worker local defaults" : "Inherit agent defaults")
             .tag("")
         }
-        Text("Copilot").tag("copilot")
-        Text("Codex").tag("codex")
+        ForEach(modelProviders) { Text($0.name).tag($0.id) }
       }
-      field("Preferred model (optional)", text: $draft.model)
+      .accessibilityIdentifier("authenticated-provider-picker")
+      Picker("Preferred model", selection: $draft.model) {
+        Text("Let this provider choose").tag("")
+        ForEach(modelProviders.first(where: { $0.id == draft.provider })?.models ?? [], id: \.self)
+        {
+          Text($0).tag($0)
+        }
+      }.disabled(!modelProviders.contains(where: { $0.id == draft.provider }))
+        .accessibilityIdentifier("authenticated-model-picker")
+      if modelTarget.isEmpty {
+        Text("Assign the task first to choose models authenticated on its actual computer.")
+          .foregroundStyle(.secondary)
+      } else {
+        Button("Refresh authenticated options") { Task { await loadModelOptions() } }
+        if let modelOptionsFailure { ErrorNotice(message: modelOptionsFailure) }
+        if modelProviders.isEmpty {
+          Text(
+            "No fresh authenticated providers are reported on this computer. Signed-out, unverified and stale options are not selectable."
+          )
+          .foregroundStyle(.secondary)
+        }
+        if !modelSelectionAllowed {
+          ErrorNotice(
+            message:
+              "The saved provider/model is not currently eligible. Choose an authenticated option or inherit agent defaults."
+          )
+        }
+      }
       Text(
-        "Task preferences take priority. If the model is unavailable, the provider chooses for the session. New defaults do not change running sessions."
+        "Only authenticated models reported by the selected agent computer are offered. Task preferences take priority; new defaults do not change running calls."
       ).font(.callout).foregroundStyle(.secondary)
+    }
+    .task(id: modelTarget) { await loadModelOptions() }
+    .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+      modelUptime = ProcessInfo.processInfo.systemUptime
+    }
+  }
+  private func loadModelOptions() async {
+    let target = modelTarget
+    guard needsModelOptions, !target.isEmpty else {
+      modelOptions = nil
+      return
+    }
+    do {
+      let value = try await model.readModelOptions(target)
+      guard !Task.isCancelled, target == modelTarget else { return }
+      modelOptions = value
+      modelOptionsFailure = nil
+      modelUptime = ProcessInfo.processInfo.systemUptime
+      if !value.computers.contains(where: { $0.id == modelComputer }) {
+        modelComputer = value.computers.count == 1 ? value.computers[0].id : ""
+      }
+    } catch {
+      modelOptions = nil
+      modelOptionsFailure = error.localizedDescription
     }
   }
   private var generationContext: some View {
@@ -630,6 +714,15 @@ struct EditorView: View {
     if let autoSaveTask { await autoSaveTask.value }
     do {
       try await persistDraft()
+      if needsModelOptions, !draft.provider.isEmpty {
+        guard let modelOptions else {
+          throw CLIFailure.invalid("Read current authenticated model options before publishing.")
+        }
+        draft.catalogBinding = try modelOptions.binding(
+          for: modelComputer, provider: draft.provider, model: draft.model)
+      } else {
+        draft.catalogBinding = nil
+      }
       let mutation = try draft.mutation(for: request)
       _ = try await model.perform(mutation, draftKey: storageKey)
       finished = true

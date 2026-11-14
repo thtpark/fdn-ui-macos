@@ -36,6 +36,40 @@ private actor DiagnosticRenderingCLI: AgentCLI {
 
 @MainActor
 final class NativeRenderTests: XCTestCase {
+  func testPreferredModelEditorRendersAuthenticatedCatalogSelectionWithoutFreeFormModelInput()
+    async throws
+  {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "AuthenticatedModelRender-\(UUID().uuidString)")
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: root), client: PreviewCLI())
+    addTeardownBlock {
+      _ = await model.shutdown()
+      if FileManager.default.fileExists(atPath: root.path) {
+        try FileManager.default.removeItem(at: root)
+      }
+    }
+    await model.connect()
+    let agent = JSONValue.object([
+      "id": .string(PreviewIDs.atlas), "name": .string("Worker"),
+      "preferences": .object([
+        "provider": .string("copilot"), "model": .string("preview-model"),
+        "revision": .integer(1),
+      ]),
+    ])
+    let text = try await render(
+      EditorView(
+        model: model, request: .init(.preferences, target: PreviewIDs.atlas, basis: agent)),
+      name: "authenticated-model-picker", width: 1100, height: 1000)
+    for expected in ["Copilot", "preview-model", "authenticated", "Preferred model"] {
+      XCTAssertTrue(text.localizedCaseInsensitiveContains(expected), text)
+    }
+    XCTAssertFalse(text.contains("Preferred model (optional)"), text)
+    XCTAssertFalse(text.contains("Codex"), text)
+    XCTAssertTrue(
+      model.proposals.isEmpty, "Rendering must not save a preference or invoke a model.")
+  }
+
   func testPerAgentDiagnosticsRenderOfflineStateAndFounderControlsWithoutClaimingSuccess()
     async throws
   {

@@ -1,4 +1,14 @@
-# Foundation for macOS 0.4.9 (development)
+# Foundation for macOS 0.4.10 (development)
+
+- Offer only fresh authenticated provider/model options from the selected
+  enrolled computer, with generation-bound proposals and explicit stale/unverified
+  states. Replace arbitrary model text fields with guarded pickers.
+- Permit Founder or self to change preferred defaults; add an ordinary private
+  request asking an agent to choose its own model, without changing task pins.
+- Support compatible Foundation 0.3.42 catalogs and the standalone Antigravity
+  CLI provider. No native release or deployment follows from the app source.
+
+## Foundation for macOS 0.4.9 (development)
 
 - Add complete per-agent diagnostics with explicit stale/offline/missing states,
   separate observation clocks, provider information, component problems and safe

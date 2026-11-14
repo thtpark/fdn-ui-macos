@@ -823,9 +823,22 @@ public final class AppModel {
     else {
       throw CLIFailure.invalid("Reconnect in authoritative manual mode before opening human help.")
     }
+
     let response = try await client.query(query)
     try query.validate(response.data)
     return response.data
+  }
+
+  public func readModelOptions(_ agentID: String) async throws -> AuthenticatedModelOptions {
+    guard connected, let client, settings == connectedSettings else {
+      throw CLIFailure.invalid("Reconnect to read current authenticated model options.")
+    }
+    let query = ReadQuery(.modelOptions, id: agentID)
+    let start = ProcessInfo.processInfo.systemUptime
+    let response = try await client.query(query)
+    try query.validate(response.data)
+    return try AuthenticatedModelOptions(
+      response.data, agentID: agentID, requestStartedUptime: start)
   }
 
   public func messageCapturedAt(_ id: String) -> Date? {

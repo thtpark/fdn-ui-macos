@@ -119,8 +119,8 @@ public enum HumanWritePolicy {
     case .mode:
       guard actor.founder else { throw denied("Only Founder may change automation mode.") }
     case .agentPreferences:
-      guard actor.founder else {
-        throw denied("Only Founder may set an agent's default provider and model.")
+      guard actor.founder || mutation.target == actor.id else {
+        throw denied("Only Founder or this agent itself may change its preferred defaults.")
       }
     case .taskCreate:
       if (mutation.body["provider"]?.string ?? "") != "" && !projectAuthority {
