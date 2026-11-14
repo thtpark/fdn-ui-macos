@@ -100,6 +100,7 @@ public final class AppModel {
   public var editor: EditorRequest?
   public var announcement: AnnouncementRequest?
   public var humanHelp: HumanHelp?
+  public var sharingHelp: SharingPresentation?
   public let preview: Bool
   public let privateStore: PrivateStore
   public var selectedTaskID: String? { didSet { navigationChanged() } }
@@ -402,6 +403,7 @@ public final class AppModel {
     client = nil
     connectedSettings = nil
     availableCommands = []
+    sharingHelp = nil
     resources.removeAll()
     operationObservedAt.removeAll()
     proposals.removeAll()
@@ -848,6 +850,28 @@ public final class AppModel {
       }
       return state.capturedAt
     }.max()
+  }
+
+  public func messageHelpTarget(_ message: JSONValue) -> String? {
+    guard connected, settings == connectedSettings, let actor, actor.active, actor.founder,
+      message["recipient_id"]?.string == actor.id,
+      let sender = message["sender_id"]?.string, sender != actor.id,
+      agents.contains(where: {
+        $0.id == sender && $0["active"]?.boolean == true
+          && $0["banned"]?.boolean != true && $0["founder"]?.boolean != true
+      })
+    else { return nil }
+    return sender
+  }
+
+  public func beginMessageSharing(_ message: JSONValue, mode: String) {
+    guard messageReadAvailable, !preview, let target = messageHelpTarget(message),
+      ["tmux", "vnc"].contains(mode), availableCommands.contains("share open")
+    else {
+      notice = "Reconnect as Founder and choose a current agent's terminal or screen."
+      return
+    }
+    sharingHelp = SharingPresentation(target: target, mode: mode)
   }
 
   public func beginHumanHelp(_ message: JSONValue) async {

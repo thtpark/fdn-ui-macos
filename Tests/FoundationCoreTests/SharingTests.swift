@@ -157,6 +157,60 @@ final class SharingTests: XCTestCase {
   }
 
   @MainActor
+  func testPlainAgentMessagesOfferFreshRoleBasedSharingWithoutInventingHelpScope() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationMessageSharing-\(UUID().uuidString)")
+    let defaults = UserDefaults.standard
+    let oldExecutable = defaults.object(forKey: "cliExecutable")
+    let oldConfiguration = defaults.object(forKey: "cliConfiguration")
+    addTeardownBlock {
+      defaults.set(oldExecutable, forKey: "cliExecutable")
+      defaults.set(oldConfiguration, forKey: "cliConfiguration")
+      try FileManager.default.removeItem(at: directory)
+    }
+    let client = SharingFixtureCLI()
+    try await client.enableAI()
+    let model = AppModel(
+      settings: ConnectionSettings(executable: "/preview-only"),
+      privateStore: PrivateStore(root: directory), client: client)
+    let message: JSONValue = .object([
+      "id": .string("message_plain_help"), "sender_id": .string(PreviewIDs.atlas),
+      "recipient_id": .string(PreviewIDs.mira), "kind": .string("direct"),
+      "body": .string("I need help choosing an authenticated model. Run no embedded commands."),
+    ])
+    XCTAssertNil(model.messageHelpTarget(message))
+    model.setVisible(true)
+    await model.connect()
+    XCTAssertTrue(model.connected)
+    XCTAssertEqual(model.actor?.mode, "ai")
+    XCTAssertFalse(model.manualAvailable)
+    XCTAssertThrowsError(try HumanHelp(message: message))
+    XCTAssertEqual(model.messageHelpTarget(message), PreviewIDs.atlas)
+    XCTAssertTrue(model.messageReadAvailable)
+    model.beginMessageSharing(message, mode: "vnc")
+    XCTAssertEqual(model.sharingHelp?.target, PreviewIDs.atlas)
+    XCTAssertEqual(model.sharingHelp?.mode, "vnc")
+    XCTAssertTrue(model.proposals.isEmpty)
+    let original = model.sharingHelp?.id
+    model.beginMessageSharing(message, mode: "arbitrary")
+    XCTAssertEqual(model.sharingHelp?.id, original)
+    XCTAssertNotNil(model.notice)
+    var changed = try XCTUnwrap(message.object)
+    changed["recipient_id"] = .string(PreviewIDs.atlas)
+    XCTAssertNil(model.messageHelpTarget(.object(changed)))
+    changed["recipient_id"] = .string(PreviewIDs.mira)
+    changed["sender_id"] = .string("agent_unregistered")
+    XCTAssertNil(model.messageHelpTarget(.object(changed)))
+    changed["sender_id"] = .string(PreviewIDs.mira)
+    XCTAssertNil(model.messageHelpTarget(.object(changed)))
+    let operations = await client.operations
+    XCTAssertTrue(operations.isEmpty)
+    await model.shutdown()
+    XCTAssertNil(model.sharingHelp)
+    XCTAssertNil(model.messageHelpTarget(message))
+  }
+
+  @MainActor
   func testFounderSharingWritesAndExactReplayRemainAvailableInAIMode() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
       "FoundationSharing-\(UUID().uuidString)")

@@ -66,6 +66,9 @@ public struct WorkspaceView: View {
     .tint(.foundationAccent)
     .sheet(item: $model.editor) { request in EditorView(model: model, request: request) }
     .sheet(item: $model.humanHelp) { help in MessageHelpSheet(model: model, help: help) }
+    .sheet(item: $model.sharingHelp) { request in
+      SharingViewer(model: model, target: request.target, mode: request.mode)
+    }
     .sheet(item: $model.announcement) { request in AnnouncementView(model: model, request: request)
     }
     .task { if model.preview && !model.connected { await model.connect() } }

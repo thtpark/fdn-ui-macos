@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.10 development source includes optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
+The 0.4.11 development source includes optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
 computer environment monitoring, scoped announcements, deliberate publications
 and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
@@ -110,6 +110,14 @@ Foundation, without publishing private source text. These are source changes,
 not a CLI/server upgrade.
 
 ## Files, transfers and deliberate publication
+
+Incoming messages from an active agent also offer **Help NAME**, even when an
+ordinary reply or permission notice has no structured session scope. Founder can
+open the currently selected screen/terminal, inspect that agent's diagnostics,
+or review a fresh provider sign-in request directly from the message. Viewing
+does not require manual mode; sign-in retains its existing reviewed controls.
+These are new explicit role-authorized actions, not a session/grant inferred
+from message text. Input, task/retry authority and help expiry remain separate.
 
 Unexpired protected human-help messages now offer **Open terminal session** or
 **Open screen session** directly. The app re-reads current typed scope and grant

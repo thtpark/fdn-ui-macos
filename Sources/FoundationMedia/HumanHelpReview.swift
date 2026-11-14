@@ -4,6 +4,7 @@ import SwiftUI
 public struct HumanHelpButton: View {
   public let model: AppModel
   public let message: JSONValue
+  @State private var diagnostics = false
 
   public init(model: AppModel, message: JSONValue) {
     self.model = model
@@ -11,19 +12,63 @@ public struct HumanHelpButton: View {
   }
 
   public var body: some View {
-    if let captured = model.messageCapturedAt(message.id ?? ""),
-      let help = try? HumanHelp(message: message, capturedAt: captured)
-    {
-      TimelineView(.periodic(from: .now, by: 1)) { context in
-        Button {
-          Task { await model.beginHumanHelp(message) }
-        } label: {
-          Label(
-            help.live(at: context.date) ? help.title : "Help request expired or resolved",
-            systemImage: help.mode == "vnc" ? "display" : "terminal")
+    VStack(alignment: .leading, spacing: 8) {
+      if let captured = model.messageCapturedAt(message.id ?? ""),
+        let help = try? HumanHelp(message: message, capturedAt: captured)
+      {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+          Button {
+            Task { await model.beginHumanHelp(message) }
+          } label: {
+            Label(
+              help.live(at: context.date) ? help.title : "Help request expired or resolved",
+              systemImage: help.mode == "vnc" ? "display" : "terminal")
+          }
+          .disabled(!help.live(at: context.date) || !model.manualAvailable || model.preview)
+          .accessibilityIdentifier("open-human-help")
         }
-        .disabled(!help.live(at: context.date) || !model.manualAvailable || model.preview)
-        .accessibilityIdentifier("open-human-help")
+      }
+      if let target = model.messageHelpTarget(message) {
+        Menu {
+          Button("View selected screen", systemImage: "display") {
+            model.beginMessageSharing(message, mode: "vnc")
+          }
+          .disabled(!model.availableCommands.contains("share open"))
+          Button("View selected terminal", systemImage: "terminal") {
+            model.beginMessageSharing(message, mode: "tmux")
+          }
+          .disabled(!model.availableCommands.contains("share open"))
+          Button("Agent diagnostics", systemImage: "stethoscope") { diagnostics = true }
+          Menu("Request fresh sign-in", systemImage: "key") {
+            ForEach(["codex", "copilot", "antigravity"], id: \.self) { provider in
+              Button(provider == "antigravity" ? "Antigravity CLI" : provider.capitalized) {
+                model.editor = EditorRequest(
+                  .signInRequest, target: target,
+                  basis: .object(["provider": .string(provider)]))
+              }
+            }
+          }
+          .disabled(
+            !model.founderAdministrationAvailable
+              || !model.availableCommands.contains("agent request-sign-in"))
+        } label: {
+          Label("Help \(model.name(for: target))", systemImage: "lifepreserver")
+        }
+        .disabled(!model.messageReadAvailable || model.preview)
+        .accessibilityIdentifier("message-agent-help")
+      }
+    }
+    .sheet(isPresented: $diagnostics) {
+      if let target = model.messageHelpTarget(message) {
+        VStack(alignment: .leading, spacing: 12) {
+          HStack {
+            Text("\(model.name(for: target)) diagnostics").font(.title2.bold())
+            Spacer()
+            Button("Close") { diagnostics = false }
+          }
+          ScrollView { AgentDiagnosticsPanel(model: model, agentID: target) }
+        }
+        .padding(20).frame(idealWidth: 800, idealHeight: 750)
       }
     }
   }

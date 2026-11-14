@@ -214,7 +214,7 @@ struct ConversationView: View {
   }
 }
 
-private struct ConversationMessageView: View {
+struct ConversationMessageView: View {
   let model: AppModel
   let message: JSONValue
   @State private var diagnosis = false

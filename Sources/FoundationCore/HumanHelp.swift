@@ -1,5 +1,11 @@
 import Foundation
 
+public struct SharingPresentation: Identifiable, Sendable {
+  public let id = UUID()
+  public let target: String
+  public let mode: String
+}
+
 public struct HumanHelp: Identifiable, Sendable {
   public let message: JSONValue
   public let capturedAt: Date

@@ -36,6 +36,31 @@ private actor DiagnosticRenderingCLI: AgentCLI {
 
 @MainActor
 final class NativeRenderTests: XCTestCase {
+  func testPlainAgentHelpRendersAnActionWithoutFabricatingAnAuthenticationSession() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "PlainMessageHelpRender-\(UUID().uuidString)")
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: root), client: PreviewCLI())
+    addTeardownBlock {
+      _ = await model.shutdown()
+      try FileManager.default.removeItem(at: root)
+    }
+    await model.connect()
+    let message: JSONValue = .object([
+      "id": .string("message_help_render"), "sender_id": .string(PreviewIDs.atlas),
+      "recipient_id": .string(PreviewIDs.mira), "kind": .string("direct"),
+      "body": .string("Authentication needs help; this ordinary reply creates no session."),
+    ])
+    let text = try await render(
+      ConversationMessageView(model: model, message: message),
+      name: "plain-agent-message-help", width: 750, height: 600)
+    XCTAssertTrue(text.contains("Help Atlas"), text)
+    XCTAssertFalse(text.contains("Open screen session"), text)
+    XCTAssertTrue(model.proposals.isEmpty)
+    XCTAssertNil(model.humanHelp)
+    XCTAssertNil(model.sharingHelp)
+  }
+
   func testPreferredModelEditorRendersAuthenticatedCatalogSelectionWithoutFreeFormModelInput()
     async throws
   {
