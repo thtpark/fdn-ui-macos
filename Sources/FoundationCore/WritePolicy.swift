@@ -190,6 +190,11 @@ public enum HumanWritePolicy {
           }
         }
       }
+    case .cliCommand:
+      guard actor.founder, actor.mode == "manual" else {
+        throw denied(
+          "Direct CLI writes require Founder authority and confirmed authoritative manual mode.")
+      }
     default: break
     }
   }

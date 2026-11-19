@@ -1,0 +1,360 @@
+import AppKit
+import Foundation
+import FoundationCore
+import SwiftUI
+import Vision
+import XCTest
+
+@testable import FoundationUI
+
+private actor ScriptedChatModelClient: ChatModelClient {
+  private var outputs: [String]
+  private(set) var prompts: [String] = []
+  private let providers: [ChatProviderOption]
+
+  init(
+    outputs: [String],
+    providers: [ChatProviderOption] = [
+      ChatProviderOption(
+        id: "copilot", version: "1.2.0", path: "/fixture/copilot",
+        authentication: "authenticated", models: ["claude-fixture", "gpt-fixture"]),
+      ChatProviderOption(
+        id: "codex", version: "1.0.0", path: "", authentication: "login-required", models: []),
+    ]
+  ) {
+    self.outputs = outputs
+    self.providers = providers
+  }
+
+  func discoverProviders(cli: any AgentCLI, settings: ConnectionSettings) async
+    -> [ChatProviderOption]
+  {
+    providers
+  }
+
+  func complete(
+    prompt: String, provider: ChatProviderOption, model: String, timeout: Int
+  ) async throws -> String {
+    prompts.append(prompt)
+    guard !outputs.isEmpty else {
+      return #"{"reply":"Fallback completion","actions":[]}"#
+    }
+    return outputs.removeFirst()
+  }
+}
+
+@MainActor
+final class FounderChatViewTests: XCTestCase {
+  private var directory: URL!
+
+  override func setUp() async throws {
+    _ = NSApplication.shared
+    directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FounderChatViewTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  }
+
+  override func tearDown() async throws {
+    UserDefaults(suiteName: "FoundationTaskPreview")?.removeObject(
+      forKey: "foundation.tasks.filters.\(PreviewIDs.mira)")
+    if let directory, FileManager.default.fileExists(atPath: directory.path) {
+      try FileManager.default.removeItem(at: directory)
+    }
+  }
+
+  func testMultiStepChatExecutesUIControlsTypedMutationsAndDirectAgentCLIInManualMode()
+    async throws
+  {
+    let step1 = """
+      {
+        "reply": "Checking tasks, creating the requested task, and submitting an improvement via agent-cli...",
+        "actions": [
+          {"type": "read", "query_kind": "tasks", "project": "\(PreviewIDs.project)"},
+          {"type": "ui_task_filters", "project": "\(PreviewIDs.project)", "mine": false, "status": "completed", "save_filter_as": "Ready to verify"},
+          {"type": "mutate", "mutation_kind": "taskCreate", "body": {"project_id": "\(PreviewIDs.project)", "title": "Chat-created onboarding audit", "description": "Created from Founder Chat.", "acceptance_criteria": "Independent review.", "priority": 1, "importance": 2, "attachment_ids": []}},
+          {"type": "cli", "arguments": ["improvement", "policy"]},
+          {"type": "cli", "arguments": ["improvement", "create"], "input": {"project_id": "project_foundation", "kind": "enhancement", "title": "Add export shortcut", "description": "Requested from Chat.", "acceptance_criteria": "Shortcut works."}},
+          {"type": "ui_open_sheet", "sheet": "add_agent", "name": "WorkerTwo", "host": "192.0.2.55", "user": "worker", "via_foundation": true}
+        ]
+      }
+      """
+    let step2 = """
+      {
+        "reply": "Created the new task, saved the filter, submitted the improvement request, and opened the Add agent form for review. Also see @\(PreviewIDs.task).",
+        "actions": [
+          {"type": "ui_navigate", "section": "tasks", "task_id": "\(PreviewIDs.task)", "task_tab": "Comments"}
+        ]
+      }
+      """
+    let step3 = """
+      {
+        "reply": "All requested UI and `agent-cli` actions succeeded. Open @\(PreviewIDs.task) for context.",
+        "actions": []
+      }
+      """
+
+    let scripted = ScriptedChatModelClient(outputs: [step1, step2, step3])
+    let store = PrivateStore(root: directory.appendingPathComponent("state"))
+    let preview = PreviewCLI(founder: true)
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview-cli"),
+      privateStore: store, client: preview, chatModelClient: scripted)
+    app.setVisible(true)
+    await app.connect()
+    await app.refreshChatProviders()
+
+    XCTAssertTrue(app.founderChatAvailable)
+    XCTAssertEqual(app.chatProviders.first?.id, "copilot")
+    app.selectChatModel("claude-fixture")
+
+    await app.sendChatPrompt(
+      "Create an onboarding audit task, submit an improvement via agent-cli, prepare WorkerTwo SSH onboarding, and open tasks."
+    )
+
+    XCTAssertFalse(app.chatBusy)
+    XCTAssertNil(app.chatError)
+    XCTAssertEqual(app.section, .tasks)
+    XCTAssertEqual(app.selectedTaskID, PreviewIDs.task)
+    XCTAssertEqual(app.taskTab, "Comments")
+    XCTAssertEqual(app.taskFilters.project, PreviewIDs.project)
+    XCTAssertFalse(app.taskFilters.mine)
+    XCTAssertEqual(app.taskFilters.status, "completed")
+    XCTAssertEqual(app.agentAddition?.draft.name, "WorkerTwo")
+    XCTAssertEqual(app.agentAddition?.draft.host, "192.0.2.55")
+    XCTAssertEqual(app.agentAddition?.draft.viaFoundation, true)
+
+    let chat = try XCTUnwrap(app.selectedChat)
+    let turn = try XCTUnwrap(chat.turns.first)
+    XCTAssertEqual(turn.state, .completed)
+    XCTAssertEqual(turn.model, "claude-fixture")
+    XCTAssertEqual(turn.actions.count, 7)
+    XCTAssertTrue(
+      turn.actions.allSatisfy { $0.state == "succeeded" },
+      "Actions: \(turn.actions.map { "\($0.summary)=\($0.state)" })")
+
+    XCTAssertEqual(app.proposals.count, 2)
+    XCTAssertTrue(
+      app.proposals.contains { $0.mutation.kind == .taskCreate && $0.state == .accepted })
+    XCTAssertTrue(
+      app.proposals.contains { $0.mutation.kind == .cliCommand && $0.state == .accepted })
+
+    let chatID = chat.id
+    app.disconnect()
+    XCTAssertTrue(app.chats.isEmpty)
+    await app.connect()
+    XCTAssertEqual(app.chats.map(\.id), [chatID])
+    XCTAssertEqual(app.chats.first?.turns.first?.assistantReply, turn.assistantReply)
+    await app.shutdown()
+  }
+
+  func testAIModeAllowsReadsAndUINavigationButBlocksAllChatWrites() async throws {
+    let step1 = """
+      {
+        "reply": "Testing reads, navigation, and write gates while in AI mode...",
+        "actions": [
+          {"type": "read", "query_kind": "projects"},
+          {"type": "cli", "arguments": ["improvement", "list"]},
+          {"type": "ui_navigate", "section": "projects", "project_id": "\(PreviewIDs.project)"},
+          {"type": "mutate", "mutation_kind": "taskCreate", "body": {"project_id": "\(PreviewIDs.project)", "title": "Should be blocked in AI mode"}},
+          {"type": "cli", "arguments": ["improvement", "create"], "input": {"project_id": "project_foundation", "kind": "enhancement", "title": "Blocked CLI write"}}
+        ]
+      }
+      """
+    let step2 = """
+      {
+        "reply": "Read projects and navigated to @\(PreviewIDs.project), while both writes were blocked because Manual mode is required.",
+        "actions": []
+      }
+      """
+
+    let preview = PreviewCLI(founder: true)
+    _ = try await preview.mutate(
+      Mutation(
+        .mode, target: PreviewIDs.mira,
+        body: .object(["mode": .string("ai"), "reason": .string("Switch Founder to AI mode")]),
+        revision: 1),
+      operationID: "set_ai_mode")
+
+    let scripted = ScriptedChatModelClient(outputs: [step1, step2])
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview-cli"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("ai-mode-state")),
+      client: preview, chatModelClient: scripted)
+    app.setVisible(true)
+    await app.connect()
+    XCTAssertEqual(app.actor?.mode, "ai")
+    XCTAssertFalse(app.manualAvailable)
+
+    await app.sendChatPrompt("Check projects, open Fieldwork, and try creating a task.")
+
+    XCTAssertEqual(app.section, .projects)
+    XCTAssertEqual(app.selectedProjectID, PreviewIDs.project)
+    XCTAssertTrue(app.proposals.isEmpty, "No proposals may be created in AI mode.")
+
+    let turn = try XCTUnwrap(app.selectedChat?.turns.first)
+    XCTAssertEqual(turn.state, .completed)
+    XCTAssertEqual(
+      turn.actions.map(\.state), ["succeeded", "succeeded", "succeeded", "blocked", "blocked"])
+    await app.shutdown()
+  }
+
+  func testSidebarChatVisibilityAndFounderOnlyEnforcement() async throws {
+    for founder in [true, false] {
+      let app = AppModel(
+        preview: true, settings: .init(executable: "/preview"),
+        privateStore: PrivateStore(
+          root: directory.appendingPathComponent(founder ? "founder-ui" : "worker-ui")),
+        client: PreviewCLI(founder: founder))
+      app.setVisible(true)
+      await app.connect()
+      let text = try await renderView(WorkspaceView(model: app), width: 1280, height: 820)
+      XCTAssertTrue(text.localizedCaseInsensitiveContains("Overview"), text)
+      XCTAssertEqual(
+        text.localizedCaseInsensitiveContains("Chat"), founder,
+        "Sidebar rendered text for founder=\(founder): \(text)")
+      if !founder {
+        XCTAssertFalse(app.founderChatAvailable)
+        await app.sendChatPrompt("Attempt non-Founder chat")
+        XCTAssertTrue(app.chats.isEmpty)
+        XCTAssertNotNil(app.chatError)
+        app.section = .chat
+        let denied = try await renderView(ChatWorkspace(model: app), width: 900, height: 500)
+        XCTAssertTrue(denied.localizedCaseInsensitiveContains("Founder-only"), denied)
+      }
+      await app.shutdown()
+    }
+  }
+
+  func testChatWorkspaceRendersConversationEntityLinksAndModeNotice() async throws {
+    let scripted = ScriptedChatModelClient(outputs: [
+      #"{"reply":"Reviewed @\#(PreviewIDs.task) in @\#(PreviewIDs.project).","actions":[{"type":"read","query_kind":"tasks"}]}"#,
+      #"{"reply":"Reviewed @\#(PreviewIDs.task) in @\#(PreviewIDs.project).","actions":[]}"#,
+    ])
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("render-chat")),
+      client: PreviewCLI(founder: true), chatModelClient: scripted)
+    app.setVisible(true)
+    await app.connect()
+    app.section = .chat
+    await app.refreshChatProviders()
+    await app.sendChatPrompt("Review onboarding tasks")
+
+    let rendered = try await renderView(
+      ChatWorkspace(model: app).entityLinks(model: app) { app.openReference($0) },
+      width: 1250, height: 820)
+    for expected in [
+      "Chat", "Copilot", "Review onboarding tasks", "Executed actions",
+      "Polish the onboarding flow", "Fieldwork",
+    ] {
+      XCTAssertTrue(rendered.localizedCaseInsensitiveContains(expected), rendered)
+    }
+    XCTAssertFalse(rendered.contains(PreviewIDs.task), rendered)
+    await app.shutdown()
+  }
+
+  func testFormatRepairRetryAndCancellationRemainClean() async throws {
+    let scripted = ScriptedChatModelClient(outputs: [
+      "{broken-json",
+      #"{"reply":"Recovered after format correction.","actions":[]}"#,
+    ])
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("repair-chat")),
+      client: PreviewCLI(founder: true), chatModelClient: scripted)
+    app.setVisible(true)
+    await app.connect()
+    await app.sendChatPrompt("Test JSON repair")
+    let turn = try XCTUnwrap(app.selectedChat?.turns.first)
+    XCTAssertEqual(turn.state, .completed)
+    XCTAssertEqual(turn.assistantReply, "Recovered after format correction.")
+    let prompts = await scripted.prompts
+    XCTAssertEqual(prompts.count, 2)
+    XCTAssertTrue(prompts[1].contains("FORMAT_CORRECTION_REQUIRED"))
+    await app.shutdown()
+  }
+
+  func testStopChatCancelsInFlightTurnAndBackNavigationRestoresSelectedChat() async throws {
+    actor SlowChatModelClient: ChatModelClient {
+      func discoverProviders(cli: any AgentCLI, settings: ConnectionSettings) async
+        -> [ChatProviderOption]
+      {
+        [
+          ChatProviderOption(
+            id: "copilot", version: "1.0.0", path: "/fixture/copilot",
+            authentication: "authenticated", models: ["slow-model"])
+        ]
+      }
+      func complete(
+        prompt: String, provider: ChatProviderOption, model: String, timeout: Int
+      ) async throws -> String {
+        try await Task.sleep(for: .seconds(10))
+        return #"{"reply":"Should not finish","actions":[]}"#
+      }
+    }
+
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("cancel-chat")),
+      client: PreviewCLI(founder: true), chatModelClient: SlowChatModelClient())
+    app.setVisible(true)
+    await app.connect()
+    app.section = .chat
+    let createdFirst = await app.createChat()
+    let createdSecond = await app.createChat()
+    let firstChat = try XCTUnwrap(createdFirst)
+    let secondChat = try XCTUnwrap(createdSecond)
+    XCTAssertEqual(app.selectedChatID, secondChat.id)
+    try await Task.sleep(for: .milliseconds(30))
+    app.selectedChatID = firstChat.id
+    try await Task.sleep(for: .milliseconds(30))
+    app.goBack()
+    XCTAssertEqual(app.selectedChatID, secondChat.id)
+
+    let sendTask = Task { await app.sendChatPrompt("Long running prompt") }
+    try await Task.sleep(for: .milliseconds(60))
+    XCTAssertTrue(app.chatBusy)
+    app.stopChat()
+    await sendTask.value
+    XCTAssertFalse(app.chatBusy)
+    XCTAssertEqual(app.selectedChat?.turns.last?.state, .cancelled)
+    await app.shutdown()
+  }
+
+  private func renderView<V: View>(_ root: V, width: CGFloat, height: CGFloat) async throws
+    -> String
+  {
+    let view = NSHostingView(
+      rootView: root.background(Color.workspaceCanvas).environment(\.colorScheme, .light))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .aqua)
+    view.appearance = NSAppearance(named: .aqua)
+    defer { window.contentView = nil }
+    window.contentView = view
+    view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+    view.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(200))
+    view.layoutSubtreeIfNeeded()
+    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    let image = try XCTUnwrap(bitmap.cgImage)
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["en-US"]
+    request.usesLanguageCorrection = false
+    try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+    let recognized = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+      .joined(separator: " ")
+    let homoglyphs: [Character: Character] = [
+      "\u{0410}": "A", "\u{0412}": "B", "\u{0421}": "C", "\u{0415}": "E",
+      "\u{041D}": "H", "\u{041A}": "K", "\u{041C}": "M", "\u{041E}": "O",
+      "\u{0420}": "P", "\u{0422}": "T", "\u{0425}": "X", "\u{0430}": "a",
+      "\u{0441}": "c", "\u{0435}": "e", "\u{043E}": "o", "\u{0440}": "p",
+      "\u{0445}": "x",
+    ]
+    return String(recognized.map { homoglyphs[$0] ?? $0 })
+  }
+}

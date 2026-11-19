@@ -11,6 +11,13 @@ struct OverviewView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         PageHeading(title: "Overview") {
+          if model.actor?.founder == true {
+            Button {
+              model.section = .chat
+            } label: {
+              Label("AI Chat", systemImage: "sparkles")
+            }
+          }
           ManualButton(
             title: "Message", symbol: "square.and.pencil", model: model,
             request: EditorRequest(.message)

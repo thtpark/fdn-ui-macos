@@ -138,6 +138,42 @@ public actor PrivateStore {
     try ensureDirectory()
     if unlink(url.path) != 0 && errno != ENOENT { throw fileError("Remove saved draft") }
   }
+  public func saveChat(_ conversation: ChatConversation) throws {
+    guard conversation.id.range(of: "^chat_[0-9a-f]{32}$", options: .regularExpression) != nil
+    else {
+      throw CLIFailure.invalid("Invalid chat conversation identifier.")
+    }
+    try write(JSONEncoder().encode(conversation), name: "chat_\(conversation.id).json")
+  }
+  public func chats(binding: IdentityBinding, settings: ConnectionSettings) throws
+    -> [ChatConversation]
+  {
+    try ensureDirectory()
+    return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+      .filter { $0.lastPathComponent.hasPrefix("chat_chat_") && $0.pathExtension == "json" }
+      .map { try JSONDecoder().decode(ChatConversation.self, from: read($0)) }
+      .filter { $0.binding == binding && $0.settings == settings }
+      .sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
+  }
+  public func deleteChat(id: String, binding: IdentityBinding, settings: ConnectionSettings) throws
+  {
+    guard id.range(of: "^chat_[0-9a-f]{32}$", options: .regularExpression) != nil else {
+      throw CLIFailure.invalid("Invalid chat conversation identifier.")
+    }
+    try ensureDirectory()
+    let url = root.appendingPathComponent("chat_\(id).json")
+    var info = stat()
+    if lstat(url.path, &info) != 0 {
+      if errno == ENOENT { return }
+      throw fileError("Inspect saved chat")
+    }
+    let existing = try JSONDecoder().decode(ChatConversation.self, from: read(url))
+    guard existing.binding == binding, existing.settings == settings else {
+      throw CLIFailure(
+        code: "permission-denied", message: "Chat belongs to another identity or connection.")
+    }
+    if unlink(url.path) != 0 && errno != ENOENT { throw fileError("Remove saved chat") }
+  }
   private func draftName(_ key: String, _ binding: IdentityBinding) throws -> String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys

@@ -6,7 +6,6 @@ struct RegistryWorkspace: View {
   @Bindable var model: AppModel
   let kind: ReadQuery.Kind
   @State private var search = ""
-  @State private var addingAgent = false
   private var query: ReadQuery { ReadQuery(kind) }
   private var agentRegistry: Bool { kind == .agents }
   private var selected: Binding<String?> {
@@ -28,7 +27,7 @@ struct RegistryWorkspace: View {
           }
           if agentRegistry && model.actor?.founder == true {
             Button {
-              addingAgent = true
+              model.agentAddition = AgentAdditionRequest()
             } label: {
               Label("Add agent", systemImage: "plus")
             }
@@ -89,7 +88,6 @@ struct RegistryWorkspace: View {
         }.padding(28)
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .sheet(isPresented: $addingAgent) { AgentAdditionView(model: model) }
     .task(id: query) {
       model.activeQueries = [query]
       await model.load(query)

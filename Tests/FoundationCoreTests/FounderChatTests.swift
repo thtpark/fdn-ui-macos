@@ -1,0 +1,302 @@
+import Darwin
+import Foundation
+import XCTest
+
+@testable import FoundationCore
+
+@MainActor
+final class FounderChatTests: XCTestCase {
+  private var directory: URL!
+
+  override func setUp() async throws {
+    directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FounderChatCoreTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(
+      at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  }
+
+  override func tearDown() async throws {
+    if let directory, FileManager.default.fileExists(atPath: directory.path) {
+      try FileManager.default.removeItem(at: directory)
+    }
+  }
+
+  func testDirectCLIClassifierSeparatesReadsWritesProtectedUIAndForbiddenFlags() throws {
+    let readCases: [[String]] = [
+      ["status"],
+      ["doctor"],
+      ["--version"],
+      ["help"],
+      ["improvement", "policy"],
+      ["improvement", "list", "--project", "project_foundation"],
+      ["repository", "list"],
+      ["repository", "upstream", "repo_fixture"],
+      ["agent", "diagnose", PreviewIDs.atlas],
+      ["watch", "--once", "--limit", "10"],
+      ["guide", "show", "COMMANDS.md"],
+      ["provider", "status", "--provider", "copilot"],
+      ["software", "inventory"],
+      ["task", "change", "--help"],
+    ]
+    for args in readCases {
+      XCTAssertEqual(
+        try DirectCLICommand.classify(arguments: args, hasInput: false), .read,
+        "Expected read classification for \(args)")
+    }
+
+    let writeCases: [([String], Bool, Bool)] = [
+      (["improvement", "create"], true, true),
+      (["improvement", "decide", "imp_1"], true, true),
+      (["repository", "sync", "repo_1"], true, true),
+      (["repository", "upstream", "repo_1"], true, false),
+      (["agent", "diagnose", PreviewIDs.atlas, "--refresh"], false, true),
+      (["project", "delegate", PreviewIDs.project], true, true),
+      (["device", "revoke", "device_secondary"], true, true),
+      (["preferences", "set"], true, false),
+      (["guide", "install"], false, false),
+    ]
+    for (args, hasInput, replayable) in writeCases {
+      XCTAssertEqual(
+        try DirectCLICommand.classify(arguments: args, hasInput: hasInput), .write,
+        "Expected write classification for \(args)")
+      let mutation = Mutation.cliCommand(
+        arguments: args,
+        input: hasInput ? .object(["reason": .string("Fixture")]) : nil,
+        revision: 3)
+      try mutation.validate()
+      XCTAssertEqual(
+        mutation.exactReplaySupported, replayable, "Replayability mismatch for \(args)")
+      let expectedArgs = hasInput ? args + ["--input", "-"] : args
+      XCTAssertEqual(try mutation.arguments(), expectedArgs)
+    }
+
+    for protectedArgs in [
+      ["agent", "add", "--host", "192.0.2.1", "--user", "worker", "--name", "Worker"],
+      ["assistance", "open", "grant_1"],
+      ["share", "open", PreviewIDs.atlas, "--mode", "vnc"],
+      ["provider", "login", "--provider", "copilot"],
+    ] {
+      guard case .protectedUI = try DirectCLICommand.classify(arguments: protectedArgs) else {
+        XCTFail("Expected protectedUI for \(protectedArgs)")
+        continue
+      }
+    }
+
+    for unsupportedArgs in [
+      ["observe"],
+      ["watch"],
+      ["provider", "exec", "--provider", "copilot", "--", "--version"],
+      ["repository", "remote"],
+    ] {
+      guard case .unsupported = try DirectCLICommand.classify(arguments: unsupportedArgs) else {
+        XCTFail("Expected unsupported for \(unsupportedArgs)")
+        continue
+      }
+    }
+
+    for invalidArgs in [
+      [],
+      ["--config", "/tmp/other.json", "status"],
+      ["--operation-id", "forged", "task", "create"],
+      ["task", "create", "--input", "/etc/passwd"],
+      ["status\0bad"],
+    ] {
+      XCTAssertThrowsError(try DirectCLICommand.classify(arguments: invalidArgs))
+    }
+  }
+
+  func testStepEnvelopeUnwrapsCodeFencesAndRejectsEmptyOrMalformedJSON() throws {
+    let fenced = """
+      ```json
+      {
+        "reply": "Checked @\(PreviewIDs.task).",
+        "actions": [
+          {"type": "read", "query_kind": "tasks"}
+        ]
+      }
+      ```
+      """
+    let parsed = try ChatStepEnvelope.parse(fenced)
+    XCTAssertEqual(parsed.actions.count, 1)
+    XCTAssertEqual(parsed.actions.first?.queryKind, "tasks")
+    XCTAssertTrue(parsed.reply.contains(PreviewIDs.task))
+
+    let plain = try ChatStepEnvelope.parse("Plain conversational answer with no actions.")
+    XCTAssertTrue(plain.actions.isEmpty)
+    XCTAssertEqual(plain.reply, "Plain conversational answer with no actions.")
+
+    XCTAssertThrowsError(try ChatStepEnvelope.parse("   "))
+    XCTAssertThrowsError(try ChatStepEnvelope.parse(#"{"reply": "", "actions": []}"#))
+    XCTAssertThrowsError(try ChatStepEnvelope.parse(#"{"reply": "unterminated"#))
+  }
+
+  func testChatPersistenceIsOwnerOnlyAndIsolatedByIdentityAndSettings() async throws {
+    let store = PrivateStore(root: directory.appendingPathComponent("store"))
+    let bindingA = try IdentityBinding(
+      .object([
+        "instance_id": .string("inst_1"), "agent_id": .string(PreviewIDs.mira),
+        "device_id": .string("dev_a"), "generation": .integer(1),
+      ]))
+    let bindingB = try IdentityBinding(
+      .object([
+        "instance_id": .string("inst_1"), "agent_id": .string(PreviewIDs.mira),
+        "device_id": .string("dev_a"), "generation": .integer(2),
+      ]))
+    let settingsA = ConnectionSettings(executable: "/bin/cli-a", configuration: "/cfg/a.json")
+    let settingsB = ConnectionSettings(executable: "/bin/cli-b", configuration: "/cfg/b.json")
+
+    var chatA = ChatConversation(
+      binding: bindingA, settings: settingsA, title: "First chat", provider: "copilot",
+      model: "model-1", createdAt: 100, updatedAt: 200)
+    chatA.turns.append(
+      ChatTurn(
+        userPrompt: "Inspect tasks", createdAt: 150, completedAt: 200, provider: "copilot",
+        model: "model-1", state: .completed, assistantReply: "Found 3 tasks."))
+    try await store.saveChat(chatA)
+
+    let chatFile = directory.appendingPathComponent("store/chat_\(chatA.id).json")
+    var info = stat()
+    XCTAssertEqual(lstat(chatFile.path, &info), 0)
+    XCTAssertEqual(info.st_mode & 0o777, 0o600)
+
+    let loadedA = try await store.chats(binding: bindingA, settings: settingsA)
+    XCTAssertEqual(loadedA.map(\.id), [chatA.id])
+    XCTAssertEqual(loadedA.first?.turns.first?.assistantReply, "Found 3 tasks.")
+
+    let otherGeneration = try await store.chats(binding: bindingB, settings: settingsA)
+    let otherSettings = try await store.chats(binding: bindingA, settings: settingsB)
+    XCTAssertTrue(otherGeneration.isEmpty)
+    XCTAssertTrue(otherSettings.isEmpty)
+
+    do {
+      try await store.deleteChat(id: chatA.id, binding: bindingB, settings: settingsA)
+      XCTFail("Cross-generation chat deletion should fail.")
+    } catch {
+      XCTAssertEqual((error as? CLIFailure)?.code, "permission-denied")
+    }
+    try await store.deleteChat(id: chatA.id, binding: bindingA, settings: settingsA)
+    let afterDelete = try await store.chats(binding: bindingA, settings: settingsA)
+    XCTAssertTrue(afterDelete.isEmpty)
+  }
+
+  func testChatRedactorStripsProtectedKeysAndBoundsPayloads() {
+    let raw: JSONValue = .object([
+      "safe": .string("visible"),
+      "token": .string("secret-token"),
+      "nested": .object([
+        "Password": .string("top-secret"),
+        "bootstrap_url": .string("http://127.0.0.1:9999/bootstrap?key=secret"),
+        "title": .string("Keep me"),
+      ]),
+    ])
+    let sanitized = ChatRedactor.sanitize(raw)
+    XCTAssertEqual(sanitized["safe"]?.string, "visible")
+    XCTAssertEqual(sanitized["token"]?.string, "[REDACTED]")
+    XCTAssertEqual(sanitized["nested"]?["Password"]?.string, "[REDACTED]")
+    XCTAssertEqual(sanitized["nested"]?["bootstrap_url"]?.string, "[REDACTED]")
+    XCTAssertEqual(sanitized["nested"]?["title"]?.string, "Keep me")
+  }
+
+  #if os(macOS)
+    func testCopilotCodexAndAntigravityNativeModelAdaptersWithFixtureBinaries() async throws {
+      let client = NativeChatModelClient()
+
+      let copilotBin = directory.appendingPathComponent("fixture-copilot")
+      let copilotScript = """
+        #!/usr/bin/env python3
+        import json, sys
+        args = sys.argv[1:]
+        assert "--output-format" in args and "json" in args
+        assert "--no-ask-user" in args and "--no-auto-update" in args
+        assert "--disable-builtin-mcps" in args
+        prompt = sys.stdin.read()
+        assert "FDN_TEST_PROMPT" in prompt
+        assert "FDN_TEST_PROMPT" not in " ".join(args)
+        print(json.dumps({"type": "assistant.message", "agentId": "subagent", "data": {"content": "ignored"}}))
+        print(json.dumps({"type": "assistant.message", "data": {"apiCallId": "c1", "chunkIndex": 0, "chunkCount": 2, "content": "reasoning"}}))
+        print(json.dumps({"type": "assistant.message", "data": {"apiCallId": "c1", "chunkIndex": 1, "chunkCount": 2, "phase": "final_answer", "content": "{\\"reply\\":\\"Copilot fixture ok\\",\\"actions\\":[]}"}}))
+        print(json.dumps({"type": "result", "exitCode": 0}))
+        """
+      try Data(copilotScript.utf8).write(to: copilotBin)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: copilotBin.path)
+
+      let copilotReply = try await client.complete(
+        prompt: "FDN_TEST_PROMPT",
+        provider: ChatProviderOption(
+          id: "copilot", version: "1.0.0", path: copilotBin.path,
+          authentication: "authenticated", models: ["gpt-fixture"]),
+        model: "gpt-fixture", timeout: 15)
+      XCTAssertEqual(try ChatStepEnvelope.parse(copilotReply).reply, "Copilot fixture ok")
+
+      let codexBin = directory.appendingPathComponent("fixture-codex")
+      let codexScript = """
+        #!/usr/bin/env python3
+        import json, pathlib, sys
+        args = sys.argv[1:]
+        assert "--sandbox" in args and "read-only" in args
+        assert "features.shell_tool=false" in args
+        out_index = args.index("--output-last-message")
+        out_file = pathlib.Path(args[out_index + 1])
+        prompt = sys.stdin.read()
+        assert "FDN_CODEX_PROMPT" in prompt
+        out_file.write_text('{"reply":"Codex fixture ok","actions":[]}')
+        print(json.dumps({"type": "thread.started"}))
+        """
+      try Data(codexScript.utf8).write(to: codexBin)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: codexBin.path)
+
+      let codexReply = try await client.complete(
+        prompt: "FDN_CODEX_PROMPT",
+        provider: ChatProviderOption(
+          id: "codex", version: "1.2.0", path: codexBin.path,
+          authentication: "credentials-present-unverified", models: ["o-fixture"]),
+        model: "o-fixture", timeout: 15)
+      XCTAssertEqual(try ChatStepEnvelope.parse(codexReply).reply, "Codex fixture ok")
+
+      let agyBin = directory.appendingPathComponent("fixture-agy")
+      let agyScript = """
+        #!/usr/bin/env python3
+        import json, sys
+        args = sys.argv[1:]
+        assert args[0] == "acp" and "--stdio" in args
+        assert "--gemini-dir" in args
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            req = json.loads(raw)
+            mid = req["id"]
+            method = req["method"]
+            if method == "initialize":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+            elif method == "session/new":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_1"}}), flush=True)
+            elif method == "session/set_model":
+                assert req["params"]["modelId"] == "gemini-fixture"
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+            elif method == "session/prompt":
+                text = req["params"]["prompt"][0]["text"]
+                assert "FDN_AGY_PROMPT" in text
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "{\\"reply\\":\\"Antigravity fixture ok\\",\\"actions\\":[]}"}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+            elif method == "session/close":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+                break
+        """
+      try Data(agyScript.utf8).write(to: agyBin)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: agyBin.path)
+
+      let fakeHome = directory.appendingPathComponent("home", isDirectory: true)
+      let invDir = fakeHome.appendingPathComponent("inv_1", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: invDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let agyReply = try await AntigravityACPClient.complete(
+        executable: agyBin.path, prompt: "FDN_AGY_PROMPT", model: "gemini-fixture",
+        home: fakeHome, invocationDir: invDir, timeout: 15)
+      XCTAssertEqual(try ChatStepEnvelope.parse(agyReply).reply, "Antigravity fixture ok")
+    }
+  #endif
+}

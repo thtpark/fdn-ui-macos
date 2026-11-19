@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.11 development source includes optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
+The 0.4.12 development source includes a Founder-only direct AI Chat workspace, optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
 computer environment monitoring, scoped announcements, deliberate publications
 and secure file transfers with inline attached images/videos.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
@@ -10,6 +10,25 @@ The portable `FoundationCore` library is now shared with the sibling iOS app:
 DTOs, commands, editor drafts, thread projections, paging, manual policy and exact
 proposal storage have one implementation. macOS process adapters remain
 platform-gated; the native macOS app still uses its installed local CLI.
+
+## Founder AI chat
+
+Founder can open **Chat** from the Workspace sidebar to interact directly with
+an authenticated local AI model (`Copilot`, `Codex` or standalone `Antigravity CLI`)
+reported on this Mac. The model operates in a bounded multi-step action loop: it
+can read Foundation resources, navigate screens, update task filters, open
+prefilled native review sheets, execute typed mutations and run direct
+`agent-cli` commands when no dedicated UI control exists.
+
+Reads, UI navigation and sheet launches work in both `AI` and `Manual` modes.
+Every state-changing write revalidates current Founder identity and requires
+authoritative `Manual` mode, recording durable `ui_...` operation proposals in
+local owner-only storage for exact reconciliation. Protected human-only flows
+(`agent add`, `assistance open`, `share open`, `provider login`) never run
+through captured JSON; Chat opens their native human terminal or viewer sheets
+so credentials and session bootstrap URLs stay out of model context.
+Conversations remain private on this Mac, scoped to the connected identity/device
+generation and connection settings.
 
 ## Per-agent diagnostics and Founder recovery
 

@@ -71,6 +71,9 @@ public struct WorkspaceView: View {
     }
     .sheet(item: $model.announcement) { request in AnnouncementView(model: model, request: request)
     }
+    .sheet(item: $model.agentAddition) { request in
+      AgentAdditionView(model: model, initialDraft: request.draft)
+    }
     .task { if model.preview && !model.connected { await model.connect() } }
     .onChange(of: scenePhase, initial: true) { _, phase in model.setVisible(phase == .active) }
     .onOpenURL { url in
@@ -119,10 +122,12 @@ public struct WorkspaceView: View {
         VStack(alignment: .leading, spacing: 22) {
           sidebarGroup(
             "Workspace",
-            sections: [
-              .overview, .inbox, .tasks, .projects, .agents, .notes, .files, .publications,
-              .activity,
-            ])
+            sections: [.overview]
+              + (model.actor?.founder == true ? [.chat] : [])
+              + [
+                .inbox, .tasks, .projects, .agents, .notes, .files, .publications,
+                .activity,
+              ])
           sidebarGroup("This computer", sections: [.knowledge, .workspaces, .providers])
           sidebarGroup(
             "Inspect",
@@ -191,6 +196,7 @@ public struct WorkspaceView: View {
   @ViewBuilder private var sectionContent: some View {
     switch model.section ?? .overview {
     case .overview: OverviewView(model: model)
+    case .chat: ChatWorkspace(model: model)
     case .tasks: TaskWorkspace(model: model)
     case .inbox: InboxWorkspace(model: model)
     case .notes: NotesWorkspace(model: model)

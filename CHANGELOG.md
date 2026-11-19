@@ -1,4 +1,16 @@
-# Foundation for macOS 0.4.10 (development)
+# Foundation for macOS 0.4.12 (development)
+
+- Add a Founder-only **Chat** workspace for direct multi-step interaction with
+  authenticated local `Copilot`, `Codex` and `Antigravity CLI` models on this Mac.
+- Allow the AI model to operate UI navigation, task filters, prefilled sheets,
+  typed reads/mutations and direct `agent-cli` commands when no UI control exists.
+- Allow reads and UI navigation in both `AI` and `Manual` modes while requiring
+  revalidated authoritative `Manual` mode and durable `Proposal` receipts for
+  every state-changing write; keep protected SSH/sign-in/sharing viewers human-only.
+- Retain chat conversations privately per identity/device generation and
+  connection settings without backend schema or CLI changes.
+
+## Foundation for macOS 0.4.10 (development)
 
 - Offer only fresh authenticated provider/model options from the selected
   enrolled computer, with generation-bound proposals and explicit stale/unverified

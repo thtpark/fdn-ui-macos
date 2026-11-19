@@ -1,5 +1,14 @@
 import Foundation
 
+public struct AgentAdditionRequest: Identifiable, Equatable, Sendable {
+  public let id = UUID()
+  public var draft: AgentAdditionDraft
+
+  public init(draft: AgentAdditionDraft = .init()) {
+    self.draft = draft
+  }
+}
+
 public struct AgentAdditionDraft: Equatable, Sendable {
   public var name = ""
   public var host = ""

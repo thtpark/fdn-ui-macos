@@ -863,6 +863,12 @@ public actor PreviewCLI: AgentCLI {
       result = .object(object)
     case .preferences, .mentionAcknowledge, .workspaceBind, .workspaceEnable, .workspaceDisable:
       result = mutation.body
+    case .cliCommand:
+      result = .object([
+        "arguments": mutation.body["arguments"] ?? .array([]),
+        "input": mutation.body["input"] ?? .null,
+        "preview": .bool(true),
+      ])
     }
     receipts[operationID] = (mutation, result)
     sequence += 1
@@ -915,6 +921,53 @@ public actor PreviewCLI: AgentCLI {
     for observer in observers.values { observer.finish() }
     observers.removeAll()
     subscriptions.removeAll()
+  }
+  public func runRead(arguments: [String]) async throws -> CLIResponse {
+    guard try DirectCLICommand.classify(arguments: arguments) == .read else {
+      throw CLIFailure.invalid("Only read-only CLI commands may use runRead.")
+    }
+    let first = arguments[0]
+    let second = arguments.count > 1 ? arguments[1] : ""
+    switch (first, second) {
+    case ("provider", "status"):
+      var name = "copilot"
+      if let idx = arguments.firstIndex(of: "--provider"), idx + 1 < arguments.count {
+        name = arguments[idx + 1]
+      }
+      if name == "copilot" {
+        return CLIResponse(
+          data: .object([
+            "provider": .string("copilot"), "version": .string("1.0.1-preview"),
+            "path": .string("/preview/copilot"), "authentication": .string("authenticated"),
+            "models": .array([.string("preview-model")]),
+          ]), operationID: nil, warnings: [])
+      }
+      return CLIResponse(
+        data: .object([
+          "provider": .string(name), "version": .string("1.0.0-preview"),
+          "path": .string(""), "authentication": .string("login-required"),
+          "models": .array([]),
+        ]), operationID: nil, warnings: [])
+    case ("status", _): return try await query(ReadQuery(.status))
+    case ("doctor", _): return try await query(ReadQuery(.doctor))
+    case ("agent", "list"): return try await query(ReadQuery(.agents))
+    case ("project", "list"): return try await query(ReadQuery(.projects))
+    case ("guide", "list"): return try await query(ReadQuery(.guides))
+    case ("guide", "show") where arguments.count > 2:
+      return try await query(ReadQuery(.guide, id: arguments[2]))
+    case ("improvement", "policy"):
+      return CLIResponse(
+        data: .object(["enabled": .bool(false), "revision": .integer(0)]), operationID: nil,
+        warnings: [])
+    case ("improvement", "list"), ("repository", "list"), ("software", "list"):
+      return CLIResponse(data: page([]), operationID: nil, warnings: [])
+    default:
+      return CLIResponse(
+        data: .object([
+          "arguments": .array(arguments.map(JSONValue.string)),
+          "preview": .bool(true),
+        ]), operationID: nil, warnings: [])
+    }
   }
   private func entityPage(_ values: [JSONValue], query: ReadQuery) throws -> JSONValue {
     guard (1...200).contains(query.limit) else {

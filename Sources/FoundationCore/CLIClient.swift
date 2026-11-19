@@ -7,6 +7,15 @@ public protocol AgentCLI: Sendable {
   func observations() async -> AsyncThrowingStream<ObservationEvent, any Error>
   func setSubscriptions(_ queries: [ReadQuery]) async throws
   func close() async
+  func runRead(arguments: [String]) async throws -> CLIResponse
+}
+
+extension AgentCLI {
+  public func runRead(arguments: [String]) async throws -> CLIResponse {
+    throw CLIFailure(
+      code: "prerequisite",
+      message: "Direct CLI read execution requires a local CLI adapter.")
+  }
 }
 
 private actor PermitPool {
@@ -85,6 +94,23 @@ private actor PermitPool {
     }
     public func close() async { await observer.close() }
 
+    public func runRead(arguments: [String]) async throws -> CLIResponse {
+      guard try DirectCLICommand.classify(arguments: arguments) == .read else {
+        throw CLIFailure.invalid("Only bounded read-only agent-cli commands may use runRead.")
+      }
+      let invocation = try Invocation(settings: settings, command: arguments)
+      try await readers.acquire()
+      do {
+        let output = try await runner.run(invocation, onLine: nil)
+        let response = try CLIResponse.decode(output.stdout, exitStatus: output.exitStatus)
+        await readers.release()
+        return response
+      } catch {
+        await readers.release()
+        throw error
+      }
+    }
+
     public func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
       try mutation.validate()
       guard !mutation.requiresProtectedTerminal else {
@@ -92,7 +118,7 @@ private actor PermitPool {
           "This action requires the app's explicit protected human terminal, never captured JSON.")
       }
       let args = try mutation.arguments()
-      let input = args.suffix(2) == ["--input", "-"] ? try mutation.body.encoded() : Data()
+      let input = args.suffix(2) == ["--input", "-"] ? try mutation.stdinBody.encoded() : Data()
       let invocation = try Invocation(
         settings: settings, command: args, input: input, operationID: operationID,
         revision: mutation.revision)

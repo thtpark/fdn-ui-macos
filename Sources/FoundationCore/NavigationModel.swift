@@ -43,6 +43,7 @@ public struct SavedTaskFilter: Codable, Hashable, Identifiable, Sendable {
 
 struct WorkspaceRoute: Equatable {
   var section: WorkspaceSection?
+  var chat: String?
   var task: String?
   var message: String?
   var agent: String?

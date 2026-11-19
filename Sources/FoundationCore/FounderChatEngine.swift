@@ -1,0 +1,830 @@
+import Foundation
+
+public enum FounderChatPrompt {
+  public static func build(
+    actor: AgentSnapshot,
+    uiSnapshot: JSONValue,
+    availableCommands: Set<String>,
+    conversation: ChatConversation,
+    currentPrompt: String,
+    stepObservations: [JSONValue],
+    repairError: String? = nil
+  ) throws -> String {
+    var lines: [String] = []
+    lines.append("FDN_FOUNDER_CHAT_CONTRACT")
+    lines.append(
+      "You are the direct AI assistant for Founder \(actor.name) (\(actor.id)) inside Foundation for macOS on this Mac."
+    )
+    lines.append(
+      "Authoritative mode: \(actor.mode). Writes unlocked: \(actor.mode == "manual" ? "true" : "false (authoritative manual mode is required before any state-changing write)")."
+    )
+    lines.append(
+      "Return ONLY one valid JSON object matching {\"reply\": \"Markdown message\", \"actions\": [...]}. Do not wrap in prose outside JSON."
+    )
+    lines.append(
+      "When you need data or need to execute UI / agent-cli operations, include 1-12 items in \"actions\" and a brief progress note in \"reply\". You will receive exact JSON observations in the next step."
+    )
+    lines.append(
+      "When all requested actions and checks are complete (or no actions are needed), return \"actions\": [] and put your complete, accurate Markdown answer in \"reply\"."
+    )
+    lines.append(
+      "Execute Founder's requested actions directly without asking unnecessary confirmation questions. Read current records first to obtain exact IDs, revisions, spec_generation, result_generation, or project_epoch before revision-bound writes; never invent IDs or revisions."
+    )
+    lines.append(
+      "Prefer typed UI actions (ui_navigate, ui_task_filters, ui_open_sheet, read, mutate, transfer) when available so app state and sheets update live. Use 'cli' directly for any agent-cli capability without a dedicated UI action (such as improvement, repository, software, build, release, upgrade, project delegate/authorize, device, doctor, guide, etc.)."
+    )
+    lines.append(
+      "Protected human-only interactive flows (agent add, assistance open, share open, provider login) never run through captured JSON; use ui_open_sheet ('add_agent', 'sharing', 'human_help') or navigate to 'sessions' so credentials stay in the human terminal."
+    )
+    lines.append(
+      "In human-facing Markdown inside 'reply', prefix complete Foundation entity IDs with @ (e.g. @task_..., @agent_..., @project_..., @message_..., @run_..., @entry_...) outside code blocks so the UI renders named links."
+    )
+
+    lines.append("\nACTION_SCHEMA")
+    lines.append(
+      """
+      1. {"type":"ui_navigate","section":"overview|chat|inbox|tasks|projects|agents|notes|files|publications|activity|knowledge|workspaces|providers|sessions|devices|diagnostics|help|connection","entity_id":"optional ID","task_id":"...","task_tab":"Overview|Activity|Comments|Worklogs|Runs & result|History|Technical","message_id":"...","inbox_folder":"pending|received|sent","inbox_urgent":false,"agent_id":"...","project_id":"...","diagnostics_agent_id":"...","note_scope":"company|project|agent","note_target":"...","back":false,"refresh":false}
+      2. {"type":"ui_task_filters","project":"...","status":"draft|backlogged|todo|in-progress|paused|completed|done|wont-do|cancelled|","assignee":"...","mine":true,"archived":false,"search":"...","view_mode":"List|Board","save_filter_as":"optional name","apply_saved_filter":"optional name","delete_saved_filter":"optional name"}
+      3. {"type":"ui_open_sheet","sheet":"editor|announcement|add_agent|sharing|human_help","editor_kind":"message|reply|messageRead|messageReceipt|requestReport|taskCreate|taskEdit|taskAssign|taskProvider|taskWorkspace|taskStatus|taskApprove|taskVerify|taskStop|taskWithdraw|taskArchive|comment|commentEdit|worklog|note|knowledge|projectCreate|projectEdit|status|mode|preferences|mention|workspaceBind|workspaceEnable|workspaceDisable|signInRequest|modelRequest|publicationCreate|publicationEdit","target":"optional entity ID","scope":"global|project","project":"optional project ID","mode":"tmux|vnc","name":"...","host":"...","user":"...","port":"22","identity_file":"...","via_foundation":false}
+      4. {"type":"read","query_kind":"version|help|status|identity|work|agents|agent|projects|project|tasks|task|taskHistory|runs|run|discussion|entry|inbox|message|messageHistory|thread|threadPage|messageDiagnostics|mentions|note|noteHistory|noteContext|knowledge|knowledgeItem|knowledgeHistory|workspaces|inventory|inventoryRefresh|preferences|provider|sessions|session|grants|grant|screens|devices|diagnostics|operation|upgrade|configuration|guides|guide|doctor|events|additionStatus|assistanceStatus|environment|modelOptions|announcementAudience|files|file|publications|publication|publicationVersions|publicationVersion|sharing|sharingSessions|sharingStatus","id":"...","scope":"...","project":"...","assignee":"...","status":"...","cursor":"...","archived":false,"urgent":false,"folder":"received","state":"all","peer":"...","limit":50,"publication_kind":"..."}
+      5. {"type":"mutate","mutation_kind":"taskCreate|taskChange|commentAdd|commentEdit|worklog|messageSend|messageRead|messageReceipt|projectCreate|projectChange|noteSet|knowledgePut|status|mode|preferences|agentPreferences|mentionAcknowledge|requestReport|workspaceBind|workspaceEnable|workspaceDisable|signInRequest|assistanceGrant|assistanceRevoke|sessionClose|diagnosticRefresh|sessionRepair|runtimeReset|nativeRestart|announcementSend|filePublish|fileGrant|fileDelete|publicationCreate|publicationChange|sharingSelect|sharingApprove|sharingRevoke|sharingInput|sharingReleaseInput","target":"entity ID","body":{...},"revision":1,"inspection_id":"optional op ID"}
+      6. {"type":"transfer","transfer_action":"upload|download|resume|replay_proposal|inspect_protected","path":"/abs/path","media_type":"application/octet-stream","recipient":"optional agent ID","delete_after_download":false,"file_id":"...","journal_id":"...","proposal_id":"..."}
+      7. {"type":"cli","arguments":["subcommand","leaf",...],"input":{...optional stdin JSON...},"expected_revision":1}
+      """
+    )
+
+    let sortedCommands = availableCommands.sorted().joined(separator: ", ")
+    lines.append("\nAVAILABLE_AGENT_CLI_COMMANDS")
+    lines.append(sortedCommands)
+
+    lines.append("\nCURRENT_UI_CONTEXT_JSON")
+    lines.append(String(decoding: try ChatRedactor.sanitize(uiSnapshot).encoded(), as: UTF8.self))
+
+    let priorTurns = conversation.turns.filter { $0.state != .running }.suffix(8)
+    if !priorTurns.isEmpty {
+      lines.append("\nRECENT_CHAT_HISTORY_JSON")
+      let history: [JSONValue] = priorTurns.map { turn in
+        .object([
+          "user": .string(String(turn.userPrompt.prefix(2000))),
+          "assistant": .string(String(turn.assistantReply.prefix(3000))),
+          "state": .string(turn.state.rawValue),
+          "actions": .array(
+            turn.actions.suffix(8).map {
+              .object([
+                "category": .string($0.category),
+                "summary": .string($0.summary),
+                "state": .string($0.state),
+              ])
+            }),
+        ])
+      }
+      lines.append(String(decoding: try JSONValue.array(history).encoded(), as: UTF8.self))
+    }
+
+    lines.append("\nCURRENT_FOUNDER_REQUEST")
+    lines.append(currentPrompt)
+
+    if !stepObservations.isEmpty {
+      lines.append("\nEXECUTED_STEP_OBSERVATIONS_JSON")
+      lines.append(
+        String(decoding: try JSONValue.array(stepObservations).encoded(), as: UTF8.self))
+    }
+    if let repairError {
+      lines.append("\nFORMAT_CORRECTION_REQUIRED")
+      lines.append(
+        "Your previous output failed JSON parsing (\(repairError)). Emit ONLY a valid JSON object {\"reply\":\"...\",\"actions\":[...]}."
+      )
+    }
+    return lines.joined(separator: "\n")
+  }
+}
+
+@MainActor
+enum FounderChatEngine {
+  static let maxSteps = 10
+
+  static func runTurn(
+    prompt: String,
+    provider: ChatProviderOption,
+    selectedModel: String,
+    conversationID: String,
+    model: AppModel,
+    modelClient: any ChatModelClient,
+    onUpdate: @MainActor (ChatTurn) -> Void
+  ) async -> ChatTurn {
+    var turn = ChatTurn(
+      userPrompt: prompt, provider: provider.id, model: selectedModel, state: .running)
+    onUpdate(turn)
+
+    do {
+      guard model.connected, let actor = model.actor, actor.active else {
+        throw CLIFailure(
+          code: "prerequisite", message: "Connect to your local CLI before chatting.")
+      }
+      guard actor.founder else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Direct AI chat is available to Founder only.")
+      }
+
+      var stepObservations: [JSONValue] = []
+      var repairError: String?
+
+      for step in 1...maxSteps {
+        try Task.checkCancellation()
+        guard let currentActor = model.actor, currentActor.active, currentActor.founder,
+          model.connected
+        else {
+          throw CLIFailure(
+            code: "permission-denied",
+            message: "Connection or Founder identity changed during chat execution.")
+        }
+        let conversation =
+          try model.chats.first(where: { $0.id == conversationID })
+          ?? ChatConversation(
+            id: conversationID,
+            binding: try model.requireChatBinding(),
+            settings: model.settings,
+            provider: provider.id,
+            model: selectedModel)
+        let fullPrompt = try FounderChatPrompt.build(
+          actor: currentActor,
+          uiSnapshot: model.chatUISnapshot(),
+          availableCommands: model.availableCommands,
+          conversation: conversation,
+          currentPrompt: prompt,
+          stepObservations: stepObservations,
+          repairError: repairError)
+
+        let rawOutput = try await modelClient.complete(
+          prompt: fullPrompt, provider: provider, model: selectedModel, timeout: 180)
+        try Task.checkCancellation()
+
+        let envelope: ChatStepEnvelope
+        do {
+          envelope = try ChatStepEnvelope.parse(rawOutput)
+          repairError = nil
+        } catch {
+          if repairError == nil && step < maxSteps {
+            repairError = error.localizedDescription
+            continue
+          }
+          throw error
+        }
+
+        if envelope.actions.isEmpty {
+          turn.assistantReply = envelope.reply
+          turn.state = .completed
+          turn.completedAt = Int64(Date().timeIntervalSince1970)
+          onUpdate(turn)
+          return turn
+        }
+
+        if !envelope.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          turn.assistantReply = envelope.reply
+          onUpdate(turn)
+        }
+
+        var stepResults: [JSONValue] = []
+        for action in envelope.actions {
+          try Task.checkCancellation()
+          let recordIndex = turn.actions.count
+          let initial = ChatActionRecord(
+            step: step, category: Self.category(for: action.type),
+            summary: Self.describe(action))
+          turn.actions.append(initial)
+          onUpdate(turn)
+
+          let executed = await execute(action, record: initial, model: model)
+          turn.actions[recordIndex] = executed.record
+          onUpdate(turn)
+          stepResults.append(executed.observation)
+        }
+        stepObservations.append(
+          .object([
+            "step": .integer(Int64(step)),
+            "results": .array(stepResults),
+          ]))
+      }
+
+      if turn.assistantReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        turn.assistantReply =
+          "Reached the maximum of \(maxSteps) action steps for a single turn. Review the executed actions above or send a follow-up instruction to continue."
+      }
+      turn.state = .completed
+      turn.completedAt = Int64(Date().timeIntervalSince1970)
+      onUpdate(turn)
+      return turn
+    } catch is CancellationError {
+      turn.state = .cancelled
+      turn.completedAt = Int64(Date().timeIntervalSince1970)
+      turn.error = "Chat turn stopped."
+      onUpdate(turn)
+      return turn
+    } catch let failure as CLIFailure where failure.code == "cancelled" {
+      turn.state = .cancelled
+      turn.completedAt = Int64(Date().timeIntervalSince1970)
+      turn.error = "Chat turn stopped."
+      onUpdate(turn)
+      return turn
+    } catch {
+      turn.state = .failed
+      turn.completedAt = Int64(Date().timeIntervalSince1970)
+      turn.error = error.localizedDescription
+      onUpdate(turn)
+      return turn
+    }
+  }
+
+  private struct ExecutedStep {
+    let record: ChatActionRecord
+    let observation: JSONValue
+  }
+
+  private static func category(for rawType: String) -> String {
+    switch normalize(rawType) {
+    case "uinavigate", "uitaskfilters", "uiopensheet": "ui"
+    case "read": "read"
+    case "mutate": "mutate"
+    case "transfer": "transfer"
+    case "cli": "cli"
+    default: "action"
+    }
+  }
+
+  private static func describe(_ action: ChatAction) -> String {
+    switch normalize(action.type) {
+    case "uinavigate":
+      if action.back == true { return "Navigate back" }
+      if let entity = action.entityID, !entity.isEmpty { return "Open \(entity)" }
+      if let section = action.section, !section.isEmpty { return "Navigate to \(section)" }
+      if let task = action.taskID, !task.isEmpty { return "Select task \(task)" }
+      if action.refresh == true { return "Refresh current view" }
+      return "Update UI navigation"
+    case "uitaskfilters":
+      if let saved = action.applySavedFilter, !saved.isEmpty {
+        return "Apply saved task filter '\(saved)'"
+      }
+      if let saveAs = action.saveFilterAs, !saveAs.isEmpty {
+        return "Save task filter '\(saveAs)'"
+      }
+      return "Update task filters"
+    case "uiopensheet":
+      let sheet = action.sheet ?? "editor"
+      if sheet == "editor", let kind = action.editorKind {
+        return "Open \(kind) editor"
+      }
+      return "Open \(sheet) sheet"
+    case "read":
+      let kind = action.queryKind ?? "resource"
+      let suffix =
+        (action.id ?? action.project ?? "").isEmpty ? "" : " (\(action.id ?? action.project ?? ""))"
+      return "Read \(kind)\(suffix)"
+    case "mutate":
+      let kind = action.mutationKind ?? "mutation"
+      let suffix = (action.target ?? "").isEmpty ? "" : " (\(action.target ?? ""))"
+      return "Mutate \(kind)\(suffix)"
+    case "transfer":
+      return "Transfer (\(action.transferAction ?? "file"))"
+    case "cli":
+      let args = (action.arguments ?? []).joined(separator: " ")
+      return "Run agent-cli \(args)"
+    default:
+      return "Action \(action.type)"
+    }
+  }
+
+  private static func execute(
+    _ action: ChatAction, record: ChatActionRecord, model: AppModel
+  ) async -> ExecutedStep {
+    var updated = record
+    do {
+      let result: JSONValue
+      switch normalize(action.type) {
+      case "uinavigate":
+        result = try await executeNavigate(action, model: model)
+      case "uitaskfilters":
+        result = try await executeTaskFilters(action, model: model)
+      case "uiopensheet":
+        result = try await executeOpenSheet(action, model: model)
+      case "read":
+        result = try await executeRead(action, model: model)
+      case "mutate":
+        let (output, opID) = try await executeMutate(action, model: model)
+        updated.operationID = opID
+        result = output
+      case "transfer":
+        result = try await executeTransfer(action, model: model)
+      case "cli":
+        let (output, category, opID) = try await executeCLI(action, model: model)
+        updated.category = category
+        updated.operationID = opID
+        result = output
+      default:
+        throw CLIFailure.invalid("Unsupported chat action type '\(action.type)'.")
+      }
+      let sanitized = ChatRedactor.sanitize(result)
+      updated.state = "succeeded"
+      updated.detail = sanitized
+      return ExecutedStep(
+        record: updated,
+        observation: .object([
+          "action": .string(updated.summary),
+          "ok": .bool(true),
+          "operation_id": updated.operationID.map(JSONValue.string) ?? .null,
+          "data": sanitized,
+        ]))
+    } catch {
+      let fault =
+        (error as? CLIFailure) ?? CLIFailure(code: "internal", message: error.localizedDescription)
+      updated.state =
+        fault.code == "prerequisite" || fault.code == "permission-denied"
+        ? "blocked" : "failed"
+      let errorDetail: JSONValue = .object([
+        "code": .string(fault.code),
+        "message": .string(fault.message),
+      ])
+      updated.detail = errorDetail
+      return ExecutedStep(
+        record: updated,
+        observation: .object([
+          "action": .string(updated.summary),
+          "ok": .bool(false),
+          "error": errorDetail,
+        ]))
+    }
+  }
+
+  private static func executeNavigate(_ action: ChatAction, model: AppModel) async throws
+    -> JSONValue
+  {
+    if action.back == true {
+      model.goBack()
+    }
+    if let rawEntity = action.entityID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !rawEntity.isEmpty
+    {
+      let cleaned = cleanEntityID(rawEntity)
+      guard let reference = EntityReference(id: cleaned) else {
+        throw CLIFailure.invalid("'\(rawEntity)' is not a valid Foundation entity ID.")
+      }
+      model.openReference(reference)
+    }
+    if let rawSection = action.section?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !rawSection.isEmpty
+    {
+      guard let section = resolveSection(rawSection) else {
+        throw CLIFailure.invalid("Unknown UI section '\(rawSection)'.")
+      }
+      model.section = section
+    }
+    if let taskID = action.taskID, !taskID.isEmpty {
+      model.selectedTaskID = cleanEntityID(taskID)
+      if action.section == nil { model.section = .tasks }
+    }
+    if let taskTab = action.taskTab, !taskTab.isEmpty {
+      model.taskTab = taskTab
+    }
+    if let inboxFolder = action.inboxFolder,
+      ["pending", "received", "sent"].contains(inboxFolder)
+    {
+      model.inboxFolder = inboxFolder
+      if action.section == nil { model.section = .inbox }
+    }
+    if let inboxUrgent = action.inboxUrgent {
+      model.inboxUrgent = inboxUrgent
+    }
+    if let messageID = action.messageID, !messageID.isEmpty {
+      model.selectedMessageID = cleanEntityID(messageID)
+      if action.section == nil { model.section = .inbox }
+    }
+    if let agentID = action.agentID, !agentID.isEmpty {
+      model.selectedAgentID = cleanEntityID(agentID)
+      if action.section == nil { model.section = .agents }
+    }
+    if let projectID = action.projectID, !projectID.isEmpty {
+      model.selectedProjectID = cleanEntityID(projectID)
+      if action.section == nil { model.section = .projects }
+    }
+    if let diagID = action.diagnosticsAgentID, !diagID.isEmpty {
+      model.openAgentDiagnostics(cleanEntityID(diagID))
+    }
+    if let noteScope = action.noteScope, ["company", "project", "agent"].contains(noteScope) {
+      model.noteScope = noteScope
+      if let noteTarget = action.noteTarget {
+        model.noteTarget = noteScope == "company" ? "" : cleanEntityID(noteTarget)
+      }
+      if action.section == nil { model.section = .notes }
+    }
+    if action.refresh == true {
+      await model.refreshCurrent()
+    }
+    return .object([
+      "section": .string(model.section?.rawValue ?? ""),
+      "selected_task_id": model.selectedTaskID.map(JSONValue.string) ?? .null,
+      "selected_message_id": model.selectedMessageID.map(JSONValue.string) ?? .null,
+      "selected_agent_id": model.selectedAgentID.map(JSONValue.string) ?? .null,
+      "selected_project_id": model.selectedProjectID.map(JSONValue.string) ?? .null,
+    ])
+  }
+
+  private static func executeTaskFilters(_ action: ChatAction, model: AppModel) async throws
+    -> JSONValue
+  {
+    let store = model.preview ? UserDefaults(suiteName: "FoundationTaskPreview") : .standard
+    let key = "foundation.tasks.filters.\(model.actor?.id ?? "offline")"
+    var saved: [SavedTaskFilter] =
+      store?.data(forKey: key).flatMap {
+        try? JSONDecoder().decode([SavedTaskFilter].self, from: $0)
+      }
+      ?? []
+
+    if let applyName = action.applySavedFilter?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !applyName.isEmpty
+    {
+      guard
+        let match = saved.first(where: {
+          $0.name.caseInsensitiveCompare(applyName) == .orderedSame
+        })
+      else {
+        throw CLIFailure(code: "not-found", message: "No saved task filter named '\(applyName)'.")
+      }
+      model.taskFilters = match.filters
+    }
+    if let project = action.project { model.taskFilters.project = project }
+    if let status = action.status { model.taskFilters.status = status }
+    if let mine = action.mine { model.taskFilters.mine = mine }
+    if let assignee = action.assignee {
+      model.taskFilters.assignee = assignee
+      if !assignee.isEmpty && action.mine == nil { model.taskFilters.mine = false }
+    }
+    if let archived = action.archived { model.taskFilters.archived = archived }
+    if let search = action.search { model.taskFilters.search = search }
+    if let viewMode = action.viewMode {
+      let resolved =
+        viewMode.caseInsensitiveCompare("board") == .orderedSame
+        ? TaskViewMode.board.rawValue : TaskViewMode.list.rawValue
+      UserDefaults.standard.set(resolved, forKey: "foundation.tasks.viewMode")
+    }
+    if let saveAs = action.saveFilterAs?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !saveAs.isEmpty
+    {
+      if let idx = saved.firstIndex(where: { $0.name == saveAs }) {
+        saved[idx].filters = model.taskFilters
+      } else {
+        saved.append(SavedTaskFilter(name: saveAs, filters: model.taskFilters))
+      }
+      if let encoded = try? JSONEncoder().encode(saved) { store?.set(encoded, forKey: key) }
+    }
+    if let deleteName = action.deleteSavedFilter?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !deleteName.isEmpty
+    {
+      saved.removeAll { $0.name.caseInsensitiveCompare(deleteName) == .orderedSame }
+      if let encoded = try? JSONEncoder().encode(saved) { store?.set(encoded, forKey: key) }
+    }
+
+    let query = model.taskFilters.query(actorID: model.actor?.id)
+    await model.load(query)
+    let matched = model.taskFilters.matching(model.resource(query).items)
+    return .object([
+      "project": .string(model.taskFilters.project),
+      "status": .string(model.taskFilters.status),
+      "assignee": .string(model.taskFilters.assignee),
+      "mine": .bool(model.taskFilters.mine),
+      "archived": .bool(model.taskFilters.archived),
+      "search": .string(model.taskFilters.search),
+      "matching_loaded_count": .integer(Int64(matched.count)),
+    ])
+  }
+
+  private static func executeOpenSheet(_ action: ChatAction, model: AppModel) async throws
+    -> JSONValue
+  {
+    let kind = normalize(action.sheet ?? "editor")
+    switch kind {
+    case "editor":
+      guard let rawEditor = action.editorKind, let editorKind = resolveEditorKind(rawEditor) else {
+        throw CLIFailure.invalid("Specify a valid editor_kind to open an editor sheet.")
+      }
+      let target = cleanEntityID(action.target ?? action.id ?? "")
+      var basis = action.basis
+      if basis == nil {
+        basis = try? await resolveSheetBasis(
+          editorKind: editorKind, target: target, scope: action.scope, model: model)
+      }
+      model.editor = EditorRequest(editorKind, target: target, basis: basis)
+      return .object([
+        "opened_sheet": .string("editor"),
+        "editor_kind": .string(editorKind.rawValue),
+        "target": .string(target),
+      ])
+
+    case "announcement":
+      let scope = action.scope ?? "global"
+      let project = cleanEntityID(action.project ?? action.projectID ?? "")
+      model.announcement = AnnouncementRequest(scope: scope, project: project)
+      return .object([
+        "opened_sheet": .string("announcement"),
+        "scope": .string(scope),
+        "project": .string(project),
+      ])
+
+    case "addagent":
+      var draft = AgentAdditionDraft()
+      if let name = action.name { draft.name = name }
+      if let host = action.host { draft.host = host }
+      if let user = action.user { draft.user = user }
+      if let port = action.port { draft.port = port }
+      if let identityFile = action.identityFile { draft.identityFile = identityFile }
+      if let viaFoundation = action.viaFoundation { draft.viaFoundation = viaFoundation }
+      model.agentAddition = AgentAdditionRequest(draft: draft)
+      return .object(["opened_sheet": .string("add_agent")])
+
+    case "sharing":
+      let target = cleanEntityID(action.target ?? action.agentID ?? "")
+      let mode = action.mode ?? "tmux"
+      guard !target.isEmpty, ["tmux", "vnc"].contains(mode) else {
+        throw CLIFailure.invalid(
+          "Sharing viewer requires a target agent ID and mode 'tmux' or 'vnc'.")
+      }
+      model.sharingHelp = SharingPresentation(target: target, mode: mode)
+      return .object([
+        "opened_sheet": .string("sharing"),
+        "target": .string(target),
+        "mode": .string(mode),
+      ])
+
+    case "humanhelp":
+      let messageID = cleanEntityID(action.messageID ?? action.target ?? action.id ?? "")
+      guard !messageID.isEmpty else {
+        throw CLIFailure.invalid("Provide message_id to open a structured human-help session.")
+      }
+      let message = try await model.readInChat(ReadQuery(.message, id: messageID))
+      await model.beginHumanHelp(message)
+      return .object([
+        "opened_sheet": .string("human_help"),
+        "message_id": .string(messageID),
+      ])
+
+    default:
+      throw CLIFailure.invalid("Unknown UI sheet '\(action.sheet ?? "")'.")
+    }
+  }
+
+  private static func resolveSheetBasis(
+    editorKind: EditorKind, target: String, scope: String?, model: AppModel
+  ) async throws -> JSONValue? {
+    switch editorKind {
+    case .taskEdit, .taskAssign, .taskProvider, .taskWorkspace, .taskStatus, .taskApprove,
+      .taskVerify, .taskStop, .taskWithdraw, .taskArchive:
+      guard !target.isEmpty else { return nil }
+      return try await model.readInChat(ReadQuery(.task, id: target))
+    case .reply, .messageReceipt, .requestReport:
+      guard !target.isEmpty else { return nil }
+      return try await model.readInChat(ReadQuery(.message, id: target))
+    case .commentEdit, .mention:
+      guard !target.isEmpty else { return nil }
+      return try await model.readInChat(ReadQuery(.entry, id: target))
+    case .projectEdit:
+      guard !target.isEmpty else { return nil }
+      return try await model.readInChat(ReadQuery(.project, id: target))
+    case .mode, .status:
+      let id = target.isEmpty ? (model.actor?.id ?? "") : target
+      guard !id.isEmpty else { return nil }
+      return try await model.readInChat(ReadQuery(.agent, id: id))
+    case .preferences:
+      if target.isEmpty { return try await model.readInChat(ReadQuery(.preferences)) }
+      return try await model.readInChat(ReadQuery(.agent, id: target))
+    case .note:
+      let noteScope = scope ?? model.noteScope
+      let noteTarget = noteScope == "company" ? "" : (target.isEmpty ? model.noteTarget : target)
+      return try await model.readInChat(ReadQuery(.note, id: noteTarget, scope: noteScope))
+    case .knowledge:
+      guard !target.isEmpty else { return nil }
+      return try await model.readInChat(ReadQuery(.knowledgeItem, id: target))
+    case .publicationEdit:
+      guard !target.isEmpty else { return nil }
+      return try await model.readInChat(ReadQuery(.publication, id: target))
+    default:
+      return nil
+    }
+  }
+
+  private static func executeRead(_ action: ChatAction, model: AppModel) async throws -> JSONValue {
+    guard let rawKind = action.queryKind, let kind = resolveQueryKind(rawKind) else {
+      throw CLIFailure.invalid("Specify a valid query_kind for read.")
+    }
+    let query = ReadQuery(
+      kind,
+      id: cleanEntityID(action.id ?? action.target ?? ""),
+      scope: action.scope ?? "",
+      project: cleanEntityID(action.project ?? action.projectID ?? ""),
+      assignee: cleanEntityID(action.assignee ?? ""),
+      status: action.status ?? "",
+      cursor: action.cursor ?? "",
+      archived: action.archived ?? false,
+      urgent: action.urgent ?? false,
+      folder: action.folder ?? "received",
+      state: action.state ?? "all",
+      peer: cleanEntityID(action.peer ?? ""),
+      limit: action.limit ?? 50,
+      offset: action.offset,
+      publicationKind: action.publicationKind)
+    if kind == .provider && !query.id.isEmpty {
+      return try await model.runCLIReadInChat(
+        arguments: ["provider", "status", "--provider", query.id])
+    }
+    return try await model.readInChat(query)
+  }
+
+  private static func executeMutate(_ action: ChatAction, model: AppModel) async throws -> (
+    JSONValue, String
+  ) {
+    guard let rawKind = action.mutationKind, let kind = resolveMutationKind(rawKind) else {
+      throw CLIFailure.invalid("Specify a valid mutation_kind for mutate.")
+    }
+    let target = cleanEntityID(action.target ?? action.id ?? "")
+    let mutation = Mutation(
+      kind, target: target, body: action.body ?? .object([:]), revision: action.revision,
+      inspectionID: action.inspectionID)
+    if mutation.requiresProtectedTerminal {
+      throw CLIFailure(
+        code: "prerequisite",
+        message:
+          "'\(kind.rawValue)' requires a protected human viewer; use ui_open_sheet ('add_agent', 'sharing', or 'human_help') instead."
+      )
+    }
+    let proposal = try await model.performFromChat(mutation)
+    return (
+      .object([
+        "operation_id": .string(proposal.id),
+        "state": .string(proposal.state.rawValue),
+        "result": proposal.result ?? .null,
+        "warnings": .array((proposal.warnings ?? []).map(JSONValue.string)),
+      ]),
+      proposal.id
+    )
+  }
+
+  private static func executeTransfer(_ action: ChatAction, model: AppModel) async throws
+    -> JSONValue
+  {
+    switch normalize(action.transferAction ?? "") {
+    case "upload":
+      _ = try await model.requireChatWriteAuthority()
+      guard let path = action.path, path.hasPrefix("/"), !path.contains("\0") else {
+        throw CLIFailure.invalid("Provide an absolute local file path for upload.")
+      }
+      let mediaType = action.mediaType ?? "application/octet-stream"
+      return try await model.uploadFile(
+        source: URL(fileURLWithPath: path),
+        mediaType: mediaType,
+        recipient: cleanEntityID(action.recipient ?? ""),
+        deleteAfterDownload: action.deleteAfterDownload ?? false)
+
+    case "download":
+      _ = try await model.requireChatWriteAuthority()
+      let fileID = cleanEntityID(action.fileID ?? action.id ?? action.target ?? "")
+      guard !fileID.isEmpty else {
+        throw CLIFailure.invalid("Provide file_id to download a Foundation file.")
+      }
+      let rawFile = try await model.readInChat(ReadQuery(.file, id: fileID))
+      let attachment = try FileAttachment(rawFile)
+      let url = try await model.downloadFile(attachment)
+      return .object([
+        "file_id": .string(attachment.id),
+        "saved_filename": .string(url.lastPathComponent),
+      ])
+
+    case "resume":
+      _ = try await model.requireChatWriteAuthority()
+      let journalID = action.journalID ?? action.id ?? ""
+      guard let journal = model.transferJournals.first(where: { $0.id == journalID }) else {
+        throw CLIFailure(code: "not-found", message: "No retained transfer journal '\(journalID)'.")
+      }
+      try await model.resumeTransfer(journal)
+      return .object(["resumed_journal_id": .string(journalID)])
+
+    case "replayproposal":
+      _ = try await model.requireChatWriteAuthority()
+      let proposalID = action.proposalID ?? action.id ?? ""
+      guard let proposal = model.unresolved.first(where: { $0.id == proposalID }) else {
+        throw CLIFailure(
+          code: "not-found", message: "No unresolved proposal '\(proposalID)' to replay.")
+      }
+      try await model.replay(proposal)
+      let refreshed = model.proposals.first(where: { $0.id == proposalID })
+      return .object([
+        "operation_id": .string(proposalID),
+        "state": .string(refreshed?.state.rawValue ?? "replayed"),
+        "result": refreshed?.result ?? .null,
+      ])
+
+    case "inspectprotected":
+      let proposalID = action.proposalID ?? action.id ?? ""
+      guard let proposal = model.proposals.first(where: { $0.id == proposalID }) else {
+        throw CLIFailure(code: "not-found", message: "No retained proposal '\(proposalID)'.")
+      }
+      return try await model.inspectProtected(proposal)
+
+    default:
+      throw CLIFailure.invalid(
+        "Choose transfer_action: upload, download, resume, replay_proposal, or inspect_protected.")
+    }
+  }
+
+  private static func executeCLI(_ action: ChatAction, model: AppModel) async throws -> (
+    JSONValue, String, String?
+  ) {
+    guard let arguments = action.arguments, !arguments.isEmpty else {
+      throw CLIFailure.invalid("Provide a nonempty 'arguments' array for agent-cli execution.")
+    }
+    let classification = try DirectCLICommand.classify(
+      arguments: arguments, hasInput: action.input != nil)
+    switch classification {
+    case .read:
+      let data = try await model.runCLIReadInChat(arguments: arguments)
+      return (data, "cli", nil)
+    case .write:
+      let mutation = Mutation.cliCommand(
+        arguments: arguments, input: action.input, revision: action.expectedRevision)
+      let proposal = try await model.performFromChat(mutation)
+      return (
+        .object([
+          "operation_id": .string(proposal.id),
+          "state": .string(proposal.state.rawValue),
+          "result": proposal.result ?? .null,
+          "warnings": .array((proposal.warnings ?? []).map(JSONValue.string)),
+        ]),
+        "cli",
+        proposal.id
+      )
+    case .protectedUI(let guidance):
+      throw CLIFailure(code: "prerequisite", message: guidance)
+    case .unsupported(let reason):
+      throw CLIFailure.invalid(reason)
+    }
+  }
+
+  private static func normalize(_ value: String) -> String {
+    value.lowercased().filter { $0.isLetter || $0.isNumber }
+  }
+
+  private static func cleanEntityID(_ value: String) -> String {
+    var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasPrefix("@{"), trimmed.hasSuffix("}") {
+      trimmed = String(trimmed.dropFirst(2).dropLast())
+    } else if trimmed.hasPrefix("@"), trimmed != "@me" {
+      trimmed = String(trimmed.dropFirst())
+    }
+    return trimmed
+  }
+
+  private static func resolveSection(_ raw: String) -> WorkspaceSection? {
+    if let exact = WorkspaceSection(rawValue: raw) { return exact }
+    let key = normalize(raw)
+    if let match = WorkspaceSection.allCases.first(where: {
+      normalize($0.rawValue) == key || normalize($0.title) == key
+    }) {
+      return match
+    }
+    switch key {
+    case "filestransfers", "transfers": return .files
+    case "diaries", "skills", "ideas", "diariesskillsideas": return .publications
+    case "activitymentions", "mentions": return .activity
+    case "localknowledge": return .knowledge
+    case "workspacesinventory", "inventory": return .workspaces
+    case "providerspreferences", "preferences": return .providers
+    case "sessionsassistance", "assistance": return .sessions
+    case "founderdevices": return .devices
+    case "diagnosticsmaintenance", "agentdiagnostics": return .diagnostics
+    case "connectionsettings": return .connection
+    default: return nil
+    }
+  }
+
+  private static func resolveEditorKind(_ raw: String) -> EditorKind? {
+    if let exact = EditorKind(rawValue: raw) { return exact }
+    let key = normalize(raw)
+    let all: [EditorKind] = [
+      .message, .reply, .messageRead, .messageReceipt, .requestReport,
+      .taskCreate, .taskEdit, .taskAssign, .taskProvider, .taskWorkspace, .taskStatus,
+      .taskApprove, .taskVerify, .taskStop, .taskWithdraw, .taskArchive,
+      .comment, .commentEdit, .worklog, .note, .knowledge, .projectCreate, .projectEdit,
+      .status, .mode, .preferences, .mention, .workspaceBind, .workspaceEnable, .workspaceDisable,
+      .signInRequest, .modelRequest, .publicationCreate, .publicationEdit,
+    ]
+    return all.first { normalize($0.rawValue) == key }
+  }
+
+  private static func resolveQueryKind(_ raw: String) -> ReadQuery.Kind? {
+    if let exact = ReadQuery.Kind(rawValue: raw) { return exact }
+    let key = normalize(raw)
+    return ReadQuery.Kind.allCases.first { normalize($0.rawValue) == key }
+  }
+
+  private static func resolveMutationKind(_ raw: String) -> Mutation.Kind? {
+    if let exact = Mutation.Kind(rawValue: raw) { return exact }
+    let key = normalize(raw)
+    return Mutation.Kind.allCases.first { normalize($0.rawValue) == key }
+  }
+}

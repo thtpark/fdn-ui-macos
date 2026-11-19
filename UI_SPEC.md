@@ -116,6 +116,7 @@ Sidebar:
 ```text
 WORKSPACE
   Overview
+  Chat                       [Founder only]
   Inbox
   Tasks
   Projects

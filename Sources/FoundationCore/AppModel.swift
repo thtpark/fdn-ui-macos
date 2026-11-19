@@ -2,7 +2,8 @@ import Foundation
 import Observation
 
 public enum WorkspaceSection: String, CaseIterable, Identifiable {
-  case overview, inbox, tasks, projects, agents, notes, activity, knowledge, workspaces, providers,
+  case overview, chat, inbox, tasks, projects, agents, notes, activity, knowledge, workspaces,
+    providers,
     sessions, devices, diagnostics, help, connection
   case files, publications
   case reference
@@ -10,6 +11,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
   public var title: String {
     switch self {
     case .overview: "Overview"
+    case .chat: "Chat"
     case .inbox: "Inbox"
     case .tasks: "Tasks"
     case .projects: "Projects"
@@ -32,6 +34,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
   public var symbol: String {
     switch self {
     case .overview: "square.grid.2x2"
+    case .chat: "sparkles"
     case .inbox: "tray"
     case .tasks: "checklist"
     case .projects: "folder"
@@ -99,10 +102,19 @@ public final class AppModel {
   public var watchError: String?
   public var editor: EditorRequest?
   public var announcement: AnnouncementRequest?
+  public var agentAddition: AgentAdditionRequest?
   public var humanHelp: HumanHelp?
   public var sharingHelp: SharingPresentation?
   public let preview: Bool
   public let privateStore: PrivateStore
+  public var selectedChatID: String? { didSet { navigationChanged() } }
+  public private(set) var chats: [ChatConversation] = []
+  public private(set) var chatProviders: [ChatProviderOption] = []
+  public var selectedChatProvider = "copilot"
+  public var selectedChatModel = ""
+  public private(set) var chatBusy = false
+  public private(set) var chatLoadingProviders = false
+  public var chatError: String?
   public var selectedTaskID: String? { didSet { navigationChanged() } }
   public var selectedMessageID: String? { didSet { navigationChanged() } }
   public var selectedAgentID: String? { didSet { navigationChanged() } }
@@ -146,12 +158,15 @@ public final class AppModel {
   @ObservationIgnored private var acknowledgingMessageReads = false
   @ObservationIgnored private var diagnosticsIdentity: IdentityBinding?
   @ObservationIgnored private var operationObservedAt: [String: ContinuousClock.Instant] = [:]
+  @ObservationIgnored private let chatModelClient: any ChatModelClient
+  @ObservationIgnored private var chatTask: Task<Void, Never>?
+  @ObservationIgnored private var chatCommentBasis: JSONValue?
   private var previousRoutes: [WorkspaceRoute] = []
   private var currentRoute: WorkspaceRoute?
 
   public init(
     preview: Bool = false, settings: ConnectionSettings? = nil, privateStore: PrivateStore? = nil,
-    client: (any AgentCLI)? = nil
+    client: (any AgentCLI)? = nil, chatModelClient: (any ChatModelClient)? = nil
   ) {
     self.preview = preview
     #if os(iOS)
@@ -174,6 +189,17 @@ public final class AppModel {
             "FoundationDesktopPreview-\(UUID().uuidString)")
           : PrivateStore.defaultRoot)
     suppliedClient = client
+    if let chatModelClient {
+      self.chatModelClient = chatModelClient
+    } else if preview {
+      self.chatModelClient = PreviewChatModelClient()
+    } else {
+      #if os(macOS)
+        self.chatModelClient = NativeChatModelClient()
+      #else
+        self.chatModelClient = UnsupportedPlatformChatModelClient()
+      #endif
+    }
     currentRoute = route()
   }
 
@@ -342,6 +368,19 @@ public final class AppModel {
       modeObservedAt = Date()
       proposals = saved
       transferJournals = try await privateStore.transfers(binding: newBinding)
+      if newActor.founder {
+        chats = (try? await privateStore.chats(binding: newBinding, settings: settings)) ?? []
+        if selectedChatID == nil { selectedChatID = chats.first?.id }
+        if let preferred = newActor.raw["preferences"]?["provider"]?.string,
+          ["copilot", "codex", "antigravity"].contains(preferred)
+        {
+          selectedChatProvider = preferred
+          selectedChatModel = newActor.raw["preferences"]?["model"]?.string ?? ""
+        }
+      } else {
+        chats = []
+        selectedChatID = nil
+      }
       connected = true
       availableCommands = Set(commands)
       observingReady = true
@@ -384,8 +423,11 @@ public final class AppModel {
     reads.removeAll()
     watchTask?.cancel()
     subscriptionTask?.cancel()
+    chatTask?.cancel()
     watchTask = nil
     subscriptionTask = nil
+    chatTask = nil
+    chatBusy = false
     let pendingSharing = Array(sharingTasks.values)
     for task in pendingSharing { task.cancel() }
     if let previous = client {
@@ -404,6 +446,11 @@ public final class AppModel {
     connectedSettings = nil
     availableCommands = []
     sharingHelp = nil
+    agentAddition = nil
+    chats = []
+    chatProviders = []
+    chatError = nil
+    selectedChatID = nil
     resources.removeAll()
     operationObservedAt.removeAll()
     proposals.removeAll()
@@ -636,7 +683,8 @@ public final class AppModel {
   public func scrollPosition(for key: String) -> CGPoint? { scrollPositions[key] }
   private func route() -> WorkspaceRoute {
     WorkspaceRoute(
-      section: section, task: selectedTaskID, message: selectedMessageID, agent: selectedAgentID,
+      section: section, chat: selectedChatID, task: selectedTaskID, message: selectedMessageID,
+      agent: selectedAgentID,
       project: selectedProjectID, reference: selectedReference,
       diagnostics: selectedDiagnosticsAgentID, noteScope: noteScope,
       noteTarget: noteTarget,
@@ -657,7 +705,8 @@ public final class AppModel {
     let next = route()
     if let currentRoute, currentRoute != next {
       let changedScreen =
-        currentRoute.section != next.section || currentRoute.task != next.task
+        currentRoute.section != next.section || currentRoute.chat != next.chat
+        || currentRoute.task != next.task
         || currentRoute.message != next.message || currentRoute.agent != next.agent
         || currentRoute.project != next.project || currentRoute.noteScope != next.noteScope
         || currentRoute.reference != next.reference
@@ -679,6 +728,7 @@ public final class AppModel {
     navigationTask?.cancel()
     restoringRoute = true
     section = previous.section
+    selectedChatID = previous.chat
     selectedTaskID = previous.task
     selectedMessageID = previous.message
     selectedAgentID = previous.agent
@@ -705,6 +755,7 @@ public final class AppModel {
     pendingReadIDs.removeAll()
     watchTask?.cancel()
     subscriptionTask?.cancel()
+    chatTask?.cancel()
     writeTask?.cancel()
     let pendingSharing = Array(sharingTasks.values)
     for task in pendingSharing { task.cancel() }
@@ -712,6 +763,7 @@ public final class AppModel {
     let pendingReads = Array(reads.values)
     for task in pendingReads { task.cancel() }
     for task in pendingReads { _ = await task.result }
+    if let chatTask { await chatTask.value }
     if let writeTask { _ = await writeTask.result }
     for task in pendingSharing { _ = await task.result }
     if let transferTask { _ = await transferTask.result }
@@ -1249,7 +1301,7 @@ public final class AppModel {
         .note, id: mutation.body["target_id"]?.string ?? "",
         scope: mutation.body["scope"]?.string ?? "")
     case .commentEdit:
-      guard let basis = editor?.basis, basis.id == mutation.target else {
+      guard let basis = editor?.basis ?? chatCommentBasis, basis.id == mutation.target else {
         throw CLIFailure.invalid("Open the current creator-owned comment before editing.")
       }
       query = ReadQuery(.entry, id: mutation.target)
@@ -1605,5 +1657,328 @@ extension AppModel {
     diagnosticProposals = proposals
     try await privateStore.saveDiagnostics(saved)
     diagnosticCacheFailure = nil
+  }
+}
+
+extension AppModel {
+  public var founderChatAvailable: Bool {
+    connected && actor?.active == true && actor?.founder == true && settings == connectedSettings
+  }
+
+  public var selectedChat: ChatConversation? {
+    guard let selectedChatID else { return nil }
+    return chats.first { $0.id == selectedChatID }
+  }
+
+  public var activeChatProviderOption: ChatProviderOption? {
+    chatProviders.first { $0.id == selectedChatProvider }
+  }
+
+  public func selectChatProvider(_ id: String) {
+    guard selectedChatProvider != id else { return }
+    selectedChatProvider = id
+    let available = chatProviders.first(where: { $0.id == id })?.models ?? []
+    if !available.contains(selectedChatModel) { selectedChatModel = "" }
+    if let chatID = selectedChatID, let idx = chats.firstIndex(where: { $0.id == chatID }) {
+      chats[idx].provider = id
+      chats[idx].model = selectedChatModel
+      let updated = chats[idx]
+      Task { try? await privateStore.saveChat(updated) }
+    }
+  }
+
+  public func selectChatModel(_ modelID: String) {
+    guard selectedChatModel != modelID else { return }
+    selectedChatModel = modelID
+    if let chatID = selectedChatID, let idx = chats.firstIndex(where: { $0.id == chatID }) {
+      chats[idx].model = modelID
+      let updated = chats[idx]
+      Task { try? await privateStore.saveChat(updated) }
+    }
+  }
+
+  public func refreshChatProviders() async {
+    guard founderChatAvailable, let client, !chatLoadingProviders else { return }
+    let attempt = session
+    chatLoadingProviders = true
+    defer { if session == attempt { chatLoadingProviders = false } }
+    let discovered = await chatModelClient.discoverProviders(cli: client, settings: settings)
+    guard session == attempt, founderChatAvailable else { return }
+    chatProviders = discovered
+    if let current = discovered.first(where: { $0.id == selectedChatProvider }), current.ready {
+      if !selectedChatModel.isEmpty && !current.models.isEmpty
+        && !current.models.contains(selectedChatModel)
+      {
+        selectedChatModel = ""
+      }
+      return
+    }
+    if let ready = discovered.first(where: \.ready) {
+      selectedChatProvider = ready.id
+      if !ready.models.contains(selectedChatModel) {
+        selectedChatModel = ready.models.first ?? ""
+      }
+    }
+  }
+
+  @discardableResult
+  public func createChat() async -> ChatConversation? {
+    guard founderChatAvailable, let binding else {
+      chatError = "Connect as Founder to start a chat."
+      return nil
+    }
+    let conversation = ChatConversation(
+      binding: binding, settings: settings, provider: selectedChatProvider,
+      model: selectedChatModel)
+    do {
+      try await privateStore.saveChat(conversation)
+      chats.insert(conversation, at: 0)
+      selectedChatID = conversation.id
+      chatError = nil
+      return conversation
+    } catch {
+      chatError = error.localizedDescription
+      return nil
+    }
+  }
+
+  public func deleteChat(_ id: String) async {
+    guard let binding else { return }
+    do {
+      try await privateStore.deleteChat(id: id, binding: binding, settings: settings)
+      chats.removeAll { $0.id == id }
+      if selectedChatID == id { selectedChatID = chats.first?.id }
+    } catch {
+      chatError = error.localizedDescription
+    }
+  }
+
+  public func stopChat() {
+    chatTask?.cancel()
+  }
+
+  public func sendChatPrompt(_ rawPrompt: String) async {
+    let trimmed = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    guard !chatBusy else {
+      chatError = "Wait for the current chat turn to finish or stop it first."
+      return
+    }
+    guard founderChatAvailable, let binding else {
+      chatError = "Direct AI chat requires an active Founder connection."
+      return
+    }
+    if chatProviders.isEmpty { await refreshChatProviders() }
+    guard
+      let provider = chatProviders.first(where: { $0.id == selectedChatProvider && $0.ready })
+        ?? chatProviders.first(where: \.ready)
+    else {
+      chatError =
+        "No authenticated AI provider is ready on this Mac. Check provider readiness or sign in from Providers & preferences."
+      return
+    }
+    if selectedChatProvider != provider.id {
+      selectedChatProvider = provider.id
+      if !provider.models.contains(selectedChatModel) { selectedChatModel = "" }
+    }
+    let chosenModel =
+      provider.models.isEmpty || provider.models.contains(selectedChatModel)
+      ? selectedChatModel : ""
+
+    var conversation: ChatConversation
+    if let existingID = selectedChatID, let existing = chats.first(where: { $0.id == existingID }) {
+      conversation = existing
+    } else {
+      conversation = ChatConversation(
+        binding: binding, settings: settings,
+        title: ChatConversation.derivedTitle(from: trimmed),
+        provider: provider.id, model: chosenModel)
+      chats.insert(conversation, at: 0)
+      selectedChatID = conversation.id
+    }
+    if conversation.turns.isEmpty && conversation.title == "New chat" {
+      conversation.title = ChatConversation.derivedTitle(from: trimmed)
+    }
+    conversation.provider = provider.id
+    conversation.model = chosenModel
+    conversation.updatedAt = Int64(Date().timeIntervalSince1970)
+    upsertChatInMemory(conversation)
+    try? await privateStore.saveChat(conversation)
+
+    let conversationID = conversation.id
+    let token = session
+    chatError = nil
+    chatBusy = true
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      let finishedTurn = await FounderChatEngine.runTurn(
+        prompt: trimmed,
+        provider: provider,
+        selectedModel: chosenModel,
+        conversationID: conversationID,
+        model: self,
+        modelClient: self.chatModelClient
+      ) { liveTurn in
+        guard self.session == token else { return }
+        self.applyTurnUpdate(liveTurn, to: conversationID)
+      }
+      guard self.session == token else { return }
+      self.applyTurnUpdate(finishedTurn, to: conversationID)
+      if let saved = self.chats.first(where: { $0.id == conversationID }) {
+        do { try await self.privateStore.saveChat(saved) } catch {
+          self.chatError = "Chat history could not be saved: \(error.localizedDescription)"
+        }
+      }
+      self.chatBusy = false
+      self.chatTask = nil
+    }
+    chatTask = task
+    await task.value
+  }
+
+  private func upsertChatInMemory(_ conversation: ChatConversation) {
+    if let idx = chats.firstIndex(where: { $0.id == conversation.id }) {
+      chats[idx] = conversation
+    } else {
+      chats.insert(conversation, at: 0)
+    }
+    chats.sort { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
+  }
+
+  private func applyTurnUpdate(_ turn: ChatTurn, to conversationID: String) {
+    guard let idx = chats.firstIndex(where: { $0.id == conversationID }) else { return }
+    var updated = chats[idx]
+    if let turnIdx = updated.turns.firstIndex(where: { $0.id == turn.id }) {
+      updated.turns[turnIdx] = turn
+    } else {
+      updated.turns.append(turn)
+    }
+    if updated.turns.count > 200 {
+      updated.turns.removeFirst(updated.turns.count - 200)
+    }
+    updated.updatedAt = max(updated.updatedAt, turn.completedAt ?? turn.createdAt)
+    upsertChatInMemory(updated)
+  }
+
+  func requireChatBinding() throws -> IdentityBinding {
+    guard let binding, connected, settings == connectedSettings else {
+      throw CLIFailure.invalid("Connect as Founder before running chat actions.")
+    }
+    return binding
+  }
+
+  func chatUISnapshot() -> JSONValue {
+    let agentSummaries: [JSONValue] = agents.prefix(40).map { agent in
+      .object([
+        "id": agent["id"] ?? .null,
+        "name": agent["name"] ?? .null,
+        "founder": agent["founder"] ?? .null,
+        "mode": agent["mode"] ?? .null,
+        "active": agent["active"] ?? .null,
+      ])
+    }
+    let projectSummaries: [JSONValue] = projects.prefix(40).map { project in
+      .object([
+        "id": project["id"] ?? .null,
+        "name": project["name"] ?? .null,
+        "revision": project["revision"] ?? .null,
+        "epoch": project["epoch"] ?? .null,
+        "archived": project["archived"] ?? .null,
+        "delegates": project["delegates"] ?? .array([]),
+      ])
+    }
+    return .object([
+      "section": .string(section?.rawValue ?? ""),
+      "actor_id": .string(actor?.id ?? ""),
+      "actor_name": .string(actor?.name ?? ""),
+      "actor_mode": .string(actor?.mode ?? ""),
+      "manual_writes_available": .bool(manualAvailable),
+      "selected_task_id": selectedTaskID.map(JSONValue.string) ?? .null,
+      "task_tab": .string(taskTab),
+      "selected_message_id": selectedMessageID.map(JSONValue.string) ?? .null,
+      "inbox_folder": .string(inboxFolder),
+      "selected_agent_id": selectedAgentID.map(JSONValue.string) ?? .null,
+      "selected_project_id": selectedProjectID.map(JSONValue.string) ?? .null,
+      "selected_diagnostics_agent_id": selectedDiagnosticsAgentID.map(JSONValue.string) ?? .null,
+      "note_scope": .string(noteScope),
+      "note_target": .string(noteTarget),
+      "unresolved_proposals_count": .integer(Int64(unresolved.count)),
+      "agents": .array(agentSummaries),
+      "projects": .array(projectSummaries),
+    ])
+  }
+
+  func readInChat(_ query: ReadQuery) async throws -> JSONValue {
+    guard founderChatAvailable, let client else {
+      throw CLIFailure(
+        code: "permission-denied", message: "Chat reads require an active Founder connection.")
+    }
+    let attempt = session
+    let response = try await request(query, transport: client)
+    guard session == attempt else { throw CancellationError() }
+    try query.validate(response.data)
+    if query.isPaged {
+      let state = resource(baseQuery(query))
+      state.installPage(
+        query, value: response.data,
+        preservePosition: query.kind == .messageHistory || query.kind == .threadPage)
+      state.failure = nil
+      state.loading = false
+      state.capturedAt = Date()
+      state.warnings = response.warnings
+    } else {
+      setResource(query, response: response)
+    }
+    if query.kind == .diagnostics {
+      try? await persistDiagnostics(AgentDiagnosticsRecord(response.data, agentID: query.id))
+    } else if query.kind == .operation {
+      try? await persistDiagnostics(operation: response.data)
+    }
+    if query.kind == .status, let raw = response.data["agent"] {
+      let updated = try AgentSnapshot(raw)
+      if updated.id == binding?.agentID && updated.active {
+        actor = updated
+        modeObservedAt = Date()
+      }
+    }
+    return response.data
+  }
+
+  func runCLIReadInChat(arguments: [String]) async throws -> JSONValue {
+    guard founderChatAvailable, let client else {
+      throw CLIFailure(
+        code: "permission-denied", message: "Chat CLI reads require an active Founder connection.")
+    }
+    let response = try await client.runRead(arguments: arguments)
+    return response.data
+  }
+
+  func requireChatWriteAuthority() async throws -> AgentSnapshot {
+    guard connected, let client, let binding, settings == connectedSettings else {
+      throw CLIFailure.invalid("Connect first before executing chat writes.")
+    }
+    let fresh = try await revalidate(client: client, original: binding)
+    guard fresh.founder, fresh.active else {
+      throw CLIFailure(
+        code: "permission-denied", message: "Direct AI chat writes are Founder-only.")
+    }
+    guard fresh.mode == "manual" else {
+      throw CLIFailure(
+        code: "prerequisite",
+        message:
+          "Chat writes require confirmed authoritative manual mode (current mode: \(fresh.mode)). Pause automation to manual mode first."
+      )
+    }
+    return fresh
+  }
+
+  func performFromChat(_ mutation: Mutation) async throws -> Proposal {
+    _ = try await requireChatWriteAuthority()
+    if mutation.kind == .commentEdit {
+      let entry = try await readInChat(ReadQuery(.entry, id: mutation.target))
+      chatCommentBasis = entry
+    }
+    defer { chatCommentBasis = nil }
+    return try await perform(mutation, notifyOnSuccess: false)
   }
 }

@@ -178,7 +178,12 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .inventory: return ["inventory", "show"]
     case .inventoryRefresh: return ["inventory", "refresh"]
     case .preferences: return ["preferences", "show"]
-    case .provider: return ["provider", "status"]
+    case .provider:
+      if id.isEmpty { return ["provider", "status"] }
+      guard ["codex", "copilot", "antigravity"].contains(id) else {
+        throw CLIFailure.invalid("Choose a supported provider.")
+      }
+      return ["provider", "status", "--provider", id]
     case .sessions: return ["session", "list"]
     case .session: return try entity(["session", "show"])
     case .grants: return ["assistance", "list"]
@@ -377,7 +382,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
 }
 
 public struct Mutation: Codable, Hashable, Sendable {
-  public enum Kind: String, Codable, Sendable {
+  public enum Kind: String, Codable, CaseIterable, Sendable {
     case taskCreate, taskChange, commentAdd, commentEdit, worklog, messageSend, messageRead,
       messageReceipt
     case projectCreate, projectChange, noteSet, knowledgePut, status, mode, preferences,
@@ -391,6 +396,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     case publicationCreate, publicationChange
     case sharingOpen, sharingSelect, sharingApprove, sharingRevoke, sharingInput,
       sharingReleaseInput
+    case cliCommand
   }
   public let kind: Kind
   public let target: String
@@ -410,8 +416,26 @@ public struct Mutation: Codable, Hashable, Sendable {
     self.localFilePath = localFilePath
     self.inspectionID = inspectionID
   }
+
+  public static func cliCommand(
+    arguments: [String], input: JSONValue? = nil, revision: Int64? = nil
+  ) -> Mutation {
+    var fields: [String: JSONValue] = ["arguments": .array(arguments.map(JSONValue.string))]
+    if let input { fields["input"] = input }
+    return Mutation(.cliCommand, body: .object(fields), revision: revision)
+  }
+
+  public var stdinBody: JSONValue {
+    if kind == .cliCommand { return body["input"] ?? .object([:]) }
+    return body
+  }
+
   public var exactReplaySupported: Bool {
-    ![
+    if kind == .cliCommand {
+      let args = body["arguments"]?.array?.compactMap(\.string) ?? []
+      return DirectCLICommand.supportsExactReplay(arguments: args)
+    }
+    return ![
       .knowledgePut, .preferences, .workspaceBind, .workspaceEnable, .workspaceDisable, .agentAdd,
       .assistanceOpen,
       .sharingOpen,
@@ -616,6 +640,26 @@ public struct Mutation: Codable, Hashable, Sendable {
       prefix = ["workspace", "disable"]
       needsTarget = true
       input = false
+    case .cliCommand:
+      guard let rawArgs = body["arguments"]?.array else {
+        throw CLIFailure.invalid("Direct CLI commands require an arguments array.")
+      }
+      let args = try rawArgs.map { value -> String in
+        guard let token = value.string else {
+          throw CLIFailure.invalid("Direct CLI arguments must be strings.")
+        }
+        return token
+      }
+      let hasInput = body["input"] != nil
+      let classification = try DirectCLICommand.classify(arguments: args, hasInput: hasInput)
+      switch classification {
+      case .write:
+        return hasInput ? args + ["--input", "-"] : args
+      case .read:
+        throw CLIFailure.invalid("Read-only CLI commands use runRead instead of write mutations.")
+      case .protectedUI(let message), .unsupported(let message):
+        throw CLIFailure(code: "prerequisite", message: message)
+      }
     }
     if needsTarget && (target.isEmpty || target.hasPrefix("-") || target.contains("\0")) {
       throw CLIFailure.invalid("A valid target ID is required.")

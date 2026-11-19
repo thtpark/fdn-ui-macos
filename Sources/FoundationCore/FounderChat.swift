@@ -1,0 +1,1333 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+public struct ChatProviderOption: Codable, Hashable, Identifiable, Sendable {
+  public let id: String
+  public let version: String
+  public let path: String
+  public let authentication: String
+  public let models: [String]
+  public let catalogError: String?
+  public let problem: String?
+
+  public init(
+    id: String, version: String = "", path: String = "", authentication: String = "unknown",
+    models: [String] = [], catalogError: String? = nil, problem: String? = nil
+  ) {
+    self.id = id
+    self.version = version
+    self.path = path
+    self.authentication = authentication
+    self.models = models
+    self.catalogError = catalogError
+    self.problem = problem
+  }
+
+  public var displayName: String {
+    ["codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI"][id] ?? id
+  }
+
+  public var ready: Bool {
+    guard !path.isEmpty, problem == nil else { return false }
+    return authentication == "authenticated"
+      || (id == "codex" && authentication == "credentials-present-unverified")
+  }
+
+  public var statusLabel: String {
+    if ready {
+      return authentication == "credentials-present-unverified"
+        ? "Credentials present" : "Authenticated"
+    }
+    if let problem, !problem.isEmpty { return problem }
+    switch authentication {
+    case "login-required", "sign-in-required": return "Sign-in required"
+    case "credentials-rejected": return "Credentials rejected"
+    default: return path.isEmpty ? "Not installed" : authentication
+    }
+  }
+}
+
+public struct ChatActionRecord: Codable, Hashable, Identifiable, Sendable {
+  public let id: String
+  public let step: Int
+  public var category: String
+  public var summary: String
+  public var state: String
+  public var operationID: String?
+  public var detail: JSONValue?
+
+  public init(
+    id: String = "act_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+    step: Int, category: String, summary: String, state: String = "running",
+    operationID: String? = nil, detail: JSONValue? = nil
+  ) {
+    self.id = id
+    self.step = step
+    self.category = category
+    self.summary = summary
+    self.state = state
+    self.operationID = operationID
+    self.detail = detail
+  }
+}
+
+public struct ChatTurn: Codable, Hashable, Identifiable, Sendable {
+  public enum State: String, Codable, Hashable, Sendable {
+    case running, completed, failed, cancelled
+  }
+
+  public let id: String
+  public let userPrompt: String
+  public let createdAt: Int64
+  public var completedAt: Int64?
+  public let provider: String
+  public let model: String
+  public var state: State
+  public var actions: [ChatActionRecord]
+  public var assistantReply: String
+  public var error: String?
+
+  public init(
+    id: String = "turn_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+    userPrompt: String, createdAt: Int64 = Int64(Date().timeIntervalSince1970),
+    completedAt: Int64? = nil, provider: String, model: String, state: State = .running,
+    actions: [ChatActionRecord] = [], assistantReply: String = "", error: String? = nil
+  ) {
+    self.id = id
+    self.userPrompt = userPrompt
+    self.createdAt = createdAt
+    self.completedAt = completedAt
+    self.provider = provider
+    self.model = model
+    self.state = state
+    self.actions = actions
+    self.assistantReply = assistantReply
+    self.error = error
+  }
+}
+
+public struct ChatConversation: Codable, Hashable, Identifiable, Sendable {
+  public let id: String
+  public let binding: IdentityBinding
+  public let settings: ConnectionSettings
+  public var title: String
+  public var provider: String
+  public var model: String
+  public let createdAt: Int64
+  public var updatedAt: Int64
+  public var turns: [ChatTurn]
+
+  public init(
+    id: String = "chat_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+    binding: IdentityBinding, settings: ConnectionSettings, title: String = "New chat",
+    provider: String = "copilot", model: String = "",
+    createdAt: Int64 = Int64(Date().timeIntervalSince1970),
+    updatedAt: Int64? = nil, turns: [ChatTurn] = []
+  ) {
+    self.id = id
+    self.binding = binding
+    self.settings = settings
+    self.title = title
+    self.provider = provider
+    self.model = model
+    self.createdAt = createdAt
+    self.updatedAt = updatedAt ?? createdAt
+    self.turns = turns
+  }
+
+  public static func derivedTitle(from prompt: String) -> String {
+    let firstLine =
+      prompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? prompt
+    let collapsed =
+      firstLine.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if collapsed.isEmpty { return "New chat" }
+    if collapsed.count <= 60 { return collapsed }
+    return String(collapsed.prefix(57)) + "..."
+  }
+}
+
+public enum DirectCLICommand {
+  public enum Classification: Equatable, Sendable {
+    case read
+    case write
+    case protectedUI(String)
+    case unsupported(String)
+  }
+
+  private static let forbiddenGlobalFlags: Set<String> = [
+    "--config", "--json", "--non-interactive", "--operation-id", "--expected-rev", "--timeout",
+  ]
+
+  public static func validateTokens(_ arguments: [String], allowStdinFlag: Bool = false) throws {
+    guard !arguments.isEmpty, arguments.count <= 64 else {
+      throw CLIFailure.invalid("Provide between 1 and 64 agent-cli arguments.")
+    }
+    let first = arguments[0]
+    guard !first.isEmpty,
+      !first.hasPrefix("-") || ["--version", "--help", "-h"].contains(first)
+    else {
+      throw CLIFailure.invalid("Choose an agent-cli command without leading global options.")
+    }
+    for (index, token) in arguments.enumerated() {
+      guard !token.isEmpty, token.utf8.count <= 4096, !token.contains("\0") else {
+        throw CLIFailure.invalid("CLI arguments must be nonempty bounded UTF-8 without NUL.")
+      }
+      if forbiddenGlobalFlags.contains(token)
+        || forbiddenGlobalFlags.contains(where: { token.hasPrefix($0 + "=") })
+      {
+        throw CLIFailure.invalid(
+          "Omit global flags (\(token)); the app supplies connection, timeout and operation flags."
+        )
+      }
+      if token == "--input" || token.hasPrefix("--input=") {
+        if allowStdinFlag && index == arguments.count - 2 && arguments.last == "-" {
+          continue
+        }
+        throw CLIFailure.invalid(
+          "Pass JSON command input in the structured 'input' field instead of '--input' flags.")
+      }
+    }
+  }
+
+  public static func classify(arguments: [String], hasInput: Bool = false) throws -> Classification
+  {
+    try validateTokens(arguments)
+    for token in arguments {
+      if token == "--" { break }
+      if token == "--help" || token == "-h" { return .read }
+    }
+    let first = arguments[0]
+    if ["--version", "help", "status", "doctor"].contains(first) {
+      return hasInput ? .unsupported("\(first) accepts no JSON input.") : .read
+    }
+    let second = arguments.count > 1 && !arguments[1].hasPrefix("-") ? arguments[1] : ""
+    let pair = second.isEmpty ? first : "\(first) \(second)"
+
+    if [
+      "observe", "serve", "gateway", "upgrade-helper", "restart-helper", "request-worker",
+      "software-helper", "software-worker", "software-recover", "upgrade-lease",
+      "message-worker", "software-mailbox", "repository remote", "agent add-relay",
+      "share stream", "share terminal", "accounts serve",
+    ].contains(pair) || ["observe", "serve", "gateway"].contains(first) {
+      return .unsupported(
+        "'\(pair)' is a long-running or internal binary protocol stream, not a one-shot CLI action."
+      )
+    }
+    if first == "watch" && !arguments.contains("--once") {
+      return .unsupported("Pass '--once' to 'watch' for a bounded event snapshot.")
+    }
+    if pair == "provider exec" {
+      return .unsupported(
+        "'provider exec' emits raw terminal output; use 'provider status --provider NAME' for structured checks."
+      )
+    }
+    switch pair {
+    case "agent add":
+      return .protectedUI(
+        "Adding an agent requires SSH host-key and credential prompts in the protected human terminal. Use ui_open_sheet with sheet='add_agent'."
+      )
+    case "assistance open":
+      return .protectedUI(
+        "Opening an authentication session requires the protected human viewer. Use ui_open_sheet with sheet='human_help' or navigate to section='sessions'."
+      )
+    case "share open":
+      return .protectedUI(
+        "Opening a shared terminal or screen requires the protected human viewer. Use ui_open_sheet with sheet='sharing'."
+      )
+    case "session open":
+      return .protectedUI(
+        "Interactive session opening requires a protected human terminal.")
+    case "provider login":
+      return .protectedUI(
+        "Provider sign-in requires a human terminal so credentials never enter model context.")
+    default: break
+    }
+
+    let readPairs: Set<String> = [
+      "improvement policy", "improvement list", "improvement show", "improvement usage",
+      "repository list", "repository show",
+      "software list", "software show", "software inventory", "software consumers",
+      "software control", "software status", "software deployment", "software maintenance",
+      "build show", "release list", "release show",
+      "config show", "mode show", "preferences show", "inventory show",
+      "agent list", "agent show", "agent identity", "agent operation", "agent add-status",
+      "agent model-options", "agent environment",
+      "project list", "project show", "device list", "announcement audience",
+      "task list", "task show", "task history", "task runs", "task run",
+      "discussion list", "discussion show", "mention list",
+      "message show", "message diagnose", "message inbox", "message list", "message thread",
+      "message thread-page",
+      "session list", "session show", "assistance list", "assistance show", "assistance status",
+      "knowledge list", "knowledge show", "knowledge history",
+      "note show", "note history", "note context",
+      "file upload-status", "file download-status", "file list", "file show", "file chunk",
+      "publication list", "publication show", "publication versions", "publication version",
+      "workspace list", "screen list", "provider status",
+      "work prompt", "work status", "service plan", "service status",
+      "guide list", "guide show",
+      "share show", "share sessions", "share status",
+    ]
+    if !hasInput {
+      if first == "watch" && arguments.contains("--once") { return .read }
+      if pair == "repository upstream" { return .read }
+      if pair == "agent diagnose" && !arguments.contains("--refresh") { return .read }
+      if readPairs.contains(pair) { return .read }
+    }
+    return .write
+  }
+
+  public static func supportsExactReplay(arguments: [String]) -> Bool {
+    guard let first = arguments.first else { return false }
+    let second = arguments.count > 1 ? arguments[1] : ""
+    let pair = second.isEmpty ? first : "\(first) \(second)"
+    let nonReplayableFirst: Set<String> = [
+      "config", "preferences", "knowledge", "inventory", "workspace", "provider", "guide",
+      "service",
+    ]
+    if nonReplayableFirst.contains(first) { return false }
+    let nonReplayablePairs: Set<String> = [
+      "mode set", "repository link", "repository bundle", "repository upstream",
+      "build download", "file upload", "file transfer", "file download",
+      "software plan", "upgrade plan",
+    ]
+    return !nonReplayablePairs.contains(pair)
+  }
+}
+
+public enum ChatRedactor {
+  private static let protectedKeys: Set<String> = [
+    "private_key", "password", "passphrase", "token", "access_token", "refresh_token",
+    "cookie", "authorization", "secret", "bootstrap_url", "api_key",
+  ]
+
+  public static func sanitize(_ value: JSONValue, depth: Int = 0) -> JSONValue {
+    if depth > 12 { return .string("[truncated depth]") }
+    switch value {
+    case .object(let fields):
+      var cleaned: [String: JSONValue] = [:]
+      for (key, child) in fields {
+        if protectedKeys.contains(key.lowercased()) {
+          cleaned[key] = .string("[REDACTED]")
+        } else {
+          cleaned[key] = sanitize(child, depth: depth + 1)
+        }
+      }
+      return .object(cleaned)
+    case .array(let items):
+      let limit = 60
+      var mapped = items.prefix(limit).map { sanitize($0, depth: depth + 1) }
+      if items.count > limit {
+        mapped.append(.string("[\(items.count - limit) additional items omitted]"))
+      }
+      return .array(mapped)
+    case .string(let text):
+      if text.utf8.count > 8192 {
+        let prefix = String(text.prefix(4096))
+        return .string(prefix + "\n...[truncated \(text.utf8.count) UTF-8 bytes]")
+      }
+      return .string(text)
+    default:
+      return value
+    }
+  }
+}
+
+public struct ChatAction: Codable, Equatable, Sendable {
+  public var type: String
+  public var section: String?
+  public var entityID: String?
+  public var taskID: String?
+  public var taskTab: String?
+  public var messageID: String?
+  public var inboxFolder: String?
+  public var inboxUrgent: Bool?
+  public var agentID: String?
+  public var projectID: String?
+  public var diagnosticsAgentID: String?
+  public var noteScope: String?
+  public var noteTarget: String?
+  public var back: Bool?
+  public var refresh: Bool?
+
+  public var project: String?
+  public var status: String?
+  public var assignee: String?
+  public var mine: Bool?
+  public var archived: Bool?
+  public var search: String?
+  public var viewMode: String?
+  public var saveFilterAs: String?
+  public var applySavedFilter: String?
+  public var deleteSavedFilter: String?
+
+  public var sheet: String?
+  public var editorKind: String?
+  public var target: String?
+  public var basis: JSONValue?
+  public var scope: String?
+  public var mode: String?
+  public var host: String?
+  public var user: String?
+  public var port: String?
+  public var name: String?
+  public var identityFile: String?
+  public var viaFoundation: Bool?
+
+  public var queryKind: String?
+  public var id: String?
+  public var cursor: String?
+  public var urgent: Bool?
+  public var folder: String?
+  public var state: String?
+  public var peer: String?
+  public var limit: Int?
+  public var offset: Int64?
+  public var publicationKind: String?
+
+  public var mutationKind: String?
+  public var body: JSONValue?
+  public var revision: Int64?
+  public var inspectionID: String?
+
+  public var transferAction: String?
+  public var path: String?
+  public var mediaType: String?
+  public var recipient: String?
+  public var deleteAfterDownload: Bool?
+  public var fileID: String?
+  public var journalID: String?
+  public var proposalID: String?
+
+  public var arguments: [String]?
+  public var input: JSONValue?
+  public var expectedRevision: Int64?
+
+  enum CodingKeys: String, CodingKey {
+    case type, section, project, status, assignee, mine, archived, search, sheet, target, basis,
+      scope, mode, host, user, port, name, id, cursor, urgent, folder, state, peer, limit, offset,
+      body, revision, path, recipient, arguments, input, back, refresh
+    case entityID = "entity_id"
+    case taskID = "task_id"
+    case taskTab = "task_tab"
+    case messageID = "message_id"
+    case inboxFolder = "inbox_folder"
+    case inboxUrgent = "inbox_urgent"
+    case agentID = "agent_id"
+    case projectID = "project_id"
+    case diagnosticsAgentID = "diagnostics_agent_id"
+    case noteScope = "note_scope"
+    case noteTarget = "note_target"
+    case viewMode = "view_mode"
+    case saveFilterAs = "save_filter_as"
+    case applySavedFilter = "apply_saved_filter"
+    case deleteSavedFilter = "delete_saved_filter"
+    case editorKind = "editor_kind"
+    case identityFile = "identity_file"
+    case viaFoundation = "via_foundation"
+    case queryKind = "query_kind"
+    case publicationKind = "publication_kind"
+    case mutationKind = "mutation_kind"
+    case inspectionID = "inspection_id"
+    case transferAction = "transfer_action"
+    case mediaType = "media_type"
+    case deleteAfterDownload = "delete_after_download"
+    case fileID = "file_id"
+    case journalID = "journal_id"
+    case proposalID = "proposal_id"
+    case expectedRevision = "expected_revision"
+  }
+
+  public init(type: String) { self.type = type }
+}
+
+public struct ChatStepEnvelope: Codable, Equatable, Sendable {
+  public var reply: String
+  public var actions: [ChatAction]
+
+  public init(reply: String, actions: [ChatAction] = []) {
+    self.reply = reply
+    self.actions = actions
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case reply, actions
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    reply = try container.decodeIfPresent(String.self, forKey: .reply) ?? ""
+    actions = try container.decodeIfPresent([ChatAction].self, forKey: .actions) ?? []
+  }
+
+  public static func parse(_ raw: String) throws -> ChatStepEnvelope {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw CLIFailure(code: "provider-failed", message: "The AI model returned an empty reply.")
+    }
+    let candidate = unwrapCodeFence(trimmed)
+    if candidate.hasPrefix("{") {
+      do {
+        let envelope = try JSONDecoder().decode(ChatStepEnvelope.self, from: Data(candidate.utf8))
+        if envelope.actions.isEmpty
+          && envelope.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+          throw CLIFailure(
+            code: "provider-failed",
+            message: "The AI model returned neither actions nor a reply message.")
+        }
+        if envelope.actions.count > 12 {
+          throw CLIFailure(
+            code: "provider-failed",
+            message: "The AI model requested more than 12 actions in a single step.")
+        }
+        return envelope
+      } catch let failure as CLIFailure {
+        throw failure
+      } catch {
+        throw CLIFailure(
+          code: "provider-failed",
+          message: "The AI model returned malformed structured JSON: \(error.localizedDescription)")
+      }
+    }
+    return ChatStepEnvelope(reply: trimmed, actions: [])
+  }
+
+  private static func unwrapCodeFence(_ text: String) -> String {
+    guard text.hasPrefix("```") else { return text }
+    let lines = text.components(separatedBy: "\n")
+    guard lines.count >= 3, let last = lines.last?.trimmingCharacters(in: .whitespacesAndNewlines),
+      last == "```"
+    else { return text }
+    let first = lines[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard first == "```" || first == "```json" else { return text }
+    return lines.dropFirst().dropLast().joined(separator: "\n").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+  }
+}
+
+public protocol ChatModelClient: Sendable {
+  func discoverProviders(cli: any AgentCLI, settings: ConnectionSettings) async
+    -> [ChatProviderOption]
+  func complete(
+    prompt: String, provider: ChatProviderOption, model: String, timeout: Int
+  ) async throws -> String
+}
+
+public struct PreviewChatModelClient: ChatModelClient {
+  public init() {}
+
+  public func discoverProviders(cli: any AgentCLI, settings: ConnectionSettings) async
+    -> [ChatProviderOption]
+  {
+    [
+      ChatProviderOption(
+        id: "copilot", version: "1.0.1-preview", path: "/preview/copilot",
+        authentication: "authenticated", models: ["preview-model"]),
+      ChatProviderOption(
+        id: "codex", version: "1.0.0-preview", path: "", authentication: "login-required",
+        models: [], problem: "Preview only"),
+      ChatProviderOption(
+        id: "antigravity", version: "1.0.0-preview", path: "", authentication: "login-required",
+        models: [], problem: "Preview only"),
+    ]
+  }
+
+  public func complete(
+    prompt: String, provider: ChatProviderOption, model: String, timeout: Int
+  ) async throws -> String {
+    let envelope = ChatStepEnvelope(
+      reply:
+        "Preview mode is active using fictional data (`\(provider.displayName)`\(model.isEmpty ? "" : " / `\(model)`")). Connect to your local `agent-cli` without `--preview` to run a live AI model against Foundation.",
+      actions: [])
+    let data = try JSONEncoder().encode(envelope)
+    return String(decoding: data, as: UTF8.self)
+  }
+}
+
+public struct UnsupportedPlatformChatModelClient: ChatModelClient {
+  public init() {}
+  public func discoverProviders(cli: any AgentCLI, settings: ConnectionSettings) async
+    -> [ChatProviderOption]
+  {
+    []
+  }
+  public func complete(
+    prompt: String, provider: ChatProviderOption, model: String, timeout: Int
+  ) async throws -> String {
+    throw CLIFailure(
+      code: "prerequisite", message: "Direct local provider execution requires macOS.")
+  }
+}
+
+public enum CopilotEventParser {
+  public static func parseFinalResponse(_ output: Data) throws -> String {
+    guard output.count <= 2 * 1024 * 1024 else {
+      throw CLIFailure(
+        code: "provider-failed", message: "Copilot machine output exceeded the 2 MiB event limit.")
+    }
+    let text = String(decoding: output, as: UTF8.self)
+    var response = ""
+    var apiCallID = ""
+    var phase = ""
+    var nextChunk = 0
+    var chunkCount = 0
+    var complete = false
+    var hasTools = false
+
+    for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+      let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+      if line.isEmpty { continue }
+      if complete {
+        throw CLIFailure(
+          code: "provider-failed", message: "Copilot emitted events after its final result.")
+      }
+      guard let event = try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8)),
+        let eventType = event["type"]?.string, !eventType.isEmpty
+      else {
+        throw CLIFailure(
+          code: "provider-failed", message: "Copilot did not emit valid machine-output events.")
+      }
+      if let agentID = event["agentId"]?.string, !agentID.isEmpty { continue }
+      switch eventType {
+      case "assistant.message":
+        guard let data = event["data"], data.object != nil else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Copilot emitted an invalid assistant message.")
+        }
+        if let parent = data["parentToolCallId"]?.string, !parent.isEmpty { continue }
+        var index = 0
+        var count = 1
+        let rawIndex = data["chunkIndex"]?.integer
+        let rawCount = data["chunkCount"]?.integer
+        if rawIndex != nil || rawCount != nil {
+          guard let unwrappedIndex = rawIndex, let unwrappedCount = rawCount else {
+            throw CLIFailure(
+              code: "provider-failed",
+              message: "Copilot omitted assistant-message chunk metadata.")
+          }
+          index = Int(unwrappedIndex)
+          count = Int(unwrappedCount)
+        }
+        let callID = data["apiCallId"]?.string ?? ""
+        if index < 0 || count < 1 || index >= count || (count > 1 && callID.isEmpty) {
+          throw CLIFailure(
+            code: "provider-failed", message: "Copilot emitted invalid assistant-message chunks.")
+        }
+        if index == 0 {
+          if nextChunk != chunkCount {
+            throw CLIFailure(
+              code: "provider-failed", message: "Copilot replaced an incomplete assistant message.")
+          }
+          apiCallID = callID
+          nextChunk = 0
+          chunkCount = count
+        } else if index != nextChunk || count != chunkCount || callID != apiCallID {
+          throw CLIFailure(
+            code: "provider-failed", message: "Copilot assistant-message chunks do not match.")
+        }
+        response = data["content"]?.string ?? ""
+        phase = data["phase"]?.string ?? ""
+        hasTools = !(data["toolRequests"]?.array ?? []).isEmpty
+        nextChunk += 1
+      case "result":
+        guard event["exitCode"]?.integer == 0, event["isError"]?.boolean != true else {
+          throw CLIFailure(
+            code: "provider-failed",
+            message: "Copilot machine output did not confirm successful completion.")
+        }
+        complete = true
+      case "error", "session.error":
+        throw CLIFailure(
+          code: "provider-failed", message: "Copilot machine output reported a failed invocation.")
+      default:
+        break
+      }
+    }
+    let trimmed = response.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard complete, nextChunk > 0, nextChunk == chunkCount, !hasTools, !trimmed.isEmpty else {
+      throw CLIFailure(
+        code: "provider-failed", message: "Copilot omitted a complete final assistant response.")
+    }
+    guard phase.isEmpty || phase == "final_answer" else {
+      throw CLIFailure(
+        code: "provider-failed", message: "Copilot did not finish in a final-answer phase.")
+    }
+    guard response.utf8.count <= 262_144 else {
+      throw CLIFailure(
+        code: "provider-failed", message: "Copilot final response exceeds its 256 KiB size limit.")
+    }
+    return response
+  }
+}
+
+#if os(macOS)
+  public struct NativeChatModelClient: ChatModelClient {
+    public init() {}
+
+    public func discoverProviders(cli: any AgentCLI, settings: ConnectionSettings) async
+      -> [ChatProviderOption]
+    {
+      var options: [ChatProviderOption] = []
+      for name in ["copilot", "codex", "antigravity"] {
+        do {
+          let response = try await cli.runRead(arguments: [
+            "provider", "status", "--provider", name,
+          ]
+          )
+          let data = response.data
+          let models = (data["models"]?.array ?? []).compactMap(\.string).filter {
+            $0.range(
+              of: "^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,255}$", options: .regularExpression) != nil
+          }
+          options.append(
+            ChatProviderOption(
+              id: name,
+              version: data["version"]?.string ?? "",
+              path: data["path"]?.string ?? "",
+              authentication: data["authentication"]?.string ?? "unknown",
+              models: models,
+              catalogError: data["model_catalog_error"]?.string))
+        } catch {
+          let fault = error as? CLIFailure
+          options.append(
+            ChatProviderOption(
+              id: name,
+              problem: fault?.message ?? error.localizedDescription))
+        }
+      }
+      return options
+    }
+
+    public func complete(
+      prompt: String, provider: ChatProviderOption, model: String, timeout: Int = 180
+    ) async throws -> String {
+      guard provider.ready, provider.path.hasPrefix("/"), !provider.path.contains("\0") else {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "\(provider.displayName) is not authenticated and ready on this Mac.")
+      }
+      guard
+        model.isEmpty
+          || model.range(
+            of: "^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,255}$", options: .regularExpression) != nil
+      else {
+        throw CLIFailure.invalid("Choose a valid model identifier.")
+      }
+      let promptData = Data(prompt.utf8)
+      guard promptData.count <= 512 * 1024 else {
+        throw CLIFailure.invalid("The chat prompt exceeded the 512 KiB safety budget.")
+      }
+
+      let home = FileManager.default.homeDirectoryForCurrentUser
+      let scratchBase = home.appendingPathComponent(
+        "Library/Application Support/FoundationDesktop/.chat-invocations", isDirectory: true)
+      try Self.ensurePrivateDirectory(scratchBase)
+      let invocationDir = scratchBase.appendingPathComponent(
+        "inv_" + UUID().uuidString.lowercased(), isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: invocationDir, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+      defer { try? FileManager.default.removeItem(at: invocationDir) }
+
+      switch provider.id {
+      case "copilot":
+        var args = [
+          "--available-tools",
+          "--disable-builtin-mcps", "--no-custom-instructions",
+          "--no-ask-user", "--no-auto-update",
+          "--output-format", "json", "--stream", "off", "--log-level", "none",
+        ]
+        if !model.isEmpty { args += ["--model", model] }
+        let output = try await ProviderSubprocess.run(
+          executable: provider.path, arguments: args, directory: invocationDir,
+          input: promptData, timeout: timeout)
+        guard output.exitStatus == 0 else {
+          throw CLIFailure(
+            code: "provider-failed",
+            message: "Copilot exited with status \(output.exitStatus).")
+        }
+        return try CopilotEventParser.parseFinalResponse(output.stdout)
+
+      case "codex":
+        let replyFile = invocationDir.appendingPathComponent("reply.txt")
+        let fd = open(replyFile.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+          throw CLIFailure(code: "storage", message: "Could not create private Codex output file.")
+        }
+        close(fd)
+        var args = [
+          "--ask-for-approval", "never",
+          "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--color", "never",
+          "--sandbox", "read-only",
+        ]
+        for feature in [
+          "shell_tool", "unified_exec", "multi_agent", "multi_agent_v2", "apply_patch_freeform",
+          "js_repl", "js_repl_tools_only", "apps", "browser_use", "computer_use", "view_image",
+          "search_tool", "tool_search", "hooks", "plugin_hooks", "plugins",
+        ] {
+          args += ["-c", "features.\(feature)=false"]
+        }
+        args += [
+          "-c", "project_doc_max_bytes=0", "-c", #"web_search="disabled""#,
+          "-c", "mcp_servers={}", "-c", "check_for_update_on_startup=false",
+        ]
+        if !model.isEmpty { args += ["--model", model] }
+        args += ["--output-last-message", replyFile.path, "-"]
+        let output = try await ProviderSubprocess.run(
+          executable: provider.path, arguments: args, directory: invocationDir,
+          input: promptData, timeout: timeout)
+        guard output.exitStatus == 0 else {
+          throw CLIFailure(
+            code: "provider-failed",
+            message: "Codex exited with status \(output.exitStatus).")
+        }
+        let replyData = try Data(contentsOf: replyFile)
+        guard replyData.count <= 262_144 else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Codex response exceeded the 256 KiB limit.")
+        }
+        let text = String(decoding: replyData, as: UTF8.self).trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+          throw CLIFailure(code: "provider-failed", message: "Codex returned an empty response.")
+        }
+        return text
+
+      case "antigravity":
+        return try await AntigravityACPClient.complete(
+          executable: provider.path, prompt: prompt, model: model,
+          home: home, invocationDir: invocationDir, timeout: timeout)
+
+      default:
+        throw CLIFailure.invalid("Unsupported chat provider '\(provider.id)'.")
+      }
+    }
+
+    private static func ensurePrivateDirectory(_ directory: URL) throws {
+      let parent = directory.deletingLastPathComponent()
+      if !FileManager.default.fileExists(atPath: parent.path) {
+        try FileManager.default.createDirectory(
+          at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      }
+      if !FileManager.default.fileExists(atPath: directory.path) {
+        try FileManager.default.createDirectory(
+          at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+      }
+      var info = stat()
+      guard lstat(directory.path, &info) == 0,
+        info.st_mode & S_IFMT == S_IFDIR,
+        info.st_uid == geteuid(),
+        info.st_mode & 0o077 == 0
+      else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Chat scratch directory must be an owner-only directory.")
+      }
+    }
+  }
+
+  private final class ProviderSubprocess: @unchecked Sendable {
+    private let lock = NSLock()
+    private let executable: String
+    private let arguments: [String]
+    private let directory: URL
+    private let input: Data
+    private let timeout: Int
+    private var process: Process?
+    private var finished = false
+    private var failure: CLIFailure?
+    private var stdout = Data()
+    private var stderrBytes = 0
+
+    private init(
+      executable: String, arguments: [String], directory: URL, input: Data, timeout: Int
+    ) {
+      self.executable = executable
+      self.arguments = arguments
+      self.directory = directory
+      self.input = input
+      self.timeout = timeout
+    }
+
+    static func run(
+      executable: String, arguments: [String], directory: URL, input: Data, timeout: Int
+    ) async throws -> ProcessOutput {
+      let runner = ProviderSubprocess(
+        executable: executable, arguments: arguments, directory: directory, input: input,
+        timeout: timeout)
+      return try await withTaskCancellationHandler {
+        try await Task.detached(priority: .userInitiated) { try runner.execute() }.value
+      } onCancel: {
+        runner.stop(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
+      }
+    }
+
+    private func execute() throws -> ProcessOutput {
+      let child = Process()
+      let outPipe = Pipe()
+      let errPipe = Pipe()
+      let inPipe = Pipe()
+      guard fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+        throw CLIFailure(code: "transport", message: "Could not configure provider input pipe.")
+      }
+      child.executableURL = URL(fileURLWithPath: executable)
+      child.arguments = arguments
+      child.currentDirectoryURL = directory
+      child.environment = ProcessInfo.processInfo.environment
+      child.standardOutput = outPipe
+      child.standardError = errPipe
+      child.standardInput = inPipe
+
+      lock.lock()
+      if let failure {
+        lock.unlock()
+        throw failure
+      }
+      process = child
+      do { try child.run() } catch {
+        finished = true
+        lock.unlock()
+        throw CLIFailure(
+          code: "transport",
+          message: "Could not launch provider executable: \(error.localizedDescription)")
+      }
+      lock.unlock()
+
+      let group = DispatchGroup()
+      for (handle, isErr) in [
+        (outPipe.fileHandleForReading, false), (errPipe.fileHandleForReading, true),
+      ] {
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+          defer { group.leave() }
+          do {
+            while let chunk = try handle.read(upToCount: 8192), !chunk.isEmpty {
+              self.receive(chunk, isErr: isErr)
+            }
+            try handle.close()
+          } catch {
+            self.stop(
+              CLIFailure(
+                code: "transport",
+                message: "Provider pipe read failed: \(error.localizedDescription)"))
+          }
+        }
+      }
+      group.enter()
+      DispatchQueue.global(qos: .userInitiated).async {
+        defer { group.leave() }
+        do {
+          if !self.input.isEmpty {
+            try inPipe.fileHandleForWriting.write(contentsOf: self.input)
+          }
+          try inPipe.fileHandleForWriting.close()
+        } catch {
+          self.stop(
+            CLIFailure(
+              code: "transport",
+              message: "Provider stdin write failed: \(error.localizedDescription)"))
+        }
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + Double(timeout)) { [weak self] in
+        self?.stop(
+          CLIFailure(
+            code: "unavailable", message: "The AI provider timed out.", retryable: true))
+      }
+      child.waitUntilExit()
+      group.wait()
+      lock.lock()
+      finished = true
+      let failed = failure
+      let data = stdout
+      lock.unlock()
+      if let failed { throw failed }
+      return ProcessOutput(
+        stdout: data,
+        exitStatus: child.terminationReason == .exit ? child.terminationStatus : 130)
+    }
+
+    private func receive(_ chunk: Data, isErr: Bool) {
+      var limitError: CLIFailure?
+      lock.lock()
+      if failure != nil {
+        lock.unlock()
+        return
+      }
+      if isErr {
+        stderrBytes += chunk.count
+        if stderrBytes > 262_144 {
+          limitError = CLIFailure(
+            code: "provider-failed", message: "Provider stderr exceeded 256 KiB.")
+        }
+      } else if stdout.count + chunk.count > 2 * 1024 * 1024 {
+        limitError = CLIFailure(
+          code: "provider-failed", message: "Provider stdout exceeded 2 MiB.")
+      } else {
+        stdout.append(chunk)
+      }
+      lock.unlock()
+      if let limitError { stop(limitError) }
+    }
+
+    func stop(_ reason: CLIFailure) {
+      lock.lock()
+      guard !finished, failure == nil else {
+        lock.unlock()
+        return
+      }
+      failure = reason
+      let child = process
+      if let child, child.isRunning { child.terminate() }
+      lock.unlock()
+      DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [weak self, weak child] in
+        guard let self, let child else { return }
+        self.lock.lock()
+        if !self.finished && child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+        self.lock.unlock()
+      }
+    }
+  }
+
+  public enum AntigravityACPClient {
+    private static let agentName = "fdn-founder-chat"
+
+    public static func complete(
+      executable: String, prompt: String, model: String, home: URL, invocationDir: URL,
+      timeout: Int
+    ) async throws -> String {
+      let geminiDir = invocationDir.appendingPathComponent("antigravity-gemini", isDirectory: true)
+      let homePath = home.standardizedFileURL.path
+      let geminiPath = geminiDir.standardizedFileURL.path
+      guard geminiPath.hasPrefix(homePath + "/") else {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "Antigravity isolated invocation state must reside inside HOME.")
+      }
+      let relative = String(geminiPath.dropFirst(homePath.count + 1))
+      let agentDir = geminiDir.appendingPathComponent(
+        "config/agents/\(agentName)", isDirectory: true)
+      let settingsDir = geminiDir.appendingPathComponent("antigravity-cli", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: agentDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      try FileManager.default.createDirectory(
+        at: settingsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let agentDefinition = """
+        ---
+        name: \(agentName)
+        description: Foundation Founder chat adapter.
+        tools: []
+        mainAgent: true
+        subagent: false
+        model: inherit
+        commandExecutionPolicy: off
+        mcpServers: []
+        skills: []
+        plugins: []
+        ---
+        Follow the supplied Foundation Founder chat contract and return the requested JSON object.
+        """
+      try Data(agentDefinition.utf8).write(
+        to: agentDir.appendingPathComponent("agent.md"), options: .atomic)
+      let settings: JSONValue = .object([
+        "toolPermission": .string("strict"),
+        "disableSlashCommands": .bool(true),
+        "permissions": .object([
+          "allow": .array([]), "ask": .array([]),
+          "deny": .array(
+            [
+              "command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
+              "mcp(*)", "unsandboxed(*)",
+            ].map(JSONValue.string)),
+        ]),
+      ])
+      try settings.encoded().write(
+        to: settingsDir.appendingPathComponent("settings.json"), options: .atomic)
+
+      let args = [
+        "acp", "--stdio", "--include-default-customizations=false", "--disable-telemetry",
+        "--gemini-dir", relative, "--agent", agentName,
+      ]
+      let session = ACPSessionProcess(
+        executable: executable, arguments: args, directory: invocationDir, timeout: timeout)
+      return try await withTaskCancellationHandler {
+        try await Task.detached(priority: .userInitiated) {
+          try session.exchange(prompt: prompt, model: model)
+        }.value
+      } onCancel: {
+        session.stop(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
+      }
+    }
+  }
+
+  private final class ACPSessionProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private let executable: String
+    private let arguments: [String]
+    private let directory: URL
+    private let timeout: Int
+    private var process: Process?
+    private var finished = false
+    private var failure: CLIFailure?
+    private var pendingStdout = Data()
+
+    init(executable: String, arguments: [String], directory: URL, timeout: Int) {
+      self.executable = executable
+      self.arguments = arguments
+      self.directory = directory
+      self.timeout = timeout
+    }
+
+    func exchange(prompt: String, model: String) throws -> String {
+      let child = Process()
+      let outPipe = Pipe()
+      let errPipe = Pipe()
+      let inPipe = Pipe()
+      guard fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+        throw CLIFailure(code: "transport", message: "Could not configure ACP input pipe.")
+      }
+      child.executableURL = URL(fileURLWithPath: executable)
+      child.arguments = arguments
+      child.currentDirectoryURL = directory
+      child.environment = ProcessInfo.processInfo.environment
+      child.standardOutput = outPipe
+      child.standardError = errPipe
+      child.standardInput = inPipe
+
+      lock.lock()
+      if let failure {
+        lock.unlock()
+        throw failure
+      }
+      process = child
+      do { try child.run() } catch {
+        finished = true
+        lock.unlock()
+        throw CLIFailure(
+          code: "transport",
+          message: "Could not launch Antigravity CLI: \(error.localizedDescription)")
+      }
+      lock.unlock()
+
+      DispatchQueue.global(qos: .utility).async {
+        _ = try? errPipe.fileHandleForReading.readToEnd()
+        try? errPipe.fileHandleForReading.close()
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + Double(timeout)) { [weak self] in
+        self?.stop(
+          CLIFailure(
+            code: "unavailable", message: "Antigravity ACP timed out.", retryable: true))
+      }
+
+      let reader = outPipe.fileHandleForReading
+      let writer = inPipe.fileHandleForWriting
+      defer {
+        try? writer.close()
+        try? reader.close()
+        if child.isRunning { child.terminate() }
+        child.waitUntilExit()
+        lock.lock()
+        finished = true
+        lock.unlock()
+      }
+
+      let initResult = try call(
+        id: 1, method: "initialize",
+        params: .object([
+          "protocolVersion": .integer(1),
+          "clientCapabilities": .object([
+            "fs": .object(["readTextFile": .bool(false), "writeTextFile": .bool(false)]),
+            "terminal": .bool(false),
+          ]),
+          "clientInfo": .object([
+            "name": .string("FoundationDesktop"), "version": .string("0.4.12"),
+          ]),
+        ]),
+        reader: reader, writer: writer, onNotify: nil)
+      guard initResult["protocolVersion"]?.integer == 1 else {
+        throw CLIFailure(
+          code: "prerequisite", message: "Antigravity returned an unsupported ACP version.")
+      }
+
+      let newSession = try call(
+        id: 2, method: "session/new",
+        params: .object(["cwd": .string(directory.path), "mcpServers": .array([])]),
+        reader: reader, writer: writer, onNotify: nil)
+      guard let sessionID = newSession["sessionId"]?.string, !sessionID.isEmpty else {
+        throw CLIFailure(
+          code: "provider-failed", message: "Antigravity omitted its ACP session identifier.")
+      }
+
+      if !model.isEmpty {
+        _ = try call(
+          id: 3, method: "session/set_model",
+          params: .object(["sessionId": .string(sessionID), "modelId": .string(model)]),
+          reader: reader, writer: writer, onNotify: nil)
+      }
+
+      var collected = ""
+      let promptResult = try call(
+        id: 4, method: "session/prompt",
+        params: .object([
+          "sessionId": .string(sessionID),
+          "prompt": .array([
+            .object(["type": .string("text"), "text": .string(prompt)])
+          ]),
+        ]),
+        reader: reader, writer: writer
+      ) { frame in
+        guard frame["method"]?.string == "session/update" else { return }
+        guard let params = frame["params"], params["sessionId"]?.string == sessionID,
+          let update = params["update"]
+        else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Antigravity update belonged to another session.")
+        }
+        let kind = update["sessionUpdate"]?.string ?? ""
+        if kind == "tool_call" || kind == "tool_call_update" {
+          throw CLIFailure(
+            code: "provider-failed", message: "Antigravity text session attempted a disabled tool.")
+        }
+        if kind == "agent_message_chunk", update["content"]?["type"]?.string == "text",
+          let chunk = update["content"]?["text"]?.string
+        {
+          if collected.utf8.count + chunk.utf8.count > 262_144 {
+            throw CLIFailure(
+              code: "provider-failed", message: "Antigravity reply exceeded 256 KiB.")
+          }
+          collected += chunk
+        }
+      }
+      guard promptResult["stopReason"]?.string == "end_turn" else {
+        throw CLIFailure(
+          code: "provider-failed", message: "Antigravity turn did not finish cleanly.")
+      }
+      _ = try call(
+        id: 5, method: "session/close",
+        params: .object(["sessionId": .string(sessionID)]),
+        reader: reader, writer: writer, onNotify: nil)
+
+      lock.lock()
+      let failed = failure
+      lock.unlock()
+      if let failed { throw failed }
+      let trimmed = collected.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        throw CLIFailure(code: "provider-failed", message: "Antigravity returned an empty reply.")
+      }
+      return trimmed
+    }
+
+    private func call(
+      id: Int64, method: String, params: JSONValue,
+      reader: FileHandle, writer: FileHandle,
+      onNotify: ((JSONValue) throws -> Void)?
+    ) throws -> JSONValue {
+      let request: JSONValue = .object([
+        "jsonrpc": .string("2.0"), "id": .integer(id),
+        "method": .string(method), "params": params,
+      ])
+      try writer.write(contentsOf: request.encoded() + Data([10]))
+      for _ in 0..<4096 {
+        lock.lock()
+        let failed = failure
+        lock.unlock()
+        if let failed { throw failed }
+        let line = try readLine(from: reader)
+        guard let frame = try? JSONDecoder().decode(JSONValue.self, from: line),
+          frame["jsonrpc"]?.string == "2.0"
+        else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Antigravity returned a malformed ACP frame.")
+        }
+        if let incomingMethod = frame["method"]?.string, !incomingMethod.isEmpty {
+          if let requestID = frame["id"]?.integer {
+            let deny: JSONValue = .object([
+              "jsonrpc": .string("2.0"), "id": .integer(requestID),
+              "error": .object([
+                "code": .integer(-32601), "message": .string("client capability disabled"),
+              ]),
+            ])
+            try? writer.write(contentsOf: deny.encoded() + Data([10]))
+            throw CLIFailure(
+              code: "prerequisite",
+              message: "Antigravity requested an interactive capability outside chat policy.")
+          }
+          try onNotify?(frame)
+          continue
+        }
+        guard frame["id"]?.integer == id else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Antigravity ACP response ID mismatch.")
+        }
+        if let error = frame["error"], error != .null {
+          let message = error["message"]?.string ?? "Antigravity ACP error"
+          throw CLIFailure(code: "provider-failed", message: message)
+        }
+        guard let result = frame["result"], result != .null else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Antigravity ACP response omitted its result.")
+        }
+        return result
+      }
+      throw CLIFailure(
+        code: "provider-failed", message: "Antigravity exceeded its ACP notification budget.")
+    }
+
+    private func readLine(from reader: FileHandle) throws -> Data {
+      var buffer = [UInt8](repeating: 0, count: 8192)
+      while true {
+        if let newline = pendingStdout.firstIndex(of: 10) {
+          let line = Data(pendingStdout[..<newline])
+          pendingStdout.removeSubrange(...newline)
+          if !line.isEmpty { return line }
+        }
+        let count = buffer.withUnsafeMutableBytes { rawBuffer -> Int in
+          guard let base = rawBuffer.baseAddress else { return -1 }
+          while true {
+            let result = Darwin.read(reader.fileDescriptor, base, rawBuffer.count)
+            if result < 0 && errno == EINTR { continue }
+            return result
+          }
+        }
+        guard count > 0 else {
+          lock.lock()
+          let failed = failure
+          lock.unlock()
+          if let failed { throw failed }
+          if count < 0 {
+            throw CLIFailure(
+              code: "transport",
+              message: "Antigravity ACP read failed: \(String(cString: strerror(errno))).")
+          }
+          throw CLIFailure(
+            code: "provider-failed", message: "Antigravity closed stdout before completing ACP.")
+        }
+        if pendingStdout.count + count > 1_048_576 {
+          throw CLIFailure(
+            code: "provider-failed", message: "Antigravity ACP frame exceeded 1 MiB.")
+        }
+        pendingStdout.append(contentsOf: buffer[..<count])
+      }
+    }
+
+    func stop(_ reason: CLIFailure) {
+      lock.lock()
+      guard !finished, failure == nil else {
+        lock.unlock()
+        return
+      }
+      failure = reason
+      let child = process
+      if let child, child.isRunning { child.terminate() }
+      lock.unlock()
+      DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [weak self, weak child] in
+        guard let self, let child else { return }
+        self.lock.lock()
+        if !self.finished && child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+        self.lock.unlock()
+      }
+    }
+  }
+#endif

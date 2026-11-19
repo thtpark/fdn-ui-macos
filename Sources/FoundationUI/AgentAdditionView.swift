@@ -4,13 +4,18 @@ import SwiftUI
 
 struct AgentAdditionView: View {
   let model: AppModel
-  @State private var draft = AgentAdditionDraft()
+  @State private var draft: AgentAdditionDraft
   @State private var terminal = ProtectedTerminalSession()
   @State private var acknowledged = false
   @State private var started = false
   @State private var result: JSONValue?
   @State private var failure: String?
   @Environment(\.dismiss) private var dismiss
+
+  init(model: AppModel, initialDraft: AgentAdditionDraft = .init()) {
+    self.model = model
+    _draft = State(initialValue: initialDraft)
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {

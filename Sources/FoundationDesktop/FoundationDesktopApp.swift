@@ -16,6 +16,10 @@ struct FoundationDesktopApp: App {
       CommandMenu("Go") {
         Button("Back") { model.goBack() }.keyboardShortcut("[").disabled(!model.canGoBack)
         Divider()
+        if model.actor?.founder == true {
+          Button(WorkspaceSection.chat.title) { model.section = .chat }
+            .keyboardShortcut("0")
+        }
         ForEach(
           Array(
             [WorkspaceSection.overview, .inbox, .tasks, .projects, .agents, .notes, .activity]
@@ -31,6 +35,14 @@ struct FoundationDesktopApp: App {
         }.keyboardShortcut("q")
       }
       CommandGroup(after: .newItem) {
+        if model.actor?.founder == true {
+          Button("New chat...") {
+            model.section = .chat
+            Task { _ = await model.createChat() }
+          }
+          .keyboardShortcut("k", modifiers: [.command, .shift])
+          .disabled(!model.founderChatAvailable || model.chatBusy)
+        }
         Button("New message...") { model.editor = EditorRequest(.message) }
           .keyboardShortcut("m", modifiers: [.command, .shift]).disabled(!model.manualAvailable)
         Button("New task...") { model.editor = EditorRequest(.taskCreate) }
