@@ -180,7 +180,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .preferences: return ["preferences", "show"]
     case .provider:
       if id.isEmpty { return ["provider", "status"] }
-      guard ["codex", "copilot", "antigravity"].contains(id) else {
+      guard ["codex", "copilot", "antigravity", "local"].contains(id) else {
         throw CLIFailure.invalid("Choose a supported provider.")
       }
       return ["provider", "status", "--provider", id]
@@ -390,7 +390,7 @@ public struct Mutation: Codable, Hashable, Sendable {
       mentionAcknowledge, requestReport
     case workspaceBind, workspaceEnable, workspaceDisable
     case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
-    case diagnosticRefresh, sessionRepair, runtimeReset, nativeRestart
+    case diagnosticRefresh, sessionRepair, runtimeReset, nativeRestart, localModelInit
     case announcementSend
     case fileBegin, filePutChunk, fileFinalize, filePublish, fileGrant, fileDelete, fileDownloaded
     case publicationCreate, publicationChange
@@ -453,7 +453,8 @@ public struct Mutation: Codable, Hashable, Sendable {
   }
   public var isPause: Bool { kind == .mode && body["mode"]?.string == "manual" }
   public var isAgentControl: Bool {
-    [.diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart].contains(kind)
+    [.diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit].contains(
+      kind)
   }
 
   public func arguments() throws -> [String] {
@@ -474,6 +475,9 @@ public struct Mutation: Codable, Hashable, Sendable {
       needsTarget = true
     case .nativeRestart:
       prefix = ["agent", "restart"]
+      needsTarget = true
+    case .localModelInit:
+      prefix = ["local-model", "init"]
       needsTarget = true
     case .sharingSelect:
       prefix = ["share", "select"]
@@ -709,6 +713,28 @@ public struct Mutation: Codable, Hashable, Sendable {
             "Recovery needs an exact fresh diagnostic and its proven session/fence; caller proof is not accepted."
           )
         }
+      } else if kind == .localModelInit {
+        let allowed: Set<String> = [
+          "model", "quantized", "quantization", "set_preference", "reason",
+        ]
+        let modelName = (body["model"]?.string ?? "").lowercased().trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        let quant = body["quantization"]?.string ?? ""
+        let quantized = body["quantized"]?.boolean ?? false
+        guard keys.isSubset(of: allowed), inspectionID == nil,
+          [
+            "qwen3.8", "qwen-3.8", "qwen3.8:27b", "qwen-3.8-27b", "qwen3.8-27b", "qwen 3.8",
+            "qwen 3.8 27b", "qwen3.8:27b-bf16", "qwen3.8:27b-q8_0", "qwen3.8:27b-q4_k_m",
+          ].contains(modelName),
+          body["quantized"] == nil || body["quantized"]?.boolean != nil,
+          body["set_preference"] == nil || body["set_preference"]?.boolean != nil,
+          ["", "auto", "q4_K_M", "q4_k_m", "q4", "q8_0", "q8", "bf16", "none"].contains(quant),
+          !(quantized && (["bf16", "none"].contains(quant.lowercased())
+            || modelName == "qwen3.8:27b-bf16"))
+        else {
+          throw CLIFailure.invalid(
+            "Choose supported Qwen 3.8 27B weights and valid quantization options.")
+        }
       } else {
         guard keys == ["reason"], inspectionID == nil,
           kind != .diagnosticRefresh || reason == "Founder requested fresh diagnostics"
@@ -830,7 +856,7 @@ public struct Mutation: Codable, Hashable, Sendable {
       || (kind == .taskChange && ["assign", "provider"].contains(body["kind"]?.string ?? ""))
     {
       guard let provider = body["provider"]?.string,
-        ["codex", "copilot", "antigravity", ""].contains(provider),
+        ["codex", "copilot", "antigravity", "local", ""].contains(provider),
         kind != .preferences || !provider.isEmpty,
         let model = body["model"]?.string, model.utf8.count <= 256, !model.contains("\0"),
         !provider.isEmpty || model.isEmpty

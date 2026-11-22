@@ -75,14 +75,19 @@ final class AgentDiagnosticsTests: XCTestCase {
   }
 
   func testFounderControlsWorkInAIOrManualButNeverGrantDelegateOrSelfAuthority() throws {
-    for kind in [Mutation.Kind.diagnosticRefresh, .runtimeReset, .nativeRestart] {
-      let mutation = Mutation(
-        kind, target: PreviewIDs.atlas,
-        body: .object([
-          "reason": .string(
-            kind == .diagnosticRefresh
-              ? "Founder requested fresh diagnostics" : "Restore the exact native runtime")
-        ]))
+    for kind in [Mutation.Kind.diagnosticRefresh, .runtimeReset, .nativeRestart, .localModelInit] {
+      var body: [String: JSONValue] = [
+        "reason": .string(
+          kind == .diagnosticRefresh
+            ? "Founder requested fresh diagnostics" : "Restore or initialize the exact runtime")
+      ]
+      if kind == .localModelInit {
+        body["model"] = .string("qwen3.8:27b")
+        body["quantized"] = .bool(true)
+        body["quantization"] = .string("q8_0")
+        body["set_preference"] = .bool(true)
+      }
+      let mutation = Mutation(kind, target: PreviewIDs.atlas, body: .object(body))
       for mode in ["ai", "manual"] {
         XCTAssertNoThrow(
           try HumanWritePolicy.check(
@@ -94,6 +99,77 @@ final class AgentDiagnosticsTests: XCTestCase {
       XCTAssertTrue(mutation.exactReplaySupported)
       XCTAssertFalse(mutation.requiresProtectedTerminal)
     }
+  }
+
+  func testLocalModelInitOperationUsesOneHourWindowAndValidatesQuantizationOptions() async throws {
+    let initOp: JSONValue = .object([
+      "version": .integer(1), "id": .string("agent_operation_11111111111111111111111111111111"),
+      "revision": .integer(2), "requester_id": .string(PreviewIDs.mira),
+      "target_id": .string(PreviewIDs.atlas),
+      "requester_generation": .integer(1), "target_generation": .integer(1),
+      "kind": .string("local-model-init"), "state": .string("initialized"),
+      "created_at": .integer(now), "expires_at": .integer(now + 3600),
+      "server_observed_at": .integer(now + 45),
+      "local_model": .object([
+        "family": .string("qwen3.8:27b"), "model": .string("qwen3.8:27b-q8_0"),
+        "quantized": .bool(true), "quantization": .string("q8_0"), "set_preference": .bool(true),
+      ]),
+      "result": .object([
+        "code": .string("local-model-initialized"), "captured_at": .integer(now + 44),
+        "mode_at_check": .string("ai"), "automation_may_resume": .bool(true),
+        "local_model": .object([
+          "family": .string("qwen3.8:27b"), "model": .string("qwen3.8:27b-q8_0"),
+          "quantization": .string("q8_0"), "runtime_version": .string("0.40.16"),
+          "memory_source": .string("nvidia-vram"), "available_memory_bytes": .integer(62_500_000_000),
+          "catalog_published": .bool(true), "preference_applied": .bool(true),
+        ]),
+      ]),
+    ])
+    let parsed = try AgentControlOperation(initOp)
+    XCTAssertEqual(parsed.kind, "local-model-init")
+    XCTAssertEqual(parsed.state, "initialized")
+    XCTAssertTrue(parsed.terminal)
+    XCTAssertTrue(parsed.explanation.contains("Local model runtime"))
+
+    var badTTL = initOp
+    if case .object(var dict) = badTTL {
+      dict["expires_at"] = .integer(now + 900)
+      badTTL = .object(dict)
+    }
+    XCTAssertThrowsError(try AgentControlOperation(badTTL))
+
+    let valid = Mutation(
+      .localModelInit, target: PreviewIDs.atlas,
+      body: .object([
+        "model": .string("qwen3.8:27b"), "quantized": .bool(true),
+        "quantization": .string("auto"), "set_preference": .bool(true),
+        "reason": .string("Initialize Qwen 3.8 27B quantized weights"),
+      ]))
+    XCTAssertEqual(
+      try valid.arguments(), ["local-model", "init", PreviewIDs.atlas, "--input", "-"])
+    XCTAssertNoThrow(try valid.validate())
+
+    XCTAssertThrowsError(
+      try Mutation(
+        .localModelInit, target: PreviewIDs.atlas,
+        body: .object([
+          "model": .string("qwen3.8:27b"), "quantized": .bool(true),
+          "quantization": .string("bf16"), "reason": .string("Contradictory quantization"),
+        ])
+      ).validate())
+    XCTAssertThrowsError(
+      try Mutation(
+        .localModelInit, target: PreviewIDs.atlas,
+        body: .object([
+          "model": .string("llama3:70b"), "reason": .string("Unsupported model family"),
+        ])
+      ).validate())
+
+    let preview = PreviewCLI()
+    let response = try await preview.mutate(valid, operationID: "op_local_init_preview")
+    let previewOp = try AgentControlOperation(response.data)
+    XCTAssertEqual(previewOp.kind, "local-model-init")
+    XCTAssertEqual(previewOp.state, "queued")
   }
 
   func testRecoveryRequiresExactUnexpiredCurrentTargetAndProvenTerminalFence() throws {

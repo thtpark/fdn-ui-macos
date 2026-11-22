@@ -5,7 +5,8 @@ public struct AuthenticatedModelProvider: Identifiable, Sendable {
   public let models: [String]
   public let freshSeconds: Int64
   public var name: String {
-    ["codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI"][id] ?? id
+    ["codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI", "local": "Local"][
+      id] ?? id
   }
 }
 
@@ -42,14 +43,15 @@ public struct AuthenticatedModelOptions: Sendable {
         let observation = computer["observation"],
         observation["version"]?.integer == 1,
         let observed = observation["observed_at"]?.integer, observed > 0,
-        let providers = observation["providers"]?.array, providers.count <= 3
+        let providers = observation["providers"]?.array, providers.count <= 4
       else { throw CLIFailure.protocolError("Model catalog lacks current computer-bound facts.") }
       var choices: [AuthenticatedModelProvider] = []
       var names = Set<String>()
       var total = 0
       for provider in providers {
         let name = try provider.requiredString("provider")
-        guard ["codex", "copilot", "antigravity"].contains(name), names.insert(name).inserted,
+        guard ["codex", "copilot", "antigravity", "local"].contains(name),
+          names.insert(name).inserted,
           let auth = provider["authentication"]?.string,
           [
             "unknown", "authenticated", "login-required", "credentials-present-unverified",

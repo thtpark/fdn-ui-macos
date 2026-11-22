@@ -476,8 +476,10 @@ struct ChatWorkspace: View {
 
 	private func providerSummary(provider: String, model: String) -> String {
 		let name =
-			["codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI"][
-				provider]
+			[
+				"codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI",
+				"local": "Local",
+			][provider]
 			?? provider
 		return model.isEmpty ? name : "\(name) · \(model)"
 	}
@@ -489,8 +491,10 @@ private struct ChatTurnView: View {
 
 	private var providerLabel: String {
 		let name =
-			["codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI"][
-				turn.provider]
+			[
+				"codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI",
+				"local": "Local",
+			][turn.provider]
 			?? turn.provider
 		return turn.model.isEmpty ? name : "\(name) · \(turn.model)"
 	}

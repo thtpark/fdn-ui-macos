@@ -115,6 +115,67 @@ final class AuthenticatedModelOptionsTests: XCTestCase {
     XCTAssertEqual(mutation.revision, 4)
   }
 
+  func testFourProviderCatalogWithLocalQwen38ModelAndPreferenceIsAccepted() throws {
+    let fourProviderReport: JSONValue = .object([
+      "agent_id": .string("agent_target"), "server_observed_at": .integer(1020),
+      "computers": .array([
+        .object([
+          "binding_id": .string("agent_target"), "device_name": .string("GPU worker"),
+          "generation": .integer(3), "received_at": .integer(1000),
+          "stale": .bool(false),
+          "observation": .object([
+            "version": .integer(1), "observed_at": .integer(11000),
+            "providers": .array([
+              .object([
+                "provider": .string("codex"), "authentication": .string("login-required"),
+                "observed_at": .integer(11000), "models": .array([]),
+              ]),
+              .object([
+                "provider": .string("copilot"), "authentication": .string("authenticated"),
+                "observed_at": .integer(11000), "models": .array([.string("gpt-5")]),
+              ]),
+              .object([
+                "provider": .string("antigravity"), "authentication": .string("login-required"),
+                "observed_at": .integer(11000), "models": .array([]),
+              ]),
+              .object([
+                "provider": .string("local"), "authentication": .string("authenticated"),
+                "version": .string("0.40.16"), "observed_at": .integer(11000),
+                "models": .array([.string("qwen3.8:27b-q8_0")]),
+              ]),
+            ]),
+          ]),
+        ])
+      ]),
+    ])
+    let options = try AuthenticatedModelOptions(
+      fourProviderReport, agentID: "agent_target", requestStartedUptime: 100)
+    let eligible = options.providers(on: "agent_target", uptime: 100)
+    XCTAssertEqual(eligible.map(\.id), ["copilot", "local"])
+    XCTAssertEqual(eligible.last?.name, "Local")
+    XCTAssertEqual(eligible.last?.models, ["qwen3.8:27b-q8_0"])
+    let binding = try options.binding(
+      for: "agent_target", provider: "local", model: "qwen3.8:27b-q8_0", uptime: 101)
+    XCTAssertEqual(binding["generation"]?.integer, 3)
+
+    let basis = JSONValue.object([
+      "id": .string("agent_target"), "preferences": .object(["revision": .integer(2)]),
+    ])
+    let request = EditorRequest(.preferences, target: "agent_target", basis: basis)
+    var draft = EditorDraft(request: request, actorID: "agent_founder")
+    draft.provider = "local"
+    draft.model = "qwen3.8:27b-q8_0"
+    draft.reason = "Use verified local Qwen 3.8 27B Q8 weights."
+    draft.catalogBinding = binding
+    let mutation = try draft.mutation(for: request)
+    XCTAssertEqual(mutation.body["provider"]?.string, "local")
+    XCTAssertEqual(mutation.body["model"]?.string, "qwen3.8:27b-q8_0")
+    XCTAssertNoThrow(try mutation.validate())
+    XCTAssertEqual(
+      try ReadQuery(.provider, id: "local").arguments(),
+      ["provider", "status", "--provider", "local"])
+  }
+
   func testSelfMayChangePreferredDefaultsButNotAnotherActorsDefaults() async throws {
     let preview = PreviewCLI(founder: false)
     let actor = try AgentSnapshot(

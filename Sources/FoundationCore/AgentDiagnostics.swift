@@ -40,17 +40,19 @@ public struct AgentControlOperation: Sendable {
   public var terminal: Bool { !["queued", "checking"].contains(state) }
 
   public init(_ value: JSONValue) throws {
+    let kind = value["kind"]?.string ?? ""
+    let expectedTTL: Int64 = kind == "local-model-init" ? 3600 : 900
     guard value["version"]?.integer == 1, value["id"]?.string?.isEmpty == false,
       value["target_id"]?.string?.isEmpty == false, value["requester_id"]?.string?.isEmpty == false,
-      ["diagnostics", "session-recovery", "runtime-reset", "native-restart"].contains(
-        value["kind"]?.string ?? ""),
+      ["diagnostics", "session-recovery", "runtime-reset", "native-restart", "local-model-init"]
+        .contains(kind),
       [
-        "queued", "checking", "refreshed", "recovered", "reset", "restarted", "rejected",
-        "operator-required", "expired",
+        "queued", "checking", "refreshed", "recovered", "reset", "restarted", "initialized",
+        "rejected", "operator-required", "expired",
       ]
       .contains(value["state"]?.string ?? ""),
       (value["revision"]?.integer ?? 0) > 0, (value["created_at"]?.integer ?? 0) > 0,
-      (value["expires_at"]?.integer ?? 0) - (value["created_at"]?.integer ?? 0) == 900,
+      (value["expires_at"]?.integer ?? 0) - (value["created_at"]?.integer ?? 0) == expectedTTL,
       (value["server_observed_at"]?.integer ?? 0) > 0,
       (value["requester_generation"]?.integer ?? 0) > 0,
       (value["target_generation"]?.integer ?? 0) > 0
@@ -104,9 +106,14 @@ public struct AgentControlOperation: Sendable {
       "Owned runtime activity was reset. Identity, sign-in, mode, journals and retry budgets were preserved."
     case "restarted":
       "Native identity and worker services were verified after restart. Only unchanged verified prior mode may be restored."
+    case "initialized":
+      "Local model runtime and weights were verified and published to authenticated model options."
     case "operator-required":
       "Evidence or native effects remain uncertain. Do not force-clear fences or repeat the action."
-    case "expired": "The fixed 15-minute control expired. No successful action is implied."
+    case "expired":
+      kind == "local-model-init"
+        ? "The fixed 60-minute local model initialization window expired. No successful initialization is implied."
+        : "The fixed 15-minute control expired. No successful action is implied."
     default: "The operation was rejected. Inspect its result code and current prerequisites."
     }
   }

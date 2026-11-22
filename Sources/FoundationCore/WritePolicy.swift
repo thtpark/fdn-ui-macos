@@ -37,10 +37,10 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
-    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart:
+    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit:
       guard actor.founder else {
         throw denied(
-          "Only Founder may inspect, recover, reset or restart an agent through protected controls."
+          "Only Founder may inspect, recover, reset, restart or initialize a local model on an agent through protected controls."
         )
       }
       if mutation.kind == .sessionRepair {

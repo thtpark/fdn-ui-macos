@@ -1,4 +1,15 @@
-# Foundation for macOS 0.4.12 (development)
+# Foundation for macOS 0.4.13 (development)
+
+- Support Foundation 0.3.56+ managed on-device `local` provider catalogs
+  (`Qwen 3.8 27B`) in authenticated computer-scoped provider/model pickers, task
+  assignments, preferences, and Founder Chat labels.
+- Add **Initialize local model...** to Agent details and **Agent diagnostics**
+  so Founder can request remote `qwen3.8:27b` setup with memory-safe quantization
+  (`auto`, `q8_0`, `q4_K_M`, or unquantized `bf16`) and optional preference
+  selection, tracking the 60-minute `local-model-init` `AgentOperation` and its
+  observed GPU/VRAM, quantization, catalog, and preference outcomes.
+
+## Foundation for macOS 0.4.12 (development)
 
 - Add a Founder-only **Chat** workspace for direct multi-step interaction with
   authenticated local `Copilot`, `Codex` and `Antigravity CLI` models on this Mac.

@@ -160,6 +160,13 @@ struct RegistryWorkspace: View {
             model.selectedAgentID = value.id
             model.section = .sessions
           }
+          if let id = value.id {
+            Button("Initialize local model...", systemImage: "cpu") {
+              model.openAgentDiagnostics(id, action: .localModelInit)
+            }
+            .disabled(!model.founderAgentControlsAvailable)
+            .accessibilityIdentifier("registry-local-model-init")
+          }
         }
       } else {
         if let description = value["description"]?.string,

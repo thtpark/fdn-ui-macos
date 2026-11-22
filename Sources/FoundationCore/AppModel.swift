@@ -121,6 +121,7 @@ public final class AppModel {
   public var selectedProjectID: String? { didSet { navigationChanged() } }
   public var selectedReference: EntityReference? { didSet { navigationChanged() } }
   public var selectedDiagnosticsAgentID: String? { didSet { navigationChanged() } }
+  public var pendingAgentControl: Mutation.Kind?
   public private(set) var diagnosticCache: AgentDiagnosticsCache?
   public private(set) var diagnosticProposals: [Proposal] = []
   public private(set) var diagnosticCacheFailure: String?
@@ -1276,7 +1277,7 @@ public final class AppModel {
     }
     let query: ReadQuery?
     switch mutation.kind {
-    case .diagnosticRefresh, .runtimeReset, .nativeRestart:
+    case .diagnosticRefresh, .runtimeReset, .nativeRestart, .localModelInit:
       query = ReadQuery(.agent, id: mutation.target)
     case .sharingOpen, .sharingSelect: query = ReadQuery(.sharing, id: mutation.target)
     case .sharingRevoke: query = ReadQuery(.grant, id: mutation.target)
@@ -1468,6 +1469,7 @@ public final class AppModel {
         case .diagnosticRefresh: expectedKind = "diagnostics"
         case .sessionRepair: expectedKind = "session-recovery"
         case .runtimeReset: expectedKind = "runtime-reset"
+        case .localModelInit: expectedKind = "local-model-init"
         default: expectedKind = "native-restart"
         }
         guard operation.targetID == mutation.target, operation.kind == expectedKind,
@@ -1576,8 +1578,9 @@ extension AppModel {
       elapsed: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
   }
 
-  public func openAgentDiagnostics(_ agentID: String) {
+  public func openAgentDiagnostics(_ agentID: String, action: Mutation.Kind? = nil) {
     captureRoute()
+    pendingAgentControl = action
     selectedDiagnosticsAgentID = agentID
     section = .diagnostics
   }

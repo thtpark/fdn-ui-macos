@@ -58,6 +58,10 @@ public struct AgentDiagnosticsPanel: View {
   let controlsEnabled: Bool
   @State private var action: Mutation.Kind?
   @State private var reason = ""
+  @State private var localModelFamily = "qwen3.8:27b"
+  @State private var localModelQuantized = true
+  @State private var localModelQuantization = "auto"
+  @State private var localModelSetPreference = true
   @State private var recoveryOperation: JSONValue?
   @State private var observed: [ReadQuery] = []
   @State private var reconciling: Proposal?
@@ -132,6 +136,14 @@ public struct AgentDiagnosticsPanel: View {
         syncObservation()
         if model.connected {
           for query in queries.dropFirst() { await model.load(query) }
+        }
+      }
+      .task(id: model.pendingAgentControl) {
+        if let requested = model.pendingAgentControl {
+          model.pendingAgentControl = nil
+          if model.actor?.founder == true {
+            begin(requested)
+          }
         }
       }
       .task(id: model.connected && scenePhase == .active) {
@@ -341,8 +353,11 @@ public struct AgentDiagnosticsPanel: View {
       Button("Restart native services...", systemImage: "power") { begin(.nativeRestart) }
         .disabled(!controlsAvailable || unresolved || pendingRestart)
         .accessibilityIdentifier("agent-native-restart")
+      Button("Initialize local model...", systemImage: "cpu") { begin(.localModelInit) }
+        .disabled(!controlsAvailable || unresolved || pendingRestart)
+        .accessibilityIdentifier("agent-local-model-init")
       Text(
-        "Reset requires a responsive worker. Native restart uses an independently provisioned Foundation maintenance route and can reach a dead identity service. Neither erases identity, authentication, journals, retry budgets or fences. A queued control is not success."
+        "Reset requires a responsive worker. Native restart uses an independently provisioned Foundation maintenance route and can reach a dead identity service. Local model initialization installs or verifies the managed Ollama runtime and Qwen 3.8 27B weights within a 60-minute window without erasing identity, authentication, journals, retry budgets or fences. A queued control is not success."
       )
       .font(.caption).foregroundStyle(.secondary)
     }
@@ -411,6 +426,49 @@ public struct AgentDiagnosticsPanel: View {
                 LabeledContent(
                   "Retained session fence", value: native["session_fenced"]?.display ?? "Unknown")
               }
+              if let requestedModel = value["local_model"], value["result"]?["local_model"] == nil {
+                LabeledContent(
+                  "Requested family", value: requestedModel["family"]?.string ?? "qwen3.8:27b")
+                LabeledContent(
+                  "Requested quantization",
+                  value: requestedModel["quantization"]?.string ?? "auto")
+                LabeledContent(
+                  "Set as preferred model",
+                  value: requestedModel["set_preference"]?.display ?? "false")
+              }
+              if let localModel = value["result"]?["local_model"] {
+                LabeledContent(
+                  "Initialized model",
+                  value: localModel["model"]?.string ?? localModel["family"]?.string ?? "Unknown")
+                LabeledContent(
+                  "Quantization", value: localModel["quantization"]?.string ?? "Unknown")
+                if let version = localModel["runtime_version"]?.string, !version.isEmpty {
+                  LabeledContent("Runtime version", value: version)
+                }
+                if let memorySource = localModel["memory_source"]?.string, !memorySource.isEmpty {
+                  let availableBytes = localModel["available_memory_bytes"]?.integer ?? 0
+                  let gib =
+                    availableBytes > 0
+                    ? String(format: " (%.1f GiB free)", Double(availableBytes) / 1_073_741_824.0)
+                    : ""
+                  LabeledContent("Memory fit source", value: memorySource + gib)
+                }
+                if let gpus = localModel["gpus"]?.array, !gpus.isEmpty {
+                  let names = gpus.compactMap { $0["name"]?.string }.joined(separator: ", ")
+                  LabeledContent(
+                    "Detected GPUs", value: names.isEmpty ? "\(gpus.count)" : "\(gpus.count) (\(names))"
+                  )
+                }
+                LabeledContent(
+                  "Catalog published", value: localModel["catalog_published"]?.display ?? "Unknown")
+                if value["local_model"]?["set_preference"]?.boolean == true
+                  || localModel["preference_applied"]?.boolean == true
+                {
+                  LabeledContent(
+                    "Preference applied",
+                    value: localModel["preference_applied"]?.display ?? "Unknown")
+                }
+              }
               if model.connected {
                 Button("Refresh this operation result") {
                   Task { await model.load(ReadQuery(.operation, id: operation.id)) }
@@ -443,6 +501,33 @@ public struct AgentDiagnosticsPanel: View {
         Section("Exact target") {
           Text(model.cachedDiagnostics(agentID)?.name ?? model.name(for: agentID))
         }
+        if action == .localModelInit {
+          Section("Local model & memory budget") {
+            Picker("Model family", selection: $localModelFamily) {
+              Text("Qwen 3.8 27B").tag("qwen3.8:27b")
+            }.accessibilityIdentifier("local-model-family-picker")
+            Toggle("Quantized weights to fit memory", isOn: $localModelQuantized)
+              .onChange(of: localModelQuantized) { _, quantized in
+                if quantized && localModelQuantization == "bf16" {
+                  localModelQuantization = "auto"
+                } else if !quantized && localModelQuantization != "bf16" {
+                  localModelQuantization = "bf16"
+                }
+              }
+              .accessibilityIdentifier("local-model-quantized-toggle")
+            Picker("Quantization", selection: $localModelQuantization) {
+              if localModelQuantized {
+                Text("Automatic fit (q8_0 >= 34 GiB, q4_K_M >= 20 GiB)").tag("auto")
+                Text("8-bit quantized (q8_0, >= 34 GiB)").tag("q8_0")
+                Text("4-bit quantized (q4_K_M, >= 20 GiB)").tag("q4_K_M")
+              } else {
+                Text("Unquantized BF16 (bf16, >= 60 GiB)").tag("bf16")
+              }
+            }.accessibilityIdentifier("local-model-quantization-picker")
+            Toggle("Set as preferred model after verification", isOn: $localModelSetPreference)
+              .accessibilityIdentifier("local-model-preference-toggle")
+          }
+        }
         Section("Non-secret reason") {
           TextEditor(text: $reason).frame(minHeight: 100).accessibilityIdentifier(
             "agent-control-reason")
@@ -453,13 +538,17 @@ public struct AgentDiagnosticsPanel: View {
               ? "Recover only the exact session/fence from the selected fresh inspection. The target must prove cleanup independently."
               : action == .nativeRestart
                 ? "Stop and join only the fixed native identity/worker services through administrator-pinned Foundation routes. Preserve keys, sign-in, state and all fences. Only the exact unchanged temporary pause can restore prior mode after verified startup."
-                : "Cancel and join owned runtime work/sessions and reinitialize scheduling. Do not erase identity, notes, sign-in, journals or retry budgets, and do not restart native services."
+                : action == .localModelInit
+                  ? "Ask the target agent to verify hardware memory/VRAM, install or start its managed Ollama runtime if needed, download the selected Qwen 3.8 27B weights, publish the computer-bound local catalog, and optionally apply the default preference within a 60-minute window."
+                  : "Cancel and join owned runtime work/sessions and reinitialize scheduling. Do not erase identity, notes, sign-in, journals or retry budgets, and do not restart native services."
           )
         }
-      }.navigationTitle(
+      }.font(.body).navigationTitle(
         action == .nativeRestart
           ? "Restart native services"
-          : action == .sessionRepair ? "Recover closed session" : "Reset agent runtime"
+          : action == .sessionRepair
+            ? "Recover closed session"
+            : action == .localModelInit ? "Initialize local model" : "Reset agent runtime"
       )
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { action = nil } }
@@ -471,11 +560,20 @@ public struct AgentDiagnosticsPanel: View {
             .accessibilityIdentifier("agent-control-confirm")
         }
       }
-    }.frame(minWidth: 320, minHeight: 400)
+    }.frame(minWidth: 360, minHeight: action == .localModelInit ? 520 : 400)
   }
 
   private func begin(_ kind: Mutation.Kind) {
-    reason = ""
+    reason =
+      kind == .localModelInit
+      ? "Initialize Qwen 3.8 27B local model runtime and weights"
+      : ""
+    if kind == .localModelInit {
+      localModelFamily = "qwen3.8:27b"
+      localModelQuantized = true
+      localModelQuantization = "auto"
+      localModelSetPreference = true
+    }
     action = kind
   }
 
@@ -493,6 +591,11 @@ public struct AgentDiagnosticsPanel: View {
       body["session_id"] = fence["session_id"]
       body["expected_fence"] = fence["fingerprint"]
       inspectionID = operation.id
+    } else if kind == .localModelInit {
+      body["model"] = .string(localModelFamily)
+      body["quantized"] = .bool(localModelQuantized)
+      body["quantization"] = .string(localModelQuantized ? localModelQuantization : "bf16")
+      body["set_preference"] = .bool(localModelSetPreference)
     }
     let mutation = Mutation(kind, target: agentID, body: .object(body), inspectionID: inspectionID)
     action = nil

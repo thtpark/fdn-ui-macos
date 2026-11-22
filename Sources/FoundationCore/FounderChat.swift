@@ -25,7 +25,8 @@ public struct ChatProviderOption: Codable, Hashable, Identifiable, Sendable {
   }
 
   public var displayName: String {
-    ["codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI"][id] ?? id
+    ["codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI", "local": "Local"][
+      id] ?? id
   }
 
   public var ready: Bool {
@@ -264,7 +265,7 @@ public enum DirectCLICommand {
       "note show", "note history", "note context",
       "file upload-status", "file download-status", "file list", "file show", "file chunk",
       "publication list", "publication show", "publication versions", "publication version",
-      "workspace list", "screen list", "provider status",
+      "workspace list", "screen list", "provider status", "local-model status",
       "work prompt", "work status", "service plan", "service status",
       "guide list", "guide show",
       "share show", "share sessions", "share status",
@@ -273,6 +274,17 @@ public enum DirectCLICommand {
       if first == "watch" && arguments.contains("--once") { return .read }
       if pair == "repository upstream" { return .read }
       if pair == "agent diagnose" && !arguments.contains("--refresh") { return .read }
+      if pair == "local-model init" {
+        let rest = Array(arguments.dropFirst(2))
+        let hasTarget =
+          (rest.first.map { !$0.hasPrefix("-") } == true)
+          || rest.contains("--agent")
+          || rest.contains(where: { $0.hasPrefix("--agent=") })
+        if !hasTarget {
+          return .unsupported(
+            "Provide a target AGENT_ID to queue a Founder local-model-init operation.")
+        }
+      }
       if readPairs.contains(pair) { return .read }
     }
     return .write

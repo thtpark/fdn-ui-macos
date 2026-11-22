@@ -356,6 +356,7 @@ public actor PreviewCLI: AgentCLI {
             "message thread-page", "note show",
             "discussion list", "discussion show", "task run",
             "agent diagnose", "agent reset", "agent repair", "agent restart", "agent operation",
+            "local-model init", "local-model status",
             "watch", "observe",
             "agent add", "agent add-status", "agent add-relay", "agent request-sign-in",
             "assistance grant",
@@ -397,6 +398,11 @@ public actor PreviewCLI: AgentCLI {
                   "provider": .string("codex"),
                   "authentication": .string("credentials-present-unverified"),
                   "observed_at": .integer(timestamp), "models": .array([]),
+                ]),
+                .object([
+                  "provider": .string("local"), "authentication": .string("authenticated"),
+                  "version": .string("0.40.16"), "observed_at": .integer(timestamp),
+                  "models": .array([.string("qwen3.8:27b-q8_0")]),
                 ]),
               ]),
             ]),
@@ -644,7 +650,7 @@ public actor PreviewCLI: AgentCLI {
     var object = mutation.body.object ?? [:]
     let result: JSONValue
     switch mutation.kind {
-    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart:
+    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit:
       guard agents[0]["founder"]?.boolean == true else {
         throw CLIFailure(
           code: "permission-denied", message: "Only Founder may submit protected agent controls.")
@@ -657,17 +663,35 @@ public actor PreviewCLI: AgentCLI {
       case .diagnosticRefresh: kind = "diagnostics"
       case .sessionRepair: kind = "session-recovery"
       case .runtimeReset: kind = "runtime-reset"
+      case .localModelInit: kind = "local-model-init"
       default: kind = "native-restart"
       }
-      result = .object([
+      let ttl: Int64 = mutation.kind == .localModelInit ? 3600 : 900
+      var opFields: [String: JSONValue] = [
         "version": .integer(1), "id": .string(id), "revision": .integer(1),
         "kind": .string(kind), "state": .string("queued"),
         "requester_id": .string(PreviewIDs.mira), "target_id": .string(mutation.target),
         "requester_generation": .integer(1), "target_generation": .integer(1),
         "reason": mutation.body["reason"] ?? .string("Preview control"),
-        "created_at": .integer(timestamp), "expires_at": .integer(timestamp + 900),
+        "created_at": .integer(timestamp), "expires_at": .integer(timestamp + ttl),
         "server_observed_at": .integer(timestamp),
-      ])
+      ]
+      if mutation.kind == .localModelInit {
+        let quant = mutation.body["quantization"]?.string ?? ""
+        let quantized = mutation.body["quantized"]?.boolean ?? false
+        let resolvedQuant = quant.isEmpty ? (quantized ? "auto" : "bf16") : quant
+        var spec: [String: JSONValue] = [
+          "family": .string("qwen3.8:27b"),
+          "quantized": .bool(resolvedQuant != "bf16"),
+          "quantization": .string(resolvedQuant),
+          "set_preference": .bool(mutation.body["set_preference"]?.boolean ?? false),
+        ]
+        if resolvedQuant != "auto" {
+          spec["model"] = .string("qwen3.8:27b-\(resolvedQuant)")
+        }
+        opFields["local_model"] = .object(spec)
+      }
+      result = .object(opFields)
       agentOperations[id] = result
     case .fileBegin, .filePutChunk, .fileFinalize, .filePublish, .fileGrant, .fileDelete,
       .fileDownloaded:
@@ -947,6 +971,19 @@ public actor PreviewCLI: AgentCLI {
           "provider": .string(name), "version": .string("1.0.0-preview"),
           "path": .string(""), "authentication": .string("login-required"),
           "models": .array([]),
+        ]), operationID: nil, warnings: [])
+    case ("local-model", "status"):
+      return CLIResponse(
+        data: .object([
+          "provider": .string("local"), "installed": .bool(true),
+          "runtime_version": .string("0.40.16"), "server_running": .bool(true),
+          "default_model": .string("qwen3.8:27b-q8_0"),
+          "models": .array([
+            .object([
+              "family": .string("qwen3.8:27b"), "model": .string("qwen3.8:27b-q8_0"),
+              "quantization": .string("q8_0"),
+            ])
+          ]),
         ]), operationID: nil, warnings: [])
     case ("status", _): return try await query(ReadQuery(.status))
     case ("doctor", _): return try await query(ReadQuery(.doctor))
