@@ -256,10 +256,59 @@ struct ChatWorkspace: View {
 			}
 
 			conversationTimeline
+			if let pending = model.pendingChatConfirmation {
+				Divider()
+				confirmationBanner(pending)
+			}
 			Divider()
 			composerBar
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
+	}
+
+	private func confirmationBanner(_ pending: ChatPendingConfirmation) -> some View {
+		VStack(alignment: .leading, spacing: 10) {
+			HStack(spacing: 8) {
+				Image(systemName: "exclamationmark.shield.fill")
+					.foregroundStyle(.orange)
+				Text(pending.title)
+					.font(.headline)
+				Spacer()
+			}
+			Text(pending.reason)
+				.font(.callout)
+				.foregroundStyle(.secondary)
+			Text(pending.commandPreview)
+				.font(.callout.monospaced())
+				.textSelection(.enabled)
+				.padding(10)
+				.frame(maxWidth: .infinity, alignment: .leading)
+				.background(
+					.background, in: RoundedRectangle(cornerRadius: 8))
+			if let directory = pending.directory, !directory.isEmpty {
+				Text(directory)
+					.font(.caption)
+					.foregroundStyle(.secondary)
+			}
+			HStack(spacing: 12) {
+				Spacer()
+				Button("Deny", role: .cancel) {
+					model.resolveChatConfirmation(approved: false)
+				}
+				.buttonStyle(.bordered)
+				.accessibilityIdentifier("chat-confirm-deny")
+				Button("Allow & Run") {
+					model.resolveChatConfirmation(approved: true)
+				}
+				.buttonStyle(.borderedProminent)
+				.accessibilityIdentifier("chat-confirm-allow")
+			}
+		}
+		.padding(.horizontal, 24)
+		.padding(.vertical, 14)
+		.background(Color.orange.opacity(0.10))
+		.accessibilityElement(children: .contain)
+		.accessibilityIdentifier("chat-confirmation-banner")
 	}
 
 	private var chatToolbar: some View {
@@ -418,7 +467,7 @@ struct ChatWorkspace: View {
 	private var composerBar: some View {
 		VStack(alignment: .leading, spacing: 10) {
 			TextField(
-				"Ask the AI model to inspect records, control the UI, or run agent-cli commands...",
+				"Ask the AI model to inspect records, control the UI, or run shell and agent-cli commands...",
 				text: $promptText, axis: .vertical
 			)
 			.lineLimit(2...8)
@@ -434,7 +483,7 @@ struct ChatWorkspace: View {
 
 			HStack(spacing: 12) {
 				Text(
-					"Chats stay private on this Mac. Protected credentials stay in human terminals; writes require Manual mode."
+					"Non-destructive commands run automatically; destructive commands ask for confirmation."
 				)
 				.font(.caption).foregroundStyle(.secondary)
 				Spacer()
@@ -624,7 +673,8 @@ private struct ChatTurnView: View {
 		switch state {
 		case "succeeded", "completed": "done"
 		case "running": "in-progress"
-		case "cancelled": "paused"
+		case "awaiting-confirmation": "confirm"
+		case "cancelled", "declined": "paused"
 		default: state
 		}
 	}

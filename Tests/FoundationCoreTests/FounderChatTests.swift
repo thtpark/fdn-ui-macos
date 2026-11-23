@@ -207,6 +207,7 @@ final class FounderChatTests: XCTestCase {
         import json, sys
         args = sys.argv[1:]
         assert "--output-format" in args and "json" in args
+        assert "--available-tools=" in args
         assert "--no-ask-user" in args and "--no-auto-update" in args
         assert "--disable-builtin-mcps" in args
         prompt = sys.stdin.read()
@@ -297,6 +298,77 @@ final class FounderChatTests: XCTestCase {
         executable: agyBin.path, prompt: "FDN_AGY_PROMPT", model: "gemini-fixture",
         home: fakeHome, invocationDir: invDir, timeout: 15)
       XCTAssertEqual(try ChatStepEnvelope.parse(agyReply).reply, "Antigravity fixture ok")
+
+      let shell = LocalShellRunner()
+      let shellResult = try await shell.execute(
+        command: "printf 'live-tip-sha'", directory: directory.path, timeout: 10)
+      XCTAssertEqual(shellResult["exit_status"]?.integer, 0)
+      XCTAssertEqual(shellResult["stdout"]?.string, "live-tip-sha")
     }
   #endif
+
+  func testShellCommandPolicyAllowsNonDestructiveCommandsAndFlagsDestructiveOrForbiddenOnes() throws
+  {
+    let nonDestructive: [String] = [
+      "git status",
+      "git -C /Users/thpark/workspace/foundation/fdn log --oneline -n 5",
+      "git ls-remote https://github.com/thtpark/fdn.git refs/heads/main",
+      "gh api repos/thtpark/fdn/commits/main --jq .sha",
+      "gh pr list --repo thtpark/fdn --state open",
+      "curl -s https://api.github.com/repos/thtpark/fdn/commits/main 2>/dev/null | jq -r .sha",
+      "ls -la && pwd && uname -m",
+      "rg 'FounderChat' Sources",
+      "find . -maxdepth 2 -name '*.swift'",
+      "gcloud compute instances list --project=agents-202609",
+    ]
+    for cmd in nonDestructive {
+      XCTAssertEqual(
+        try ChatCommandPolicy.classifyShell(command: cmd), .nonDestructive,
+        "Expected nonDestructive for: \(cmd)")
+    }
+
+    let destructive: [String] = [
+      "rm -rf /tmp/old-build",
+      "mv file-a.txt file-b.txt",
+      "git push origin main",
+      "git reset --hard HEAD~1",
+      "git branch -D feature/old",
+      "gh pr merge 117 --merge",
+      "gh api repos/thtpark/fdn/issues -f title=Test",
+      "curl -X POST https://example.com/api",
+      "curl -s https://example.com/file.tar.gz -o /tmp/file.tar.gz",
+      "echo 'hello' > /tmp/out.txt",
+      "sed -i '' 's/old/new/g' file.txt",
+      "find . -name '*.tmp' -delete",
+      "kill -9 12345",
+      "echo $(whoami)",
+    ]
+    for cmd in destructive {
+      guard case .requiresConfirmation(let reason) = try ChatCommandPolicy.classifyShell(command: cmd)
+      else {
+        XCTFail("Expected requiresConfirmation for: \(cmd)")
+        continue
+      }
+      XCTAssertFalse(reason.isEmpty)
+    }
+
+    for forbidden in [
+      "sudo rm -rf /tmp/x",
+      "su - root",
+      "vim README.md",
+      "security find-generic-password -w -s secret",
+    ] {
+      guard case .forbidden = try ChatCommandPolicy.classifyShell(command: forbidden) else {
+        XCTFail("Expected forbidden for: \(forbidden)")
+        continue
+      }
+    }
+
+    XCTAssertEqual(
+      DirectCLICommand.equivalentReadQuery(arguments: ["task", "list", "--status", "completed"]),
+      ReadQuery(.tasks, status: "completed"))
+    XCTAssertEqual(
+      DirectCLICommand.equivalentReadQuery(arguments: ["guide", "show", "COMMANDS.md"]),
+      ReadQuery(.guide, id: "COMMANDS.md"))
+  }
 }

@@ -8,27 +8,38 @@ public enum FounderChatPrompt {
     conversation: ChatConversation,
     currentPrompt: String,
     stepObservations: [JSONValue],
+    shellSupported: Bool = true,
     repairError: String? = nil
   ) throws -> String {
     var lines: [String] = []
     lines.append("FDN_FOUNDER_CHAT_CONTRACT")
     lines.append(
-      "You are the direct AI assistant for Founder \(actor.name) (\(actor.id)) inside Foundation for macOS on this Mac."
+      shellSupported
+        ? "You are the direct AI assistant for Founder \(actor.name) (\(actor.id)) inside Foundation for macOS on this Mac."
+        : "You are the direct AI assistant for Founder \(actor.name) (\(actor.id)) inside Foundation for iOS (Fdn Founder View)."
     )
     lines.append(
-      "Authoritative mode: \(actor.mode). Writes unlocked: \(actor.mode == "manual" ? "true" : "false (authoritative manual mode is required before any state-changing write)")."
+      "Authoritative mode: \(actor.mode). Content writes unlocked: \(actor.mode == "manual" ? "true" : "false (authoritative manual mode is required before Foundation content writes; reads, UI navigation, non-destructive shell commands, and Founder agent/sharing/mode controls work in any mode)")."
     )
     lines.append(
       "Return ONLY one valid JSON object matching {\"reply\": \"Markdown message\", \"actions\": [...]}. Do not wrap in prose outside JSON."
     )
     lines.append(
-      "When you need data or need to execute UI / agent-cli operations, include 1-12 items in \"actions\" and a brief progress note in \"reply\". You will receive exact JSON observations in the next step."
+      "When you need data or need to execute UI / agent-cli\(shellSupported ? " / local shell" : "") operations, include 1-12 items in \"actions\" and a brief progress note in \"reply\". You will receive exact JSON observations in the next step."
     )
     lines.append(
       "When all requested actions and checks are complete (or no actions are needed), return \"actions\": [] and put your complete, accurate Markdown answer in \"reply\"."
     )
+    if shellSupported {
+      lines.append(
+        "TOOL PERMISSIONS: You have full permission to run commands through the JSON \"actions\" array below, including local OS commands via {\"type\":\"shell\",\"command\":\"...\"} (such as git ls-remote, git status/log/diff, gh api ..., gh pr/repo/run view/list, curl, ls, rg, jq, etc.) and Foundation commands via read/mutate/cli. NEVER claim tool permission is unavailable."
+      )
+    }
     lines.append(
-      "Execute Founder's requested actions directly without asking unnecessary confirmation questions. Read current records first to obtain exact IDs, revisions, spec_generation, result_generation, or project_epoch before revision-bound writes; never invent IDs or revisions."
+      "NON-DESTRUCTIVE vs DESTRUCTIVE COMMANDS: Non-destructive commands run automatically without interruption. Destructive or state-modifying commands (e.g. rm, mv, git push/reset/commit, POST/PUT/DELETE requests, file writes, or destructive Foundation controls like runtimeReset, nativeRestart, fileDelete, device revoke, cancelling/archiving tasks, clearing shared notes) automatically pause and display a native confirmation prompt to Founder in the app UI before running — emit the requested action directly in \"actions\" and let the app prompt Founder for confirmation."
+    )
+    lines.append(
+      "Read current records first to obtain exact IDs, revisions, spec_generation, result_generation, or project_epoch before revision-bound writes; never invent IDs or revisions."
     )
     lines.append(
       "Prefer typed UI actions (ui_navigate, ui_task_filters, ui_open_sheet, read, mutate, transfer) when available so app state and sheets update live. Use 'cli' directly for any agent-cli capability without a dedicated UI action (such as improvement, repository, software, build, release, upgrade, project delegate/authorize, device, doctor, guide, etc.)."
@@ -41,8 +52,7 @@ public enum FounderChatPrompt {
     )
 
     lines.append("\nACTION_SCHEMA")
-    lines.append(
-      """
+    var schema = """
       1. {"type":"ui_navigate","section":"overview|chat|inbox|tasks|projects|agents|notes|files|publications|activity|knowledge|workspaces|providers|sessions|devices|diagnostics|help|connection","entity_id":"optional ID","task_id":"...","task_tab":"Overview|Activity|Comments|Worklogs|Runs & result|History|Technical","message_id":"...","inbox_folder":"pending|received|sent","inbox_urgent":false,"agent_id":"...","project_id":"...","diagnostics_agent_id":"...","note_scope":"company|project|agent","note_target":"...","back":false,"refresh":false}
       2. {"type":"ui_task_filters","project":"...","status":"draft|backlogged|todo|in-progress|paused|completed|done|wont-do|cancelled|","assignee":"...","mine":true,"archived":false,"search":"...","view_mode":"List|Board","save_filter_as":"optional name","apply_saved_filter":"optional name","delete_saved_filter":"optional name"}
       3. {"type":"ui_open_sheet","sheet":"editor|announcement|add_agent|sharing|human_help","editor_kind":"message|reply|messageRead|messageReceipt|requestReport|taskCreate|taskEdit|taskAssign|taskProvider|taskWorkspace|taskStatus|taskApprove|taskVerify|taskStop|taskWithdraw|taskArchive|comment|commentEdit|worklog|note|knowledge|projectCreate|projectEdit|status|mode|preferences|mention|workspaceBind|workspaceEnable|workspaceDisable|signInRequest|modelRequest|publicationCreate|publicationEdit","target":"optional entity ID","scope":"global|project","project":"optional project ID","mode":"tmux|vnc","name":"...","host":"...","user":"...","port":"22","identity_file":"...","via_foundation":false}
@@ -51,7 +61,11 @@ public enum FounderChatPrompt {
       6. {"type":"transfer","transfer_action":"upload|download|resume|replay_proposal|inspect_protected","path":"/abs/path","media_type":"application/octet-stream","recipient":"optional agent ID","delete_after_download":false,"file_id":"...","journal_id":"...","proposal_id":"..."}
       7. {"type":"cli","arguments":["subcommand","leaf",...],"input":{...optional stdin JSON...},"expected_revision":1}
       """
-    )
+    if shellSupported {
+      schema +=
+        "\n8. {\"type\":\"shell\",\"command\":\"non-interactive shell command (e.g. git ls-remote ..., gh api ..., curl -s ..., ls, rg ...)\",\"directory\":\"optional /abs/path or ~/...\"}"
+    }
+    lines.append(schema)
 
     let sortedCommands = availableCommands.sorted().joined(separator: ", ")
     lines.append("\nAVAILABLE_AGENT_CLI_COMMANDS")
@@ -153,6 +167,7 @@ enum FounderChatEngine {
           conversation: conversation,
           currentPrompt: prompt,
           stepObservations: stepObservations,
+          shellSupported: model.chatShellSupported,
           repairError: repairError)
 
         let rawOutput = try await modelClient.complete(
@@ -194,7 +209,10 @@ enum FounderChatEngine {
           turn.actions.append(initial)
           onUpdate(turn)
 
-          let executed = await execute(action, record: initial, model: model)
+          let executed = await execute(action, record: initial, model: model) { liveRecord in
+            turn.actions[recordIndex] = liveRecord
+            onUpdate(turn)
+          }
           turn.actions[recordIndex] = executed.record
           onUpdate(turn)
           stepResults.append(executed.observation)
@@ -247,6 +265,7 @@ enum FounderChatEngine {
     case "mutate": "mutate"
     case "transfer": "transfer"
     case "cli": "cli"
+    case "shell", "command", "bash": "shell"
     default: "action"
     }
   }
@@ -288,13 +307,20 @@ enum FounderChatEngine {
     case "cli":
       let args = (action.arguments ?? []).joined(separator: " ")
       return "Run agent-cli \(args)"
+    case "shell", "command", "bash":
+      let cmd = (action.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let preview = cmd.count <= 80 ? cmd : String(cmd.prefix(77)) + "..."
+      return "Run shell: \(preview)"
     default:
       return "Action \(action.type)"
     }
   }
 
   private static func execute(
-    _ action: ChatAction, record: ChatActionRecord, model: AppModel
+    _ action: ChatAction,
+    record: ChatActionRecord,
+    model: AppModel,
+    onProgress: @MainActor (ChatActionRecord) -> Void
   ) async -> ExecutedStep {
     var updated = record
     do {
@@ -309,16 +335,43 @@ enum FounderChatEngine {
       case "read":
         result = try await executeRead(action, model: model)
       case "mutate":
-        let (output, opID) = try await executeMutate(action, model: model)
-        updated.operationID = opID
-        result = output
+        let outcome = try await executeMutate(
+          action, record: &updated, model: model, onProgress: onProgress)
+        switch outcome {
+        case .declined(let step): return step
+        case .executed(let output, let opID):
+          updated.operationID = opID
+          result = output
+        }
       case "transfer":
         result = try await executeTransfer(action, model: model)
       case "cli":
-        let (output, category, opID) = try await executeCLI(action, model: model)
-        updated.category = category
-        updated.operationID = opID
-        result = output
+        let outcome = try await executeCLI(
+          action, record: &updated, model: model, onProgress: onProgress)
+        switch outcome {
+        case .declined(let step): return step
+        case .executed(let output, let category, let opID):
+          updated.category = category
+          updated.operationID = opID
+          result = output
+        }
+      case "shell", "command", "bash":
+        let outcome = try await executeShell(
+          action, record: &updated, model: model, onProgress: onProgress)
+        switch outcome {
+        case .declined(let step): return step
+        case .executed(let output, let exitCode):
+          let sanitized = ChatRedactor.sanitize(output)
+          updated.state = exitCode == 0 ? "succeeded" : "failed"
+          updated.detail = sanitized
+          return ExecutedStep(
+            record: updated,
+            observation: .object([
+              "action": .string(updated.summary),
+              "ok": .bool(exitCode == 0),
+              "data": sanitized,
+            ]))
+        }
       default:
         throw CLIFailure.invalid("Unsupported chat action type '\(action.type)'.")
       }
@@ -417,6 +470,9 @@ enum FounderChatEngine {
     }
     if action.refresh == true {
       await model.refreshCurrent()
+    }
+    if let currentSection = model.section {
+      model.onChatNavigate?(currentSection)
     }
     return .object([
       "section": .string(model.section?.rawValue ?? ""),
@@ -636,9 +692,45 @@ enum FounderChatEngine {
     return try await model.readInChat(query)
   }
 
-  private static func executeMutate(_ action: ChatAction, model: AppModel) async throws -> (
-    JSONValue, String
-  ) {
+  private enum ConfirmableMutateOutcome {
+    case executed(JSONValue, String)
+    case declined(ExecutedStep)
+  }
+
+  private enum ConfirmableCLIOutcome {
+    case executed(JSONValue, String, String?)
+    case declined(ExecutedStep)
+  }
+
+  private enum ConfirmableShellOutcome {
+    case executed(JSONValue, Int64)
+    case declined(ExecutedStep)
+  }
+
+  private static func declinedStep(record: ChatActionRecord, reason: String) -> ExecutedStep {
+    var updated = record
+    updated.state = "declined"
+    let detail: JSONValue = .object([
+      "code": .string("declined"),
+      "message": .string(reason),
+    ])
+    updated.detail = detail
+    return ExecutedStep(
+      record: updated,
+      observation: .object([
+        "action": .string(updated.summary),
+        "ok": .bool(false),
+        "declined": .bool(true),
+        "error": detail,
+      ]))
+  }
+
+  private static func executeMutate(
+    _ action: ChatAction,
+    record: inout ChatActionRecord,
+    model: AppModel,
+    onProgress: @MainActor (ChatActionRecord) -> Void
+  ) async throws -> ConfirmableMutateOutcome {
     guard let rawKind = action.mutationKind, let kind = resolveMutationKind(rawKind) else {
       throw CLIFailure.invalid("Specify a valid mutation_kind for mutate.")
     }
@@ -653,8 +745,31 @@ enum FounderChatEngine {
           "'\(kind.rawValue)' requires a protected human viewer; use ui_open_sheet ('add_agent', 'sharing', or 'human_help') instead."
       )
     }
+    _ = try await model.requireChatWriteAuthority(for: mutation)
+    if case .requiresConfirmation(let reason) = ChatCommandPolicy.classifyMutation(mutation) {
+      record.state = "awaiting-confirmation"
+      onProgress(record)
+      let previewArgs = (try? mutation.arguments().joined(separator: " ")) ?? kind.rawValue
+      let approved = await model.requestChatConfirmation(
+        ChatPendingConfirmation(
+          title: "Confirm destructive Foundation action",
+          summary: record.summary,
+          commandPreview: "agent-cli " + previewArgs,
+          directory: target.isEmpty ? nil : "Target: \(model.name(for: target)) (\(target))",
+          reason: reason))
+      try Task.checkCancellation()
+      guard approved else {
+        return .declined(
+          declinedStep(
+            record: record,
+            reason: "Founder declined confirmation for '\(record.summary)'. Do not retry unless explicitly requested."
+          ))
+      }
+      record.state = "running"
+      onProgress(record)
+    }
     let proposal = try await model.performFromChat(mutation)
-    return (
+    return .executed(
       .object([
         "operation_id": .string(proposal.id),
         "state": .string(proposal.state.rawValue),
@@ -732,9 +847,12 @@ enum FounderChatEngine {
     }
   }
 
-  private static func executeCLI(_ action: ChatAction, model: AppModel) async throws -> (
-    JSONValue, String, String?
-  ) {
+  private static func executeCLI(
+    _ action: ChatAction,
+    record: inout ChatActionRecord,
+    model: AppModel,
+    onProgress: @MainActor (ChatActionRecord) -> Void
+  ) async throws -> ConfirmableCLIOutcome {
     guard let arguments = action.arguments, !arguments.isEmpty else {
       throw CLIFailure.invalid("Provide a nonempty 'arguments' array for agent-cli execution.")
     }
@@ -743,12 +861,33 @@ enum FounderChatEngine {
     switch classification {
     case .read:
       let data = try await model.runCLIReadInChat(arguments: arguments)
-      return (data, "cli", nil)
+      return .executed(data, "cli", nil)
     case .write:
       let mutation = Mutation.cliCommand(
         arguments: arguments, input: action.input, revision: action.expectedRevision)
+      _ = try await model.requireChatWriteAuthority(for: mutation)
+      if case .requiresConfirmation(let reason) = ChatCommandPolicy.classifyMutation(mutation) {
+        record.state = "awaiting-confirmation"
+        onProgress(record)
+        let approved = await model.requestChatConfirmation(
+          ChatPendingConfirmation(
+            title: "Confirm destructive CLI command",
+            summary: record.summary,
+            commandPreview: "agent-cli " + arguments.joined(separator: " "),
+            reason: reason))
+        try Task.checkCancellation()
+        guard approved else {
+          return .declined(
+            declinedStep(
+              record: record,
+              reason: "Founder declined confirmation for 'agent-cli \(arguments.joined(separator: " "))'. Do not retry unless explicitly requested."
+            ))
+        }
+        record.state = "running"
+        onProgress(record)
+      }
       let proposal = try await model.performFromChat(mutation)
-      return (
+      return .executed(
         .object([
           "operation_id": .string(proposal.id),
           "state": .string(proposal.state.rawValue),
@@ -763,6 +902,57 @@ enum FounderChatEngine {
     case .unsupported(let reason):
       throw CLIFailure.invalid(reason)
     }
+  }
+
+  private static func executeShell(
+    _ action: ChatAction,
+    record: inout ChatActionRecord,
+    model: AppModel,
+    onProgress: @MainActor (ChatActionRecord) -> Void
+  ) async throws -> ConfirmableShellOutcome {
+    guard model.chatShellSupported else {
+      throw CLIFailure(
+        code: "prerequisite",
+        message:
+          "Local OS shell commands are available on macOS only. Use 'read', 'mutate', or 'cli' actions on iOS."
+      )
+    }
+    guard let rawCommand = action.command?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !rawCommand.isEmpty
+    else {
+      throw CLIFailure.invalid("Provide a nonempty 'command' string for shell execution.")
+    }
+    let risk = try ChatCommandPolicy.classifyShell(command: rawCommand)
+    switch risk {
+    case .forbidden(let reason):
+      throw CLIFailure(code: "permission-denied", message: reason)
+    case .requiresConfirmation(let reason):
+      record.state = "awaiting-confirmation"
+      onProgress(record)
+      let approved = await model.requestChatConfirmation(
+        ChatPendingConfirmation(
+          title: "Confirm destructive or state-changing command",
+          summary: record.summary,
+          commandPreview: rawCommand,
+          directory: action.directory.flatMap { $0.isEmpty ? nil : "Directory: \($0)" },
+          reason: reason))
+      try Task.checkCancellation()
+      guard approved else {
+        return .declined(
+          declinedStep(
+            record: record,
+            reason:
+              "Founder declined confirmation for shell command '\(rawCommand)'. Do not retry unless explicitly requested."
+          ))
+      }
+      record.state = "running"
+      onProgress(record)
+    case .nonDestructive:
+      break
+    }
+    let output = try await model.runShellInChat(command: rawCommand, directory: action.directory)
+    let exitCode = output["exit_status"]?.integer ?? 0
+    return .executed(output, exitCode)
   }
 
   private static func normalize(_ value: String) -> String {

@@ -322,6 +322,79 @@ final class FounderChatViewTests: XCTestCase {
     await app.shutdown()
   }
 
+  func testNonDestructiveShellRunsAutomaticallyAndDestructiveCommandsRequireConfirmation()
+    async throws
+  {
+    actor RecordingShellExecutor: ChatShellExecuting {
+      nonisolated let isSupported = true
+      private(set) var executed: [String] = []
+
+      func execute(command: String, directory: String?, timeout: Int) async throws -> JSONValue {
+        executed.append(command)
+        return .object([
+          "command": .string(command),
+          "directory": .string(directory ?? "/fixture"),
+          "exit_status": .integer(0),
+          "stdout": .string("16ec1a1b\trefs/heads/main\n"),
+          "stderr": .string(""),
+        ])
+      }
+    }
+
+    let shell = RecordingShellExecutor()
+    let scripted = ScriptedChatModelClient(outputs: [
+      #"{"reply":"Checking live GitHub main branch tip...","actions":[{"type":"shell","command":"git ls-remote https://github.com/thtpark/fdn.git refs/heads/main"}]}"#,
+      #"{"reply":"GitHub main is at 16ec1a1b.","actions":[]}"#,
+      #"{"reply":"Removing scratch directory...","actions":[{"type":"shell","command":"rm -rf /tmp/scratch-a"}]}"#,
+      #"{"reply":"Scratch directory was not removed because confirmation was declined.","actions":[]}"#,
+      #"{"reply":"Removing scratch directory after confirmation...","actions":[{"type":"shell","command":"rm -rf /tmp/scratch-b"}]}"#,
+      #"{"reply":"Scratch directory removed.","actions":[]}"#,
+    ])
+
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("confirm-chat")),
+      client: PreviewCLI(founder: true), chatModelClient: scripted, shellExecutor: shell)
+    app.setVisible(true)
+    await app.connect()
+
+    // 1. Non-destructive command runs automatically with zero confirmation prompt.
+    await app.sendChatPrompt("Check live GitHub branch tip")
+    XCTAssertNil(app.pendingChatConfirmation)
+    let executedAfterRead = await shell.executed
+    XCTAssertEqual(
+      executedAfterRead, ["git ls-remote https://github.com/thtpark/fdn.git refs/heads/main"])
+    XCTAssertEqual(app.selectedChat?.turns.last?.actions.first?.state, "succeeded")
+
+    // 2. Destructive command pauses for confirmation; denying skips execution.
+    let denyTask = Task { await app.sendChatPrompt("Delete scratch-a") }
+    for _ in 0..<50 where app.pendingChatConfirmation == nil {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let pendingDeny = try XCTUnwrap(app.pendingChatConfirmation)
+    XCTAssertTrue(pendingDeny.commandPreview.contains("rm -rf /tmp/scratch-a"))
+    app.resolveChatConfirmation(approved: false)
+    await denyTask.value
+    let executedAfterDeny = await shell.executed
+    XCTAssertEqual(executedAfterDeny.count, 1, "Declined command must not execute.")
+    XCTAssertEqual(app.selectedChat?.turns.last?.actions.first?.state, "declined")
+
+    // 3. Destructive command executes once Founder approves confirmation.
+    let allowTask = Task { await app.sendChatPrompt("Delete scratch-b") }
+    for _ in 0..<50 where app.pendingChatConfirmation == nil {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let pendingAllow = try XCTUnwrap(app.pendingChatConfirmation)
+    XCTAssertTrue(pendingAllow.commandPreview.contains("rm -rf /tmp/scratch-b"))
+    app.resolveChatConfirmation(approved: true)
+    await allowTask.value
+    let executedAfterAllow = await shell.executed
+    XCTAssertEqual(executedAfterAllow.last, "rm -rf /tmp/scratch-b")
+    XCTAssertEqual(app.selectedChat?.turns.last?.actions.first?.state, "succeeded")
+
+    await app.shutdown()
+  }
+
   private func renderView<V: View>(_ root: V, width: CGFloat, height: CGFloat) async throws
     -> String
   {

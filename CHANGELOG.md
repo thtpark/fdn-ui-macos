@@ -1,4 +1,16 @@
-# Foundation for macOS 0.4.13 (development)
+# Foundation for macOS 0.4.14 (development)
+
+- Fix Founder Chat tool execution with Copilot (`--available-tools=`) and add
+  first-class local command execution (`type: "shell"`) plus local Ollama
+  (`local`) provider support.
+- Allow all non-destructive commands (`git status`/`log`/`diff`/`ls-remote`,
+  `gh api` GETs, `gh pr`/`run`/`issue`/`repo` inspection, `curl` GETs, file and
+  system inspection, and routine Foundation reads/actions) to execute
+  automatically in Chat without interruption, while prompting Founder for
+  explicit in-app confirmation (`Allow & Run` / `Deny`) before any destructive
+  or state-modifying command runs.
+
+## Foundation for macOS 0.4.13 (development)
 
 - Support Foundation 0.3.56+ managed on-device `local` provider catalogs
   (`Qwen 3.8 27B`) in authenticated computer-scoped provider/model pickers, task

@@ -15,6 +15,9 @@ public enum HumanWritePolicy {
         || (mutation.isAgentControl && actor.founder)
         || (mutation.isSharing && actor.founder)
         || (mutation.isPause && actor.founder)
+        || (mutation.kind == .cliCommand && actor.founder
+          && ChatCommandPolicy.cliAllowsAIMode(
+            arguments: mutation.body["arguments"]?.array?.compactMap(\.string) ?? []))
     else {
       throw CLIFailure(
         code: "prerequisite",
@@ -191,7 +194,10 @@ public enum HumanWritePolicy {
         }
       }
     case .cliCommand:
-      guard actor.founder, actor.mode == "manual" else {
+      let args = mutation.body["arguments"]?.array?.compactMap(\.string) ?? []
+      guard actor.founder,
+        actor.mode == "manual" || ChatCommandPolicy.cliAllowsAIMode(arguments: args)
+      else {
         throw denied(
           "Direct CLI writes require Founder authority and confirmed authoritative manual mode.")
       }

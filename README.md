@@ -14,21 +14,29 @@ platform-gated; the native macOS app still uses its installed local CLI.
 ## Founder AI chat
 
 Founder can open **Chat** from the Workspace sidebar to interact directly with
-an authenticated local AI model (`Copilot`, `Codex` or standalone `Antigravity CLI`)
-reported on this Mac. The model operates in a bounded multi-step action loop: it
-can read Foundation resources, navigate screens, update task filters, open
-prefilled native review sheets, execute typed mutations and run direct
-`agent-cli` commands when no dedicated UI control exists.
+an authenticated local AI model (`Copilot`, `Codex`, standalone `Antigravity CLI`
+or managed `Local` Ollama) reported on this Mac. The model operates in a bounded
+multi-step action loop: it can run local shell commands, read Foundation
+resources, navigate screens, update task filters, open prefilled native review
+sheets, execute typed mutations and run direct `agent-cli` commands when no
+dedicated UI control exists.
 
-Reads, UI navigation and sheet launches work in both `AI` and `Manual` modes.
-Every state-changing write revalidates current Founder identity and requires
-authoritative `Manual` mode, recording durable `ui_...` operation proposals in
-local owner-only storage for exact reconciliation. Protected human-only flows
-(`agent add`, `assistance open`, `share open`, `provider login`) never run
-through captured JSON; Chat opens their native human terminal or viewer sheets
-so credentials and session bootstrap URLs stay out of model context.
-Conversations remain private on this Mac, scoped to the connected identity/device
-generation and connection settings.
+Non-destructive commands (read-only shell commands such as `git status`,
+`git ls-remote`, `gh api` GETs, `curl` GETs, `ls`, `rg`, `jq`, and Foundation
+reads/UI actions) run automatically in both `AI` and `Manual` modes. Destructive
+or state-modifying shell commands (`rm`, `mv`, `git push`/`reset`, file
+redirections, mutating HTTP requests, package installs) and destructive
+Foundation actions (`fileDelete`, `runtimeReset`, `nativeRestart`, revoking
+devices/grants, cancelling/archiving tasks, clearing shared notes) pause and
+request explicit in-app Founder confirmation (`Allow & Run` / `Deny`) before
+executing. Every Foundation content write revalidates current Founder identity
+and requires authoritative `Manual` mode, recording durable `ui_...` operation
+proposals in local owner-only storage for exact reconciliation. Protected
+human-only flows (`agent add`, `assistance open`, `share open`, `provider login`)
+never run through captured JSON; Chat opens their native human terminal or
+viewer sheets so credentials and session bootstrap URLs stay out of model
+context. Conversations remain private on this Mac, scoped to the connected
+identity/device generation and connection settings.
 
 ## Per-agent diagnostics and Founder recovery
 

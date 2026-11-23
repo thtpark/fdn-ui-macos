@@ -115,6 +115,8 @@ public final class AppModel {
   public private(set) var chatBusy = false
   public private(set) var chatLoadingProviders = false
   public var chatError: String?
+  public private(set) var pendingChatConfirmation: ChatPendingConfirmation?
+  public var onChatNavigate: (@MainActor (WorkspaceSection) -> Void)?
   public var selectedTaskID: String? { didSet { navigationChanged() } }
   public var selectedMessageID: String? { didSet { navigationChanged() } }
   public var selectedAgentID: String? { didSet { navigationChanged() } }
@@ -160,14 +162,17 @@ public final class AppModel {
   @ObservationIgnored private var diagnosticsIdentity: IdentityBinding?
   @ObservationIgnored private var operationObservedAt: [String: ContinuousClock.Instant] = [:]
   @ObservationIgnored private let chatModelClient: any ChatModelClient
+  @ObservationIgnored private let shellExecutor: any ChatShellExecuting
   @ObservationIgnored private var chatTask: Task<Void, Never>?
+  @ObservationIgnored private var chatConfirmationContinuation: CheckedContinuation<Bool, Never>?
   @ObservationIgnored private var chatCommentBasis: JSONValue?
   private var previousRoutes: [WorkspaceRoute] = []
   private var currentRoute: WorkspaceRoute?
 
   public init(
     preview: Bool = false, settings: ConnectionSettings? = nil, privateStore: PrivateStore? = nil,
-    client: (any AgentCLI)? = nil, chatModelClient: (any ChatModelClient)? = nil
+    client: (any AgentCLI)? = nil, chatModelClient: (any ChatModelClient)? = nil,
+    shellExecutor: (any ChatShellExecuting)? = nil
   ) {
     self.preview = preview
     #if os(iOS)
@@ -199,6 +204,21 @@ public final class AppModel {
         self.chatModelClient = NativeChatModelClient()
       #else
         self.chatModelClient = UnsupportedPlatformChatModelClient()
+      #endif
+    }
+    if let shellExecutor {
+      self.shellExecutor = shellExecutor
+    } else if preview {
+      #if os(macOS)
+        self.shellExecutor = PreviewChatShellExecutor()
+      #else
+        self.shellExecutor = UnsupportedChatShellExecutor()
+      #endif
+    } else {
+      #if os(macOS)
+        self.shellExecutor = LocalShellRunner()
+      #else
+        self.shellExecutor = UnsupportedChatShellExecutor()
       #endif
     }
     currentRoute = route()
@@ -373,7 +393,7 @@ public final class AppModel {
         chats = (try? await privateStore.chats(binding: newBinding, settings: settings)) ?? []
         if selectedChatID == nil { selectedChatID = chats.first?.id }
         if let preferred = newActor.raw["preferences"]?["provider"]?.string,
-          ["copilot", "codex", "antigravity"].contains(preferred)
+          ["copilot", "codex", "antigravity", "local"].contains(preferred)
         {
           selectedChatProvider = preferred
           selectedChatModel = newActor.raw["preferences"]?["model"]?.string ?? ""
@@ -424,6 +444,7 @@ public final class AppModel {
     reads.removeAll()
     watchTask?.cancel()
     subscriptionTask?.cancel()
+    resolveChatConfirmation(approved: false)
     chatTask?.cancel()
     watchTask = nil
     subscriptionTask = nil
@@ -756,6 +777,7 @@ public final class AppModel {
     pendingReadIDs.removeAll()
     watchTask?.cancel()
     subscriptionTask?.cancel()
+    resolveChatConfirmation(approved: false)
     chatTask?.cancel()
     writeTask?.cancel()
     let pendingSharing = Array(sharingTasks.values)
@@ -1756,8 +1778,40 @@ extension AppModel {
     }
   }
 
+  public var chatShellSupported: Bool {
+    shellExecutor.isSupported
+  }
+
   public func stopChat() {
+    resolveChatConfirmation(approved: false)
     chatTask?.cancel()
+  }
+
+  public func resolveChatConfirmation(approved: Bool) {
+    pendingChatConfirmation = nil
+    if let continuation = chatConfirmationContinuation {
+      chatConfirmationContinuation = nil
+      continuation.resume(returning: approved)
+    }
+  }
+
+  func requestChatConfirmation(_ request: ChatPendingConfirmation) async -> Bool {
+    resolveChatConfirmation(approved: false)
+    pendingChatConfirmation = request
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        if Task.isCancelled {
+          pendingChatConfirmation = nil
+          continuation.resume(returning: false)
+        } else {
+          chatConfirmationContinuation = continuation
+        }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.resolveChatConfirmation(approved: false)
+      }
+    }
   }
 
   public func sendChatPrompt(_ rawPrompt: String) async {
@@ -1776,8 +1830,13 @@ extension AppModel {
       let provider = chatProviders.first(where: { $0.id == selectedChatProvider && $0.ready })
         ?? chatProviders.first(where: \.ready)
     else {
-      chatError =
-        "No authenticated AI provider is ready on this Mac. Check provider readiness or sign in from Providers & preferences."
+      #if os(iOS)
+        chatError =
+          "No AI provider is configured on this device yet. Tap Provider settings to add an API key."
+      #else
+        chatError =
+          "No authenticated AI provider is ready on this Mac. Check provider readiness or sign in from Providers & preferences."
+      #endif
       return
     }
     if selectedChatProvider != provider.id {
@@ -1956,7 +2015,16 @@ extension AppModel {
     return response.data
   }
 
-  func requireChatWriteAuthority() async throws -> AgentSnapshot {
+  func runShellInChat(command: String, directory: String?) async throws -> JSONValue {
+    guard founderChatAvailable else {
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "Chat shell commands require an active Founder connection.")
+    }
+    return try await shellExecutor.execute(command: command, directory: directory, timeout: 60)
+  }
+
+  func requireChatWriteAuthority(for mutation: Mutation? = nil) async throws -> AgentSnapshot {
     guard connected, let client, let binding, settings == connectedSettings else {
       throw CLIFailure.invalid("Connect first before executing chat writes.")
     }
@@ -1965,7 +2033,14 @@ extension AppModel {
       throw CLIFailure(
         code: "permission-denied", message: "Direct AI chat writes are Founder-only.")
     }
-    guard fresh.mode == "manual" else {
+    let allowsAIMode =
+      mutation.map {
+        $0.kind == .messageRead || $0.isAgentControl || $0.isSharing || $0.isPause
+          || ($0.kind == .cliCommand
+            && ChatCommandPolicy.cliAllowsAIMode(
+              arguments: $0.body["arguments"]?.array?.compactMap(\.string) ?? []))
+      } ?? false
+    guard fresh.mode == "manual" || allowsAIMode else {
       throw CLIFailure(
         code: "prerequisite",
         message:
@@ -1976,7 +2051,7 @@ extension AppModel {
   }
 
   func performFromChat(_ mutation: Mutation) async throws -> Proposal {
-    _ = try await requireChatWriteAuthority()
+    _ = try await requireChatWriteAuthority(for: mutation)
     if mutation.kind == .commentEdit {
       let entry = try await readInChat(ReadQuery(.entry, id: mutation.target))
       chatCommentBasis = entry

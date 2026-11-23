@@ -25,8 +25,11 @@ public struct ChatProviderOption: Codable, Hashable, Identifiable, Sendable {
   }
 
   public var displayName: String {
-    ["codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI", "local": "Local"][
-      id] ?? id
+    [
+      "codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI", "local": "Local",
+      "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google Gemini",
+      "openai-compatible": "Custom HTTPS",
+    ][id] ?? id
   }
 
   public var ready: Bool {
@@ -415,11 +418,13 @@ public struct ChatAction: Codable, Equatable, Sendable {
   public var arguments: [String]?
   public var input: JSONValue?
   public var expectedRevision: Int64?
+  public var command: String?
+  public var directory: String?
 
   enum CodingKeys: String, CodingKey {
     case type, section, project, status, assignee, mine, archived, search, sheet, target, basis,
       scope, mode, host, user, port, name, id, cursor, urgent, folder, state, peer, limit, offset,
-      body, revision, path, recipient, arguments, input, back, refresh
+      body, revision, path, recipient, arguments, input, back, refresh, command, directory
     case entityID = "entity_id"
     case taskID = "task_id"
     case taskTab = "task_tab"
@@ -549,10 +554,41 @@ public struct PreviewChatModelClient: ChatModelClient {
   public func complete(
     prompt: String, provider: ChatProviderOption, model: String, timeout: Int
   ) async throws -> String {
-    let envelope = ChatStepEnvelope(
-      reply:
-        "Preview mode is active using fictional data (`\(provider.displayName)`\(model.isEmpty ? "" : " / `\(model)`")). Connect to your local `agent-cli` without `--preview` to run a live AI model against Foundation.",
-      actions: [])
+    let hasObservations = prompt.contains("EXECUTED_STEP_OBSERVATIONS_JSON")
+    let requestLine =
+      prompt.components(separatedBy: "\nCURRENT_FOUNDER_REQUEST\n").last?
+      .components(separatedBy: "\nEXECUTED_STEP_OBSERVATIONS_JSON").first?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+    let envelope: ChatStepEnvelope
+    if !hasObservations && requestLine.localizedCaseInsensitiveContains("reset atlas runtime") {
+      var action = ChatAction(type: "mutate")
+      action.mutationKind = "runtimeReset"
+      action.target = PreviewIDs.atlas
+      action.body = .object(["reason": .string("Preview chat runtime reset")])
+      envelope = ChatStepEnvelope(
+        reply: "Requesting confirmation before resetting Atlas...",
+        actions: [action])
+    } else if !hasObservations
+      && requestLine.localizedCaseInsensitiveContains("summarize pending inbox")
+    {
+      var inboxRead = ChatAction(type: "read")
+      inboxRead.queryKind = "inbox"
+      var taskRead = ChatAction(type: "read")
+      taskRead.queryKind = "tasks"
+      envelope = ChatStepEnvelope(
+        reply: "Reading preview inbox and tasks...",
+        actions: [inboxRead, taskRead])
+    } else {
+      let suffix =
+        hasObservations
+        ? " Completed requested preview actions."
+        : " Connect without `--preview` to run a live AI model."
+      envelope = ChatStepEnvelope(
+        reply:
+          "Preview mode is active using fictional data (`\(provider.displayName)`\(model.isEmpty ? "" : " / `\(model)`")).\(suffix)",
+        actions: [])
+    }
     let data = try JSONEncoder().encode(envelope)
     return String(decoding: data, as: UTF8.self)
   }
@@ -682,7 +718,11 @@ public enum CopilotEventParser {
       -> [ChatProviderOption]
     {
       var options: [ChatProviderOption] = []
-      for name in ["copilot", "codex", "antigravity"] {
+      var stateDir = ""
+      if let cfg = try? await cli.runRead(arguments: ["config", "show"]) {
+        stateDir = cfg.data["state_dir"]?.string ?? ""
+      }
+      for name in ["copilot", "codex", "antigravity", "local"] {
         do {
           let response = try await cli.runRead(arguments: [
             "provider", "status", "--provider", name,
@@ -693,11 +733,22 @@ public enum CopilotEventParser {
             $0.range(
               of: "^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,255}$", options: .regularExpression) != nil
           }
+          var resolvedPath = data["path"]?.string ?? ""
+          if name == "local", !stateDir.isEmpty {
+            let runtimePath = URL(fileURLWithPath: stateDir)
+              .appendingPathComponent("providers/local/runtime.json").path
+            if let raw = try? Data(contentsOf: URL(fileURLWithPath: runtimePath)),
+              let parsed = try? JSONDecoder().decode(JSONValue.self, from: raw),
+              let addr = parsed["address"]?.string, !addr.isEmpty
+            {
+              resolvedPath = "http://" + addr
+            }
+          }
           options.append(
             ChatProviderOption(
               id: name,
               version: data["version"]?.string ?? "",
-              path: data["path"]?.string ?? "",
+              path: resolvedPath,
               authentication: data["authentication"]?.string ?? "unknown",
               models: models,
               catalogError: data["model_catalog_error"]?.string))
@@ -715,7 +766,14 @@ public enum CopilotEventParser {
     public func complete(
       prompt: String, provider: ChatProviderOption, model: String, timeout: Int = 180
     ) async throws -> String {
-      guard provider.ready, provider.path.hasPrefix("/"), !provider.path.contains("\0") else {
+      let validLocalHTTP =
+        provider.id == "local"
+        && (provider.path.hasPrefix("http://127.0.0.1:")
+          || provider.path.hasPrefix("http://localhost:"))
+      guard provider.ready,
+        (provider.path.hasPrefix("/") || validLocalHTTP),
+        !provider.path.contains("\0")
+      else {
         throw CLIFailure(
           code: "prerequisite",
           message: "\(provider.displayName) is not authenticated and ready on this Mac.")
@@ -732,6 +790,41 @@ public enum CopilotEventParser {
         throw CLIFailure.invalid("The chat prompt exceeded the 512 KiB safety budget.")
       }
 
+      if provider.id == "local" {
+        let baseURL =
+          validLocalHTTP ? provider.path : "http://127.0.0.1:11435"
+        guard let endpoint = URL(string: baseURL + "/api/chat") else {
+          throw CLIFailure.invalid("Local Ollama loopback endpoint is invalid.")
+        }
+        let chosenModel = model.isEmpty ? (provider.models.first ?? "qwen3.8:27b-q8_0") : model
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = TimeInterval(timeout)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let payload: JSONValue = .object([
+          "model": .string(chosenModel),
+          "stream": .bool(false),
+          "format": .string("json"),
+          "messages": .array([
+            .object(["role": .string("user"), "content": .string(prompt)])
+          ]),
+        ])
+        req.httpBody = try payload.encoded()
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Local Ollama runtime rejected chat completion.")
+        }
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: data)
+        let content = (decoded["message"]?["content"]?.string ?? "").trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        guard !content.isEmpty else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Local Ollama runtime returned an empty reply.")
+        }
+        return content
+      }
+
       let home = FileManager.default.homeDirectoryForCurrentUser
       let scratchBase = home.appendingPathComponent(
         "Library/Application Support/FoundationDesktop/.chat-invocations", isDirectory: true)
@@ -746,7 +839,7 @@ public enum CopilotEventParser {
       switch provider.id {
       case "copilot":
         var args = [
-          "--available-tools",
+          "--available-tools=",
           "--disable-builtin-mcps", "--no-custom-instructions",
           "--no-ask-user", "--no-auto-update",
           "--output-format", "json", "--stream", "off", "--log-level", "none",
