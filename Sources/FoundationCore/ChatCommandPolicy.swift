@@ -110,7 +110,7 @@ public enum ChatCommandPolicy {
   }
 
   private static func resolveInitialDirectory(_ raw: String?) -> URL? {
-    let home = FileManager.default.homeDirectoryForCurrentUser
+    let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
     guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
       return home
     }
@@ -799,7 +799,7 @@ public enum ChatCommandPolicy {
     if first == "cd" {
       let nonFlag = tokens.dropFirst().filter { !$0.hasPrefix("-") }
       guard let dest = nonFlag.first else {
-        currentDir = FileManager.default.homeDirectoryForCurrentUser
+        currentDir = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
         return
       }
       if dest == "-" || isDynamicPath(dest) {

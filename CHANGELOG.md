@@ -1,4 +1,12 @@
-# Foundation for macOS 0.4.14 (development)
+# Foundation for macOS 0.4.15 (development)
+
+- Update Founder Chat confirmation policy so non-destructive and reversible
+  commands/mutations execute automatically, prompting Founder (`Allow & Run` /
+  `Deny`) only before irreversible destructive commands run.
+- Add native `Enter` (send) and `Shift+Enter` (newline) keyboard shortcuts to
+  the Chat composer while preserving active IME composition (`hasMarkedText()`).
+
+## Foundation for macOS 0.4.14 (development)
 
 - Fix Founder Chat tool execution with Copilot (`--available-tools=`) and add
   first-class local command execution (`type: "shell"`) plus local Ollama
