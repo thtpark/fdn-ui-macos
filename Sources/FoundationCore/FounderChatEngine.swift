@@ -36,7 +36,7 @@ public enum FounderChatPrompt {
       )
     }
     lines.append(
-      "NON-DESTRUCTIVE vs DESTRUCTIVE COMMANDS: Non-destructive commands run automatically without interruption. Destructive or state-modifying commands (e.g. rm, mv, git push/reset/commit, POST/PUT/DELETE requests, file writes, or destructive Foundation controls like runtimeReset, nativeRestart, fileDelete, device revoke, cancelling/archiving tasks, clearing shared notes) automatically pause and display a native confirmation prompt to Founder in the app UI before running — emit the requested action directly in \"actions\" and let the app prompt Founder for confirmation."
+      "REVERSIBLE vs DESTRUCTIVE COMMANDS: Non-destructive and reversible commands (reads, builds/tests, creating new files/directories, moving/renaming without clobbering, git add/commit/branch/switch/stash/push, gh pr/issue create/edit/close/reopen, and reversible Foundation writes such as creating/editing tasks, notes, projects, disabling/enabling workspaces, or revoking/re-granting sharing) run automatically without confirmation. Only irreversible destructive commands (e.g. rm/unlink, overwriting existing files without backup, git reset --hard / clean -f / restore / push --force / branch -D / stash drop, gh pr merge / delete, killing processes, or irreversible Foundation actions like fileDelete, runtimeReset, nativeRestart, device revoke, agent recover, cancelling/archiving tasks, or applying upgrades) pause and display a native confirmation prompt to Founder — emit the requested action directly in \"actions\" and let the app prompt Founder only when destructive."
     )
     lines.append(
       "Read current records first to obtain exact IDs, revisions, spec_generation, result_generation, or project_epoch before revision-bound writes; never invent IDs or revisions."
@@ -762,7 +762,8 @@ enum FounderChatEngine {
         return .declined(
           declinedStep(
             record: record,
-            reason: "Founder declined confirmation for '\(record.summary)'. Do not retry unless explicitly requested."
+            reason:
+              "Founder declined confirmation for '\(record.summary)'. Do not retry unless explicitly requested."
           ))
       }
       record.state = "running"
@@ -880,7 +881,8 @@ enum FounderChatEngine {
           return .declined(
             declinedStep(
               record: record,
-              reason: "Founder declined confirmation for 'agent-cli \(arguments.joined(separator: " "))'. Do not retry unless explicitly requested."
+              reason:
+                "Founder declined confirmation for 'agent-cli \(arguments.joined(separator: " "))'. Do not retry unless explicitly requested."
             ))
         }
         record.state = "running"
@@ -922,7 +924,7 @@ enum FounderChatEngine {
     else {
       throw CLIFailure.invalid("Provide a nonempty 'command' string for shell execution.")
     }
-    let risk = try ChatCommandPolicy.classifyShell(command: rawCommand)
+    let risk = try ChatCommandPolicy.classifyShell(command: rawCommand, directory: action.directory)
     switch risk {
     case .forbidden(let reason):
       throw CLIFailure(code: "permission-denied", message: reason)
@@ -931,7 +933,7 @@ enum FounderChatEngine {
       onProgress(record)
       let approved = await model.requestChatConfirmation(
         ChatPendingConfirmation(
-          title: "Confirm destructive or state-changing command",
+          title: "Confirm destructive command",
           summary: record.summary,
           commandPreview: rawCommand,
           directory: action.directory.flatMap { $0.isEmpty ? nil : "Directory: \($0)" },

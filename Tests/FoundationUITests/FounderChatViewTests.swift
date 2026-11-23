@@ -343,8 +343,8 @@ final class FounderChatViewTests: XCTestCase {
 
     let shell = RecordingShellExecutor()
     let scripted = ScriptedChatModelClient(outputs: [
-      #"{"reply":"Checking live GitHub main branch tip...","actions":[{"type":"shell","command":"git ls-remote https://github.com/thtpark/fdn.git refs/heads/main"}]}"#,
-      #"{"reply":"GitHub main is at 16ec1a1b.","actions":[]}"#,
+      #"{"reply":"Checking live GitHub main branch tip and staging reversible work...","actions":[{"type":"shell","command":"git ls-remote https://github.com/thtpark/fdn.git refs/heads/main"},{"type":"shell","command":"mkdir -p scratch && git commit -m 'reversible'","directory":"\#(directory.path)"},{"type":"mutate","mutation_kind":"workspaceDisable","target":"workspace_preview"}]}"#,
+      #"{"reply":"GitHub main is at 16ec1a1b and reversible commands completed automatically.","actions":[]}"#,
       #"{"reply":"Removing scratch directory...","actions":[{"type":"shell","command":"rm -rf /tmp/scratch-a"}]}"#,
       #"{"reply":"Scratch directory was not removed because confirmation was declined.","actions":[]}"#,
       #"{"reply":"Removing scratch directory after confirmation...","actions":[{"type":"shell","command":"rm -rf /tmp/scratch-b"}]}"#,
@@ -358,13 +358,19 @@ final class FounderChatViewTests: XCTestCase {
     app.setVisible(true)
     await app.connect()
 
-    // 1. Non-destructive command runs automatically with zero confirmation prompt.
-    await app.sendChatPrompt("Check live GitHub branch tip")
+    // 1. Non-destructive and reversible commands run automatically with zero confirmation prompt.
+    await app.sendChatPrompt("Check live GitHub branch tip and run reversible actions")
     XCTAssertNil(app.pendingChatConfirmation)
     let executedAfterRead = await shell.executed
     XCTAssertEqual(
-      executedAfterRead, ["git ls-remote https://github.com/thtpark/fdn.git refs/heads/main"])
-    XCTAssertEqual(app.selectedChat?.turns.last?.actions.first?.state, "succeeded")
+      executedAfterRead,
+      [
+        "git ls-remote https://github.com/thtpark/fdn.git refs/heads/main",
+        "mkdir -p scratch && git commit -m 'reversible'",
+      ])
+    XCTAssertEqual(
+      app.selectedChat?.turns.last?.actions.map(\.state),
+      ["succeeded", "succeeded", "succeeded"])
 
     // 2. Destructive command pauses for confirmation; denying skips execution.
     let denyTask = Task { await app.sendChatPrompt("Delete scratch-a") }
@@ -376,7 +382,7 @@ final class FounderChatViewTests: XCTestCase {
     app.resolveChatConfirmation(approved: false)
     await denyTask.value
     let executedAfterDeny = await shell.executed
-    XCTAssertEqual(executedAfterDeny.count, 1, "Declined command must not execute.")
+    XCTAssertEqual(executedAfterDeny.count, 2, "Declined command must not execute.")
     XCTAssertEqual(app.selectedChat?.turns.last?.actions.first?.state, "declined")
 
     // 3. Destructive command executes once Founder approves confirmation.
@@ -393,6 +399,117 @@ final class FounderChatViewTests: XCTestCase {
     XCTAssertEqual(app.selectedChat?.turns.last?.actions.first?.state, "succeeded")
 
     await app.shutdown()
+  }
+
+  func testChatComposerSupportsEnterToSendShiftEnterNewlineAndProtectsIMEMarkedText() async throws {
+    let scripted = ScriptedChatModelClient(outputs: [
+      #"{"reply":"Received multiline prompt.","actions":[]}"#,
+      #"{"reply":"Received keypad enter prompt.","actions":[]}"#,
+    ])
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("composer-shortcuts")),
+      client: PreviewCLI(founder: true), chatModelClient: scripted)
+    app.setVisible(true)
+    await app.connect()
+    app.section = .chat
+    await app.refreshChatProviders()
+
+    let hostingView = NSHostingView(rootView: ChatWorkspace(model: app))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = hostingView
+    hostingView.frame = NSRect(x: 0, y: 0, width: 1100, height: 760)
+    hostingView.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(80))
+    hostingView.layoutSubtreeIfNeeded()
+
+    let composer = try XCTUnwrap(findComposerTextView(in: hostingView))
+    XCTAssertTrue(window.makeFirstResponder(composer))
+
+    // Type first line
+    composer.insertText("Inspect tasks", replacementRange: composer.selectedRange())
+    XCTAssertEqual(composer.string, "Inspect tasks")
+
+    // Shift + Enter inserts a newline without sending
+    let shiftReturn = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.shift], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "\r",
+        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    composer.keyDown(with: shiftReturn)
+    try await Task.sleep(for: .milliseconds(30))
+    XCTAssertEqual(composer.string, "Inspect tasks\n")
+    XCTAssertTrue(app.chats.isEmpty, "Shift+Enter must insert a newline, not submit.")
+
+    // Type second line
+    composer.insertText("and summarize blockers", replacementRange: composer.selectedRange())
+    XCTAssertEqual(composer.string, "Inspect tasks\nand summarize blockers")
+
+    // Active IME composition (hasMarkedText) must NOT submit when Enter is pressed
+    composer.setMarkedText(
+      "한", selectedRange: NSRange(location: 1, length: 0),
+      replacementRange: composer.selectedRange())
+    XCTAssertTrue(composer.hasMarkedText())
+    let imeReturn = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "\r",
+        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    composer.keyDown(with: imeReturn)
+    try await Task.sleep(for: .milliseconds(30))
+    XCTAssertTrue(app.chats.isEmpty, "Enter during active IME composition must not submit.")
+    composer.unmarkText()
+    // Reset clean multiline prompt before plain Enter submission
+    composer.selectAll(nil)
+    composer.insertText(
+      "Inspect tasks\nand summarize blockers", replacementRange: composer.selectedRange())
+    try await Task.sleep(for: .milliseconds(30))
+
+    // Plain Enter submits the multiline prompt and clears the composer
+    let plainReturn = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "\r",
+        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    composer.keyDown(with: plainReturn)
+
+    for _ in 0..<50 where app.selectedChat?.turns.first?.state != .completed {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    hostingView.layoutSubtreeIfNeeded()
+    XCTAssertEqual(
+      app.selectedChat?.turns.first?.userPrompt, "Inspect tasks\nand summarize blockers")
+    XCTAssertEqual(composer.string, "")
+
+    // Keypad Enter (keyCode 76) also submits
+    composer.insertText("Quick status check", replacementRange: composer.selectedRange())
+    try await Task.sleep(for: .milliseconds(20))
+    let keypadEnter = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.numericPad], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "\u{03}",
+        charactersIgnoringModifiers: "\u{03}", isARepeat: false, keyCode: 76))
+    composer.keyDown(with: keypadEnter)
+    for _ in 0..<50
+    where app.selectedChat?.turns.count != 2
+      || app.selectedChat?.turns.last?.state != .completed
+    {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertEqual(app.selectedChat?.turns.last?.userPrompt, "Quick status check")
+
+    await app.shutdown()
+  }
+
+  private func findComposerTextView(in root: NSView) -> ChatComposerTextView? {
+    if let match = root as? ChatComposerTextView { return match }
+    for child in root.subviews {
+      if let found = findComposerTextView(in: child) { return found }
+    }
+    return nil
   }
 
   private func renderView<V: View>(_ root: V, width: CGFloat, height: CGFloat) async throws

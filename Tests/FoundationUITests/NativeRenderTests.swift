@@ -594,8 +594,16 @@ final class NativeRenderTests: XCTestCase {
     request.recognitionLanguages = ["en-US"]
     request.usesLanguageCorrection = false
     try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage), options: [:]).perform([request])
-    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
-      separator: " ")
+    let recognized = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+      .joined(separator: " ")
+    let homoglyphs: [Character: Character] = [
+      "\u{0410}": "A", "\u{0412}": "B", "\u{0421}": "C", "\u{0415}": "E",
+      "\u{041D}": "H", "\u{041A}": "K", "\u{041C}": "M", "\u{041E}": "O",
+      "\u{0420}": "P", "\u{0422}": "T", "\u{0425}": "X", "\u{0430}": "a",
+      "\u{0441}": "c", "\u{0435}": "e", "\u{043E}": "o", "\u{0440}": "p",
+      "\u{0445}": "x",
+    ]
+    return String(recognized.map { homoglyphs[$0] ?? $0 })
   }
 
   func testNativeManualEditorsDarkAppearanceAndNarrowLayout() async throws {

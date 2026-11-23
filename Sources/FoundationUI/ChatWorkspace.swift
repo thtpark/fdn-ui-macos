@@ -1,3 +1,4 @@
+import AppKit
 import FoundationCore
 import FoundationMedia
 import SwiftUI
@@ -7,7 +8,7 @@ struct ChatWorkspace: View {
 	@State private var search = ""
 	@State private var promptText = ""
 	@State private var pendingDeleteID: String?
-	@FocusState private var composerFocused: Bool
+	@State private var composerFocused = false
 
 	private static let starterPrompts = [
 		"Summarize pending inbox messages and tasks awaiting verification.",
@@ -466,24 +467,27 @@ struct ChatWorkspace: View {
 
 	private var composerBar: some View {
 		VStack(alignment: .leading, spacing: 10) {
-			TextField(
-				"Ask the AI model to inspect records, control the UI, or run shell and agent-cli commands...",
-				text: $promptText, axis: .vertical
+			ChatComposerInput(
+				placeholder:
+					"Ask the AI model to inspect records, control the UI, or run shell and agent-cli commands...",
+				text: $promptText,
+				isFocused: $composerFocused,
+				onSubmit: submitPrompt
 			)
-			.lineLimit(2...8)
-			.textFieldStyle(.plain)
-			.padding(12)
+			.padding(10)
 			.background(.background, in: RoundedRectangle(cornerRadius: 10))
 			.overlay(
 				RoundedRectangle(cornerRadius: 10)
-					.strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1)
+					.strokeBorder(
+						composerFocused
+							? Color.foundationAccent.opacity(0.6)
+							: Color.secondary.opacity(0.25),
+						lineWidth: 1)
 			)
-			.focused($composerFocused)
-			.accessibilityIdentifier("chat-composer")
 
 			HStack(spacing: 12) {
 				Text(
-					"Non-destructive commands run automatically; destructive commands ask for confirmation."
+					"Only irreversible destructive commands ask for confirmation. Press Enter to send, Shift+Enter for a new line."
 				)
 				.font(.caption).foregroundStyle(.secondary)
 				Spacer()
@@ -517,7 +521,9 @@ struct ChatWorkspace: View {
 
 	private func submitPrompt() {
 		let text = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !text.isEmpty, !model.chatBusy else { return }
+		guard !text.isEmpty, !model.chatBusy, hasReadyProvider,
+			model.founderChatAvailable
+		else { return }
 		promptText = ""
 		composerFocused = true
 		Task { await model.sendChatPrompt(text) }
@@ -526,7 +532,8 @@ struct ChatWorkspace: View {
 	private func providerSummary(provider: String, model: String) -> String {
 		let name =
 			[
-				"codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI",
+				"codex": "Codex", "copilot": "Copilot",
+				"antigravity": "Antigravity CLI",
 				"local": "Local",
 			][provider]
 			?? provider
@@ -541,7 +548,8 @@ private struct ChatTurnView: View {
 	private var providerLabel: String {
 		let name =
 			[
-				"codex": "Codex", "copilot": "Copilot", "antigravity": "Antigravity CLI",
+				"codex": "Codex", "copilot": "Copilot",
+				"antigravity": "Antigravity CLI",
 				"local": "Local",
 			][turn.provider]
 			?? turn.provider
@@ -676,6 +684,249 @@ private struct ChatTurnView: View {
 		case "awaiting-confirmation": "confirm"
 		case "cancelled", "declined": "paused"
 		default: state
+		}
+	}
+}
+
+final class ChatComposerTextView: NSTextView {
+	var placeholderString: String = "" {
+		didSet {
+			if oldValue != placeholderString { needsDisplay = true }
+		}
+	}
+	var onSubmit: (() -> Void)?
+	var onFocusChange: ((Bool) -> Void)?
+
+	override func becomeFirstResponder() -> Bool {
+		let accepted = super.becomeFirstResponder()
+		if accepted {
+			onFocusChange?(true)
+		}
+		return accepted
+	}
+
+	override func resignFirstResponder() -> Bool {
+		let resigned = super.resignFirstResponder()
+		if resigned {
+			onFocusChange?(false)
+		}
+		return resigned
+	}
+
+	override func didChangeText() {
+		super.didChangeText()
+		needsDisplay = true
+	}
+
+	override func keyDown(with event: NSEvent) {
+		if hasMarkedText() {
+			super.keyDown(with: event)
+			return
+		}
+
+		// Return (36) or Keypad Enter (76)
+		if event.keyCode == 36 || event.keyCode == 76 {
+			let modifiers = event.modifierFlags.intersection([
+				.shift, .control, .option, .command,
+			])
+			if modifiers == [.shift] || modifiers == [.option] {
+				super.insertNewlineIgnoringFieldEditor(nil)
+				return
+			}
+			if modifiers.isEmpty || modifiers == [.command] {
+				onSubmit?()
+				return
+			}
+		}
+
+		// Tab (48) moves focus between controls unless Option+Tab is held
+		if event.keyCode == 48 {
+			let modifiers = event.modifierFlags.intersection([
+				.shift, .control, .option, .command,
+			])
+			if modifiers.isEmpty {
+				window?.selectNextKeyView(self)
+				return
+			}
+			if modifiers == [.shift] {
+				window?.selectPreviousKeyView(self)
+				return
+			}
+		}
+
+		super.keyDown(with: event)
+	}
+
+	override func draw(_ dirtyRect: NSRect) {
+		super.draw(dirtyRect)
+		guard string.isEmpty, !hasMarkedText(), !placeholderString.isEmpty else { return }
+		let inset = textContainerInset
+		let padding = textContainer?.lineFragmentPadding ?? 0
+		let x = inset.width + padding
+		let y = inset.height
+		let width = max(bounds.width - x * 2, 0)
+		let height = max(bounds.height - y * 2, 0)
+		guard width > 0, height > 0 else { return }
+		let attrs: [NSAttributedString.Key: Any] = [
+			.font: font ?? NSFont.preferredFont(forTextStyle: .body),
+			.foregroundColor: NSColor.placeholderTextColor,
+		]
+		let rect = NSRect(x: x, y: y, width: width, height: height)
+		(placeholderString as NSString).draw(
+			with: rect,
+			options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+			attributes: attrs)
+	}
+}
+
+private struct ChatComposerInput: NSViewRepresentable {
+	let placeholder: String
+	@Binding var text: String
+	@Binding var isFocused: Bool
+	let onSubmit: () -> Void
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator(parent: self)
+	}
+
+	func makeNSView(context: Context) -> NSScrollView {
+		let scrollView = NSScrollView()
+		scrollView.drawsBackground = false
+		scrollView.borderType = .noBorder
+		scrollView.hasVerticalScroller = false
+		scrollView.hasHorizontalScroller = false
+		scrollView.autohidesScrollers = true
+
+		let textStorage = NSTextStorage()
+		let layoutManager = NSLayoutManager()
+		textStorage.addLayoutManager(layoutManager)
+		let textContainer = NSTextContainer(
+			containerSize: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+		textContainer.widthTracksTextView = true
+		textContainer.lineFragmentPadding = 2
+		layoutManager.addTextContainer(textContainer)
+
+		let textView = ChatComposerTextView(
+			frame: NSRect(x: 0, y: 0, width: 400, height: 40),
+			textContainer: textContainer)
+		textView.delegate = context.coordinator
+		textView.isRichText = false
+		textView.importsGraphics = false
+		textView.allowsUndo = true
+		textView.isEditable = true
+		textView.isSelectable = true
+		textView.drawsBackground = false
+		textView.font = NSFont.preferredFont(forTextStyle: .body)
+		textView.textColor = .labelColor
+		textView.insertionPointColor = .labelColor
+		textView.textContainerInset = NSSize(width: 2, height: 2)
+		textView.isVerticallyResizable = true
+		textView.isHorizontallyResizable = false
+		textView.autoresizingMask = [.width]
+		textView.isAutomaticQuoteSubstitutionEnabled = false
+		textView.isAutomaticDashSubstitutionEnabled = false
+		textView.isAutomaticTextReplacementEnabled = false
+		textView.placeholderString = placeholder
+		textView.string = text
+		textView.setAccessibilityIdentifier("chat-composer")
+		textView.setAccessibilityLabel("Chat prompt")
+
+		let coordinator = context.coordinator
+		textView.onSubmit = { [weak coordinator] in
+			coordinator?.parent.onSubmit()
+		}
+		textView.onFocusChange = { [weak coordinator] focused in
+			Task { @MainActor in
+				guard let coordinator else { return }
+				if coordinator.parent.isFocused != focused {
+					coordinator.parent.isFocused = focused
+				}
+			}
+		}
+
+		scrollView.documentView = textView
+		return scrollView
+	}
+
+	func updateNSView(_ nsView: NSScrollView, context: Context) {
+		context.coordinator.parent = self
+		guard let textView = nsView.documentView as? ChatComposerTextView else { return }
+		textView.placeholderString = placeholder
+		if textView.string != text {
+			context.coordinator.isProgrammaticUpdate = true
+			textView.string = text
+			let end = (text as NSString).length
+			textView.setSelectedRange(NSRange(location: end, length: 0))
+			textView.needsDisplay = true
+			context.coordinator.isProgrammaticUpdate = false
+		}
+		if isFocused, let window = nsView.window, window.firstResponder !== textView {
+			Task { @MainActor in
+				if context.coordinator.parent.isFocused,
+					let win = textView.window,
+					win.firstResponder !== textView
+				{
+					win.makeFirstResponder(textView)
+				}
+			}
+		}
+	}
+
+	func sizeThatFits(
+		_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context
+	) -> CGSize {
+		guard let textView = nsView.documentView as? ChatComposerTextView,
+			let layoutManager = textView.layoutManager,
+			let textContainer = textView.textContainer
+		else {
+			return CGSize(width: proposal.width ?? 320, height: 42)
+		}
+		let font = textView.font ?? NSFont.preferredFont(forTextStyle: .body)
+		let lineHeight = layoutManager.defaultLineHeight(for: font)
+		let insetY = textView.textContainerInset.height * 2
+		let minHeight = ceil(lineHeight * 2 + insetY)
+		let maxHeight = ceil(lineHeight * 8 + insetY)
+
+		let width = max(proposal.width ?? nsView.bounds.width, 120)
+		let scrollerWidth =
+			nsView.hasVerticalScroller ? nsView.verticalScroller?.frame.width ?? 0 : 0
+		let contentWidth = max(width - scrollerWidth, 80)
+		if abs(textView.frame.width - contentWidth) > 0.5 {
+			textView.frame.size.width = contentWidth
+		}
+		textContainer.containerSize = NSSize(
+			width: contentWidth, height: CGFloat.greatestFiniteMagnitude)
+		layoutManager.ensureLayout(for: textContainer)
+
+		let usedRect = layoutManager.usedRect(for: textContainer)
+		let extraRect =
+			layoutManager.extraLineFragmentTextContainer != nil
+			? layoutManager.extraLineFragmentRect : .zero
+		let rawContentHeight = max(usedRect.maxY, extraRect.maxY) + insetY
+		let needsScroll = rawContentHeight > maxHeight + 1
+		if nsView.hasVerticalScroller != needsScroll {
+			nsView.hasVerticalScroller = needsScroll
+		}
+		let clampedHeight = min(max(ceil(rawContentHeight), minHeight), maxHeight)
+		return CGSize(width: proposal.width ?? width, height: clampedHeight)
+	}
+
+	@MainActor
+	final class Coordinator: NSObject, NSTextViewDelegate {
+		var parent: ChatComposerInput
+		var isProgrammaticUpdate = false
+
+		init(parent: ChatComposerInput) {
+			self.parent = parent
+		}
+
+		func textDidChange(_ notification: Notification) {
+			guard !isProgrammaticUpdate,
+				let textView = notification.object as? NSTextView
+			else { return }
+			if parent.text != textView.string {
+				parent.text = textView.string
+			}
 		}
 	}
 }

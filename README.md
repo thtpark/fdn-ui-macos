@@ -21,15 +21,18 @@ resources, navigate screens, update task filters, open prefilled native review
 sheets, execute typed mutations and run direct `agent-cli` commands when no
 dedicated UI control exists.
 
-Non-destructive commands (read-only shell commands such as `git status`,
-`git ls-remote`, `gh api` GETs, `curl` GETs, `ls`, `rg`, `jq`, and Foundation
-reads/UI actions) run automatically in both `AI` and `Manual` modes. Destructive
-or state-modifying shell commands (`rm`, `mv`, `git push`/`reset`, file
-redirections, mutating HTTP requests, package installs) and destructive
-Foundation actions (`fileDelete`, `runtimeReset`, `nativeRestart`, revoking
-devices/grants, cancelling/archiving tasks, clearing shared notes) pause and
-request explicit in-app Founder confirmation (`Allow & Run` / `Deny`) before
-executing. Every Foundation content write revalidates current Founder identity
+Non-destructive and reversible commands (read-only shell commands, builds/tests,
+creating new files/directories, reversible Git/GitHub operations such as
+`git add`/`commit`/`branch`/`switch`/`stash`/`push` and `gh pr`/`issue`
+creation/closing, and reversible Foundation reads/UI/write actions) run
+automatically without confirmation. Only irreversible destructive commands
+(`rm`/`unlink`, clobbering existing files without backup, `git reset --hard`,
+`git clean -f`, `git push --force`, `gh pr merge`/deletions, process kills) and
+irreversible Foundation actions (`fileDelete`, `runtimeReset`, `nativeRestart`,
+`device revoke`, `agent recover`, cancelling/archiving tasks, applying upgrades)
+pause and request explicit in-app Founder confirmation (`Allow & Run` / `Deny`)
+before executing. The chat composer supports `Enter` to send and `Shift+Enter`
+for newlines. Every Foundation content write revalidates current Founder identity
 and requires authoritative `Manual` mode, recording durable `ui_...` operation
 proposals in local owner-only storage for exact reconciliation. Protected
 human-only flows (`agent add`, `assistance open`, `share open`, `provider login`)

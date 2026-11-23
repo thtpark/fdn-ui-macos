@@ -307,46 +307,110 @@ final class FounderChatTests: XCTestCase {
     }
   #endif
 
-  func testShellCommandPolicyAllowsNonDestructiveCommandsAndFlagsDestructiveOrForbiddenOnes() throws
+  func
+    testShellCommandPolicyAllowsNonDestructiveAndReversibleCommandsAndFlagsDestructiveOrForbiddenOnes()
+    throws
   {
-    let nonDestructive: [String] = [
+    let existingFile = directory.appendingPathComponent("existing.txt")
+    try Data("important".utf8).write(to: existingFile)
+
+    let nonDestructiveOrReversible: [String] = [
       "git status",
       "git -C /Users/thpark/workspace/foundation/fdn log --oneline -n 5",
       "git ls-remote https://github.com/thtpark/fdn.git refs/heads/main",
+      "git add Sources/ && git restore --staged Sources/",
+      "git commit -m 'Reversible commit' && git revert HEAD",
+      "git checkout -b feature/reversible && git switch main",
+      "git branch feature/new && git branch -d feature/new",
+      "git stash push -m 'wip' && git stash pop",
+      "git reset --soft HEAD~1",
+      "git clean -nd",
+      "git push origin main",
       "gh api repos/thtpark/fdn/commits/main --jq .sha",
+      "gh api repos/thtpark/fdn/issues -f title=Test",
+      "gh api graphql -f query='query { viewer { login } }'",
       "gh pr list --repo thtpark/fdn --state open",
+      "gh pr create --title 'Fix' --body 'Details'",
+      "gh pr close 12 && gh pr reopen 12",
+      "gh repo archive owner/repo && gh repo unarchive owner/repo",
       "curl -s https://api.github.com/repos/thtpark/fdn/commits/main 2>/dev/null | jq -r .sha",
+      "curl -X POST https://example.com/api",
+      "curl -s https://example.com/file.tar.gz -o brand-new-archive.tar.gz",
       "ls -la && pwd && uname -m",
+      "echo $(whoami) && echo \"$(git rev-parse HEAD)\"",
+      "awk '$3 > 10 { print $1 }' existing.txt",
+      "mkdir -p scratch/sub && rmdir scratch/sub && touch scratch/empty.txt",
+      "mv file-a.txt file-b.txt",
+      "mv -n file-a.txt existing.txt",
+      "cp existing.txt copy-of-existing.txt",
+      "echo 'hello' > brand-new-out.txt",
+      "echo 'appended' >> existing.txt",
+      "sed -i.bak 's/old/new/g' existing.txt",
       "rg 'FounderChat' Sources",
-      "find . -maxdepth 2 -name '*.swift'",
+      "find . -maxdepth 2 -name '*.swift' -exec wc -l {} +",
+      "swift test --filter FounderChat",
+      "go test ./...",
+      "npm install && brew install jq",
+      "kill -0 12345",
       "gcloud compute instances list --project=agents-202609",
     ]
-    for cmd in nonDestructive {
+    for cmd in nonDestructiveOrReversible {
       XCTAssertEqual(
-        try ChatCommandPolicy.classifyShell(command: cmd), .nonDestructive,
-        "Expected nonDestructive for: \(cmd)")
+        try ChatCommandPolicy.classifyShell(command: cmd, directory: directory.path),
+        .nonDestructive,
+        "Expected nonDestructive for reversible/read command: \(cmd)")
     }
 
     let destructive: [String] = [
       "rm -rf /tmp/old-build",
-      "mv file-a.txt file-b.txt",
-      "git push origin main",
+      "unlink existing.txt",
+      "shred existing.txt",
+      "truncate -s 0 existing.txt",
+      "mv file-a.txt existing.txt",
+      "cp file-a.txt existing.txt",
+      "echo 'hello' > existing.txt",
+      "curl -s https://example.com/file.tar.gz -o existing.txt",
+      "curl -X DELETE https://example.com/api/items/1",
+      "sed -i '' 's/old/new/g' existing.txt",
+      "perl -pi -e 's/old/new/g' existing.txt",
       "git reset --hard HEAD~1",
+      "git clean -fd",
+      "git checkout -- existing.txt",
+      "git restore existing.txt",
+      "git switch --discard-changes main",
       "git branch -D feature/old",
+      "git tag -d v1.0.0",
+      "git stash drop",
+      "git stash clear",
+      "git push --force origin main",
+      "git push origin --delete feature/old",
+      "git reflog expire --expire=now --all",
       "gh pr merge 117 --merge",
-      "gh api repos/thtpark/fdn/issues -f title=Test",
-      "curl -X POST https://example.com/api",
-      "curl -s https://example.com/file.tar.gz -o /tmp/file.tar.gz",
-      "echo 'hello' > /tmp/out.txt",
-      "sed -i '' 's/old/new/g' file.txt",
+      "gh repo delete owner/repo",
+      "gh release delete v1.0.0",
+      "gh api -X DELETE repos/thtpark/fdn/issues/comments/1",
       "find . -name '*.tmp' -delete",
+      "find . -name '*.tmp' -exec rm {} +",
+      "fd . -x rm",
+      "ls | xargs rm",
+      "echo $(rm -rf /tmp/x)",
+      "bash -c 'rm -rf /tmp/x'",
       "kill -9 12345",
-      "echo $(whoami)",
+      "pkill -f worker",
+      "gcloud compute instances delete vm-1",
+      "docker system prune -f",
+      "kubectl delete pod worker-1",
+      "npm unpublish pkg@1.0.0",
+      "brew uninstall --zap some-cask",
+      "xcrun simctl erase all",
+      "defaults delete com.example.app",
     ]
     for cmd in destructive {
-      guard case .requiresConfirmation(let reason) = try ChatCommandPolicy.classifyShell(command: cmd)
+      guard
+        case .requiresConfirmation(let reason) = try ChatCommandPolicy.classifyShell(
+          command: cmd, directory: directory.path)
       else {
-        XCTFail("Expected requiresConfirmation for: \(cmd)")
+        XCTFail("Expected requiresConfirmation for destructive command: \(cmd)")
         continue
       }
       XCTAssertFalse(reason.isEmpty)
@@ -357,8 +421,12 @@ final class FounderChatTests: XCTestCase {
       "su - root",
       "vim README.md",
       "security find-generic-password -w -s secret",
+      "echo $(sudo id)",
     ] {
-      guard case .forbidden = try ChatCommandPolicy.classifyShell(command: forbidden) else {
+      guard
+        case .forbidden = try ChatCommandPolicy.classifyShell(
+          command: forbidden, directory: directory.path)
+      else {
         XCTFail("Expected forbidden for: \(forbidden)")
         continue
       }
@@ -370,5 +438,95 @@ final class FounderChatTests: XCTestCase {
     XCTAssertEqual(
       DirectCLICommand.equivalentReadQuery(arguments: ["guide", "show", "COMMANDS.md"]),
       ReadQuery(.guide, id: "COMMANDS.md"))
+  }
+
+  func testMutationAndCLIConfirmationPolicyNeverPromptsForReversibleChanges() {
+    let reversibleMutations: [Mutation] = [
+      Mutation(.workspaceDisable, target: "workspace_preview"),
+      Mutation(.workspaceEnable, target: "workspace_preview"),
+      Mutation(
+        .projectChange, target: PreviewIDs.project,
+        body: .object(["archived": .bool(true), "reason": .string("Reversible archive")]),
+        revision: 1),
+      Mutation(
+        .publicationChange, target: "publication_1",
+        body: .object(["archived": .bool(true), "reason": .string("Reversible archive")]),
+        revision: 1),
+      Mutation(
+        .noteSet,
+        body: .object([
+          "scope": .string("company"), "content": .string(""), "reason": .string("Clear"),
+        ]),
+        revision: 1),
+      Mutation(
+        .assistanceRevoke, target: "grant_1",
+        body: .object(["reason": .string("Revoke temporarily")]), revision: 1),
+      Mutation(
+        .sharingRevoke, target: "grant_1",
+        body: .object(["reason": .string("Revoke temporarily")]), revision: 1),
+      Mutation(
+        .sessionClose, target: "sess_1", body: .object(["action": .string("close")]), revision: 1),
+      Mutation(
+        .taskChange, target: PreviewIDs.task,
+        body: .object(["kind": .string("withdraw"), "reason": .string("Re-review")]), revision: 1),
+      Mutation(
+        .taskChange, target: PreviewIDs.task,
+        body: .object(["kind": .string("stop"), "reason": .string("Pause run")]), revision: 1),
+      Mutation(
+        .taskChange, target: PreviewIDs.task,
+        body: .object([
+          "kind": .string("status"), "status": .string("paused"), "reason": .string("Pause"),
+        ]),
+        revision: 1),
+      Mutation.cliCommand(arguments: ["workspace", "disable", "workspace_preview"]),
+      Mutation.cliCommand(arguments: ["service", "uninstall"]),
+      Mutation.cliCommand(
+        arguments: ["note", "set"],
+        input: .object(["scope": .string("company"), "content": .string("")])),
+    ]
+    for mutation in reversibleMutations {
+      XCTAssertEqual(
+        ChatCommandPolicy.classifyMutation(mutation), .nonDestructive,
+        "Expected reversible mutation \(mutation.kind) (\(mutation.body)) to run without confirmation"
+      )
+    }
+
+    let destructiveMutations: [Mutation] = [
+      Mutation(.fileDelete, target: "file_1"),
+      Mutation(
+        .runtimeReset, target: PreviewIDs.atlas, body: .object(["reason": .string("Reset")])),
+      Mutation(
+        .nativeRestart, target: PreviewIDs.atlas, body: .object(["reason": .string("Restart")])),
+      Mutation(
+        .taskChange, target: PreviewIDs.task,
+        body: .object(["kind": .string("archive"), "reason": .string("Permanent archive")]),
+        revision: 1),
+      Mutation(
+        .taskChange, target: PreviewIDs.task,
+        body: .object([
+          "kind": .string("status"), "status": .string("cancelled"), "reason": .string("Cancel"),
+        ]),
+        revision: 1),
+      Mutation(
+        .taskChange, target: PreviewIDs.task,
+        body: .object([
+          "kind": .string("status"), "status": .string("wont-do"), "reason": .string("Drop"),
+        ]),
+        revision: 1),
+      Mutation.cliCommand(
+        arguments: ["device", "revoke", "device_2"],
+        input: .object(["reason": .string("Lost laptop")])),
+      Mutation.cliCommand(arguments: ["agent", "recover", PreviewIDs.atlas]),
+      Mutation.cliCommand(arguments: ["upgrade", "apply"]),
+    ]
+    for mutation in destructiveMutations {
+      guard case .requiresConfirmation(let reason) = ChatCommandPolicy.classifyMutation(mutation)
+      else {
+        XCTFail(
+          "Expected confirmation for irreversible mutation \(mutation.kind) (\(mutation.body))")
+        continue
+      }
+      XCTAssertFalse(reason.isEmpty)
+    }
   }
 }

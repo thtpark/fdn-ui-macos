@@ -16,7 +16,8 @@ public struct ChatPendingConfirmation: Equatable, Identifiable, Sendable {
   public let reason: String
 
   public init(
-    id: String = "confirm_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+    id: String = "confirm_"
+      + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
     title: String,
     summary: String,
     commandPreview: String,
@@ -84,38 +85,46 @@ public enum ChatCommandPolicy {
     "rg", "ag",
   ]
 
-  private static let destructiveExecutables: [String: String] = [
-    "rm": "Deletes files or directories.",
-    "rmdir": "Removes directories.",
-    "unlink": "Deletes a file.",
-    "shred": "Overwrites and deletes files.",
-    "mv": "Moves or renames files on disk.",
-    "cp": "Copies or overwrites files on disk.",
-    "ditto": "Copies or overwrites files or bundles.",
-    "rsync": "Synchronizes or overwrites files.",
-    "mkdir": "Creates directories on disk.",
-    "touch": "Creates or updates files on disk.",
-    "ln": "Creates filesystem links.",
-    "chmod": "Changes file permissions.",
-    "chown": "Changes file ownership.",
-    "chgrp": "Changes file group ownership.",
-    "xattr": "Modifies extended file attributes.",
-    "kill": "Terminates a running process.",
+  private static let alwaysDestructiveExecutables: [String: String] = [
+    "rm": "Permanently deletes files or directories.",
+    "unlink": "Permanently deletes a file.",
+    "shred": "Overwrites and permanently deletes files.",
+    "srm": "Securely overwrites and deletes files.",
+    "truncate": "Truncates file contents irreversibly.",
+    "mkfs": "Formats a filesystem.",
+    "newfs": "Formats a filesystem.",
     "killall": "Terminates running processes by name.",
     "pkill": "Terminates matching running processes.",
-    "dd": "Writes raw blocks.",
-    "tee": "Writes command output to files.",
-    "truncate": "Truncates or resizes files.",
-    "mkfs": "Formats a filesystem.",
-    "diskutil": "Operates on system disks or volumes.",
-    "launchctl": "Modifies launchd services.",
-    "systemctl": "Modifies systemd services.",
     "reboot": "Reboots the computer.",
     "shutdown": "Shuts down the computer.",
     "halt": "Halts the computer.",
   ]
 
-  public static func classifyShell(command: String) throws -> ChatCommandRisk {
+  public static func classifyShell(command: String, directory: String? = nil) throws
+    -> ChatCommandRisk
+  {
+    try classifyShellInternal(
+      command: command,
+      baseDirectory: resolveInitialDirectory(directory),
+      depth: 0)
+  }
+
+  private static func resolveInitialDirectory(_ raw: String?) -> URL? {
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return home
+    }
+    guard !raw.contains("\0") else { return nil }
+    let expanded = (raw as NSString).expandingTildeInPath
+    if expanded.hasPrefix("/") {
+      return URL(fileURLWithPath: expanded, isDirectory: true).standardizedFileURL
+    }
+    return home.appendingPathComponent(expanded, isDirectory: true).standardizedFileURL
+  }
+
+  private static func classifyShellInternal(
+    command: String, baseDirectory: URL?, depth: Int
+  ) throws -> ChatCommandRisk {
     let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
       throw CLIFailure.invalid("Provide a nonempty shell command.")
@@ -123,20 +132,49 @@ public enum ChatCommandPolicy {
     guard trimmed.utf8.count <= 16_384, !trimmed.contains("\0") else {
       throw CLIFailure.invalid("Shell command must be bounded UTF-8 (up to 16 KiB) without NUL.")
     }
+    if depth > 8 {
+      return .requiresConfirmation("Uses deeply nested shell command substitution.")
+    }
 
     let parsed = try parseShellSegments(trimmed)
-    var confirmationReason: String?
-    if parsed.hasCommandSubstitution {
-      confirmationReason = "Uses shell command substitution ($() or backticks)."
-    } else if parsed.hasFileRedirection {
-      confirmationReason = "Redirects or writes output to a file."
-    }
-    if parsed.segments.isEmpty {
+    if parsed.segments.isEmpty && parsed.substitutions.isEmpty && parsed.truncatingRedirects.isEmpty
+    {
       throw CLIFailure.invalid("Provide a nonempty shell command.")
     }
 
+    var confirmationReason: String?
+
+    for sub in parsed.substitutions {
+      let subTrimmed = sub.trimmingCharacters(in: .whitespacesAndNewlines)
+      if subTrimmed.isEmpty { continue }
+      let subRisk = try classifyShellInternal(
+        command: subTrimmed, baseDirectory: baseDirectory, depth: depth + 1)
+      switch subRisk {
+      case .forbidden:
+        return subRisk
+      case .requiresConfirmation(let reason):
+        if confirmationReason == nil { confirmationReason = reason }
+      case .nonDestructive:
+        break
+      }
+    }
+
+    var currentDir = baseDirectory
     for segment in parsed.segments {
-      let risk = classifySegment(segment)
+      for redir in segment.truncatingRedirects {
+        if redir.forceClobber
+          || wouldOverwriteExistingFile(
+            rawPath: redir.target, isDynamic: redir.isDynamic, baseDirectory: currentDir)
+        {
+          if confirmationReason == nil {
+            confirmationReason =
+              "Overwrites existing file '\(redir.target.isEmpty ? "target" : redir.target)' via shell redirection."
+          }
+        }
+      }
+
+      let risk = try classifySegment(
+        segment.tokens, baseDirectory: currentDir, depth: depth)
       switch risk {
       case .forbidden:
         return risk
@@ -145,6 +183,8 @@ public enum ChatCommandPolicy {
       case .nonDestructive:
         break
       }
+
+      updateWorkingDirectory(&currentDir, for: segment.tokens)
     }
 
     if let confirmationReason {
@@ -156,41 +196,22 @@ public enum ChatCommandPolicy {
   public static func classifyMutation(_ mutation: Mutation) -> ChatCommandRisk {
     switch mutation.kind {
     case .fileDelete:
-      return .requiresConfirmation("Deletes a Foundation file and its stored content.")
+      return .requiresConfirmation("Permanently deletes a Foundation file and its stored content.")
     case .runtimeReset:
       return .requiresConfirmation(
         "Cancels active runtime work/sessions and resets the target agent runtime.")
     case .nativeRestart:
       return .requiresConfirmation(
         "Restarts native identity and worker services on the target computer.")
-    case .sessionClose:
-      return .requiresConfirmation("Closes an interactive session.")
-    case .assistanceRevoke:
-      return .requiresConfirmation("Revokes an active assistance grant.")
-    case .sharingRevoke:
-      return .requiresConfirmation("Revokes delegate terminal or screen sharing access.")
-    case .workspaceDisable:
-      return .requiresConfirmation("Disables an agent workspace binding.")
     case .taskChange:
       let changeKind = (mutation.body["kind"]?.string ?? "").lowercased()
       let status = (mutation.body["status"]?.string ?? "").lowercased()
-      if ["archive", "withdraw", "cancel", "wont-do", "stop"].contains(changeKind)
+      if ["archive", "cancel", "wont-do"].contains(changeKind)
         || ["cancelled", "wont-do"].contains(status)
         || mutation.body["archived"]?.boolean == true
       {
-        return .requiresConfirmation("Stops, withdraws, cancels, or archives a task.")
-      }
-      return .nonDestructive
-    case .projectChange:
-      if mutation.body["archived"]?.boolean == true {
-        return .requiresConfirmation("Archives a project.")
-      }
-      return .nonDestructive
-    case .noteSet:
-      let content = (mutation.body["content"]?.string ?? "").trimmingCharacters(
-        in: .whitespacesAndNewlines)
-      if content.isEmpty {
-        return .requiresConfirmation("Clears the shared note content.")
+        return .requiresConfirmation(
+          "Permanently closes or archives a task (cannot be reopened or unarchived).")
       }
       return .nonDestructive
     case .cliCommand:
@@ -207,40 +228,31 @@ public enum ChatCommandPolicy {
     let pair = second.isEmpty ? first : "\(first) \(second)"
     switch pair {
     case "device revoke":
-      return .requiresConfirmation("Revokes an enrolled Founder device and blocks its credentials.")
+      return .requiresConfirmation(
+        "Permanently revokes an enrolled Founder device and blocks its credentials.")
     case "agent reset":
       return .requiresConfirmation("Cancels active work/sessions and resets the agent runtime.")
     case "agent restart":
       return .requiresConfirmation("Restarts native identity and worker services on the agent.")
     case "agent recover":
-      return .requiresConfirmation("Rotates and recovers agent identity credentials.")
+      return .requiresConfirmation(
+        "Rotates agent identity credentials and permanently retires the prior generation.")
     case "file delete":
-      return .requiresConfirmation("Deletes a Foundation file.")
-    case "assistance revoke", "share revoke":
-      return .requiresConfirmation("Revokes an active sharing or assistance grant.")
-    case "workspace disable":
-      return .requiresConfirmation("Disables a workspace binding.")
+      return .requiresConfirmation("Permanently deletes a Foundation file.")
     case "upgrade apply", "software rollout", "software activate":
-      return .requiresConfirmation("Applies a software or upgrade change.")
-    case "service install", "service uninstall":
-      return .requiresConfirmation("Modifies host service registration.")
+      return .requiresConfirmation(
+        "Applies a Foundation software or schema upgrade that cannot be downgraded.")
     case "task change":
       if let obj = input {
         let kind = (obj["kind"]?.string ?? "").lowercased()
         let status = (obj["status"]?.string ?? "").lowercased()
-        if ["archive", "withdraw", "cancel", "wont-do", "stop"].contains(kind)
+        if ["archive", "cancel", "wont-do"].contains(kind)
           || ["cancelled", "wont-do"].contains(status)
           || obj["archived"]?.boolean == true
         {
-          return .requiresConfirmation("Stops, withdraws, cancels, or archives a task.")
+          return .requiresConfirmation(
+            "Permanently closes or archives a task (cannot be reopened or unarchived).")
         }
-      }
-      return .nonDestructive
-    case "note set":
-      if let obj = input,
-        (obj["content"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      {
-        return .requiresConfirmation("Clears shared note content.")
       }
       return .nonDestructive
     default:
@@ -260,38 +272,228 @@ public enum ChatCommandPolicy {
 
   // MARK: - Shell Parsing & Segment Classification
 
+  private struct RedirectTarget {
+    var target: String
+    var forceClobber: Bool
+    var isDynamic: Bool
+  }
+
+  private struct ParsedSegment {
+    var tokens: [String]
+    var truncatingRedirects: [RedirectTarget]
+  }
+
   private struct ParsedShell {
-    var segments: [[String]]
-    var hasCommandSubstitution: Bool
-    var hasFileRedirection: Bool
+    var segments: [ParsedSegment]
+    var substitutions: [String]
+    var truncatingRedirects: [RedirectTarget] {
+      segments.flatMap(\.truncatingRedirects)
+    }
   }
 
   private static func parseShellSegments(_ command: String) throws -> ParsedShell {
-    var segments: [[String]] = []
+    var segments: [ParsedSegment] = []
     var currentTokens: [String] = []
+    var currentRedirects: [RedirectTarget] = []
+    var substitutions: [String] = []
+    var pendingHeredocs: [(delimiter: String, stripTabs: Bool, quoted: Bool)] = []
     var current = ""
+    var hasQuotedToken = false
     var inSingleQuote = false
     var inDoubleQuote = false
     var escaped = false
-    var hasCommandSubstitution = false
-    var hasFileRedirection = false
 
     let chars = Array(command)
     var index = 0
 
     func flushToken() {
-      if !current.isEmpty {
+      if !current.isEmpty || hasQuotedToken {
         currentTokens.append(current)
         current = ""
+        hasQuotedToken = false
       }
     }
 
     func flushSegment() {
       flushToken()
-      if !currentTokens.isEmpty {
-        segments.append(currentTokens)
+      if !currentTokens.isEmpty || !currentRedirects.isEmpty {
+        segments.append(
+          ParsedSegment(tokens: currentTokens, truncatingRedirects: currentRedirects))
         currentTokens = []
+        currentRedirects = []
       }
+    }
+
+    func consumeCommandSubstitution(from dollarIndex: Int) throws -> Int {
+      // Called when chars[dollarIndex] == "$" && chars[dollarIndex + 1] == "("
+      if dollarIndex + 2 < chars.count && chars[dollarIndex + 2] == "(" {
+        // Arithmetic expansion $(( ... )) — scan balanced parens and extract nested substitutions
+        var i = dollarIndex + 3
+        var parenDepth = 2
+        while i < chars.count && parenDepth > 0 {
+          let c = chars[i]
+          if c == "\\" {
+            i += 2
+            continue
+          }
+          if c == "$" && i + 1 < chars.count && chars[i + 1] == "(" {
+            i = try consumeCommandSubstitution(from: i)
+            continue
+          }
+          if c == "`" {
+            i = try consumeBackticks(from: i)
+            continue
+          }
+          if c == "(" { parenDepth += 1 } else if c == ")" { parenDepth -= 1 }
+          i += 1
+        }
+        if parenDepth > 0 {
+          throw CLIFailure.invalid("Shell command has an unterminated arithmetic expansion.")
+        }
+        return i
+      }
+
+      var i = dollarIndex + 2
+      var parenDepth = 1
+      var subSingle = false
+      var subDouble = false
+      var subEscaped = false
+      var inner = ""
+      while i < chars.count && parenDepth > 0 {
+        let c = chars[i]
+        if subEscaped {
+          inner.append(c)
+          subEscaped = false
+          i += 1
+          continue
+        }
+        if subSingle {
+          if c == "'" { subSingle = false }
+          inner.append(c)
+          i += 1
+          continue
+        }
+        if subDouble {
+          if c == "\\" {
+            subEscaped = true
+          } else if c == "\"" {
+            subDouble = false
+          }
+          inner.append(c)
+          i += 1
+          continue
+        }
+        if c == "\\" {
+          subEscaped = true
+          inner.append(c)
+          i += 1
+          continue
+        }
+        if c == "'" {
+          subSingle = true
+          inner.append(c)
+          i += 1
+          continue
+        }
+        if c == "\"" {
+          subDouble = true
+          inner.append(c)
+          i += 1
+          continue
+        }
+        if c == "(" {
+          parenDepth += 1
+          inner.append(c)
+          i += 1
+          continue
+        }
+        if c == ")" {
+          parenDepth -= 1
+          if parenDepth == 0 {
+            i += 1
+            break
+          }
+          inner.append(c)
+          i += 1
+          continue
+        }
+        inner.append(c)
+        i += 1
+      }
+      if parenDepth > 0 {
+        throw CLIFailure.invalid("Shell command has an unterminated '$(' command substitution.")
+      }
+      substitutions.append(inner)
+      return i
+    }
+
+    func consumeBackticks(from tickIndex: Int) throws -> Int {
+      var i = tickIndex + 1
+      var inner = ""
+      var closed = false
+      while i < chars.count {
+        let c = chars[i]
+        if c == "\\" && i + 1 < chars.count {
+          let next = chars[i + 1]
+          if next == "`" || next == "\\" || next == "$" {
+            inner.append(next)
+            i += 2
+            continue
+          }
+        }
+        if c == "`" {
+          closed = true
+          i += 1
+          break
+        }
+        inner.append(c)
+        i += 1
+      }
+      if !closed {
+        throw CLIFailure.invalid("Shell command has an unterminated backtick substitution.")
+      }
+      substitutions.append(inner)
+      return i
+    }
+
+    func consumePendingHeredocs(from lineStart: Int) throws -> Int {
+      var i = lineStart
+      for heredoc in pendingHeredocs {
+        while i < chars.count {
+          let start = i
+          while i < chars.count && chars[i] != "\n" { i += 1 }
+          var line = String(chars[start..<i])
+          if i < chars.count && chars[i] == "\n" { i += 1 }
+          if heredoc.stripTabs {
+            while line.first == "\t" { line.removeFirst() }
+          }
+          if line == heredoc.delimiter { break }
+          if !heredoc.quoted {
+            let lineChars = Array(line)
+            var li = 0
+            while li < lineChars.count {
+              if lineChars[li] == "\\" {
+                li += 2
+                continue
+              }
+              if lineChars[li] == "$" && li + 1 < lineChars.count && lineChars[li + 1] == "(" {
+                // Scan substitutions inside unquoted heredoc line
+                let sub = try parseShellSegments("echo " + String(lineChars[li...]))
+                substitutions.append(contentsOf: sub.substitutions)
+                break
+              }
+              if lineChars[li] == "`" {
+                let sub = try parseShellSegments("echo " + String(lineChars[li...]))
+                substitutions.append(contentsOf: sub.substitutions)
+                break
+              }
+              li += 1
+            }
+          }
+        }
+      }
+      pendingHeredocs.removeAll()
+      return i
     }
 
     while index < chars.count {
@@ -314,18 +516,20 @@ public enum ChatCommandPolicy {
       if inDoubleQuote {
         if ch == "\\" {
           escaped = true
+          index += 1
         } else if ch == "\"" {
           inDoubleQuote = false
+          index += 1
         } else if ch == "`" {
-          hasCommandSubstitution = true
-          current.append(ch)
+          index = try consumeBackticks(from: index)
+          current.append("$(cmd)")
         } else if ch == "$" && index + 1 < chars.count && chars[index + 1] == "(" {
-          hasCommandSubstitution = true
-          current.append(ch)
+          index = try consumeCommandSubstitution(from: index)
+          current.append("$(cmd)")
         } else {
           current.append(ch)
+          index += 1
         }
-        index += 1
         continue
       }
 
@@ -335,27 +539,35 @@ public enum ChatCommandPolicy {
         index += 1
       case "'":
         inSingleQuote = true
+        hasQuotedToken = true
         index += 1
       case "\"":
         inDoubleQuote = true
+        hasQuotedToken = true
         index += 1
       case "`":
-        hasCommandSubstitution = true
-        current.append(ch)
-        index += 1
+        index = try consumeBackticks(from: index)
+        current.append("$(cmd)")
       case "$":
         if index + 1 < chars.count && chars[index + 1] == "(" {
-          hasCommandSubstitution = true
+          index = try consumeCommandSubstitution(from: index)
+          current.append("$(cmd)")
+        } else {
+          current.append(ch)
+          index += 1
         }
-        current.append(ch)
-        index += 1
       case "(", ")":
-        hasCommandSubstitution = true
         flushSegment()
         index += 1
-      case ";", "\n":
+      case ";":
         flushSegment()
         index += 1
+      case "\n":
+        flushSegment()
+        index += 1
+        if !pendingHeredocs.isEmpty {
+          index = try consumePendingHeredocs(from: index)
+        }
       case "|":
         if index + 1 < chars.count && chars[index + 1] == "|" {
           flushSegment()
@@ -369,41 +581,82 @@ public enum ChatCommandPolicy {
           flushSegment()
           index += 2
         } else if index + 1 < chars.count && chars[index + 1] == ">" {
-          let rest = String(chars[(index + 2)...]).trimmingCharacters(in: .whitespaces)
-          if !rest.hasPrefix("/dev/null") {
-            hasFileRedirection = true
-          }
           flushToken()
-          index += 2
-          index = skipWord(chars, from: index)
+          var next = index + 2
+          var isAppend = false
+          if next < chars.count && chars[next] == ">" {
+            isAppend = true
+            next += 1
+          }
+          let target = try readRedirectWord(chars, from: next, substitutions: &substitutions)
+          if !isAppend && target.word != "/dev/null" {
+            currentRedirects.append(
+              RedirectTarget(
+                target: target.word, forceClobber: false, isDynamic: target.isDynamic))
+          }
+          index = target.nextIndex
         } else {
-          hasCommandSubstitution = true
           flushSegment()
           index += 1
         }
       case ">":
         // Check preceding numeric fd token (e.g. "2" in "2>&1" or "2>/dev/null")
-        if current == "1" || current == "2" { current = "" } else { flushToken() }
+        if !hasQuotedToken && (current == "1" || current == "2") {
+          current = ""
+        } else {
+          flushToken()
+        }
         var next = index + 1
-        if next < chars.count && (chars[next] == ">" || chars[next] == "|") {
+        var isAppend = false
+        var forceClobber = false
+        if next < chars.count && chars[next] == ">" {
+          isAppend = true
+          next += 1
+        } else if next < chars.count && chars[next] == "|" {
+          forceClobber = true
           next += 1
         }
         if next < chars.count && chars[next] == "&" {
           next += 1
-          next = skipWord(chars, from: next)
-          index = next
+          let dup = try readRedirectWord(chars, from: next, substitutions: &substitutions)
+          index = dup.nextIndex
           continue
         }
-        let target = readNextWord(chars, from: next)
-        if target.word != "/dev/null" {
-          hasFileRedirection = true
+        let target = try readRedirectWord(chars, from: next, substitutions: &substitutions)
+        if !isAppend && target.word != "/dev/null" {
+          currentRedirects.append(
+            RedirectTarget(
+              target: target.word, forceClobber: forceClobber, isDynamic: target.isDynamic))
         }
         index = target.nextIndex
       case "<":
         flushToken()
         var next = index + 1
-        if next < chars.count && chars[next] == "<" { next += 1 }
-        index = skipWord(chars, from: next)
+        if next < chars.count && chars[next] == "<" {
+          next += 1
+          if next < chars.count && chars[next] == "<" {
+            // Here-string <<<
+            next += 1
+            let target = try readRedirectWord(chars, from: next, substitutions: &substitutions)
+            index = target.nextIndex
+          } else {
+            // Heredoc << or <<-
+            var stripTabs = false
+            if next < chars.count && chars[next] == "-" {
+              stripTabs = true
+              next += 1
+            }
+            let delim = readHeredocDelimiter(chars, from: next)
+            if !delim.word.isEmpty {
+              pendingHeredocs.append(
+                (delimiter: delim.word, stripTabs: stripTabs, quoted: delim.quoted))
+            }
+            index = delim.nextIndex
+          }
+        } else {
+          let target = try readRedirectWord(chars, from: next, substitutions: &substitutions)
+          index = target.nextIndex
+        }
       default:
         if ch.isWhitespace {
           flushToken()
@@ -418,35 +671,153 @@ public enum ChatCommandPolicy {
       throw CLIFailure.invalid("Shell command has an unterminated quote or trailing escape.")
     }
     flushSegment()
-    return ParsedShell(
-      segments: segments,
-      hasCommandSubstitution: hasCommandSubstitution,
-      hasFileRedirection: hasFileRedirection)
+    return ParsedShell(segments: segments, substitutions: substitutions)
   }
 
-  private static func skipWord(_ chars: [Character], from start: Int) -> Int {
-    readNextWord(chars, from: start).nextIndex
-  }
-
-  private static func readNextWord(_ chars: [Character], from start: Int) -> (
-    word: String, nextIndex: Int
+  private static func readHeredocDelimiter(_ chars: [Character], from start: Int) -> (
+    word: String, quoted: Bool, nextIndex: Int
   ) {
     var i = start
     while i < chars.count && chars[i].isWhitespace && chars[i] != "\n" { i += 1 }
     var word = ""
+    var quoted = false
     while i < chars.count && !chars[i].isWhitespace
       && ![";", "|", "&", ">", "<", "\n"].contains(chars[i])
     {
-      if chars[i] != "'" && chars[i] != "\"" { word.append(chars[i]) }
-      i += 1
+      if chars[i] == "'" {
+        quoted = true
+        i += 1
+        while i < chars.count && chars[i] != "'" {
+          word.append(chars[i])
+          i += 1
+        }
+        if i < chars.count { i += 1 }
+      } else if chars[i] == "\"" {
+        quoted = true
+        i += 1
+        while i < chars.count && chars[i] != "\"" {
+          if chars[i] == "\\" && i + 1 < chars.count { i += 1 }
+          word.append(chars[i])
+          i += 1
+        }
+        if i < chars.count { i += 1 }
+      } else if chars[i] == "\\" && i + 1 < chars.count {
+        quoted = true
+        word.append(chars[i + 1])
+        i += 2
+      } else {
+        word.append(chars[i])
+        i += 1
+      }
     }
-    return (word, i)
+    return (word, quoted, i)
   }
 
-  private static func classifySegment(_ rawTokens: [String]) -> ChatCommandRisk {
+  private static func readRedirectWord(
+    _ chars: [Character], from start: Int, substitutions: inout [String]
+  ) throws -> (word: String, isDynamic: Bool, nextIndex: Int) {
+    var i = start
+    while i < chars.count && chars[i].isWhitespace && chars[i] != "\n" { i += 1 }
+    var word = ""
+    var isDynamic = false
+    while i < chars.count && !chars[i].isWhitespace
+      && ![";", "|", "&", ">", "<", "(", ")", "\n"].contains(chars[i])
+    {
+      let ch = chars[i]
+      if ch == "'" {
+        i += 1
+        while i < chars.count && chars[i] != "'" {
+          word.append(chars[i])
+          i += 1
+        }
+        guard i < chars.count else {
+          throw CLIFailure.invalid("Shell command has an unterminated single quote.")
+        }
+        i += 1
+      } else if ch == "\"" {
+        i += 1
+        while i < chars.count && chars[i] != "\"" {
+          if chars[i] == "\\" && i + 1 < chars.count {
+            word.append(chars[i + 1])
+            i += 2
+          } else if chars[i] == "$" || chars[i] == "`" {
+            isDynamic = true
+            word.append(chars[i])
+            i += 1
+          } else {
+            word.append(chars[i])
+            i += 1
+          }
+        }
+        guard i < chars.count else {
+          throw CLIFailure.invalid("Shell command has an unterminated double quote.")
+        }
+        i += 1
+      } else if ch == "\\" && i + 1 < chars.count {
+        word.append(chars[i + 1])
+        i += 2
+      } else {
+        if ["$", "`", "*", "?", "["].contains(ch) {
+          isDynamic = true
+        }
+        word.append(ch)
+        i += 1
+      }
+    }
+    if word.isEmpty { isDynamic = true }
+    return (word, isDynamic, i)
+  }
+
+  private static func isDynamicPath(_ path: String) -> Bool {
+    path.isEmpty || path.contains("$") || path.contains("`") || path.contains("*")
+      || path.contains("?") || path.contains("[")
+  }
+
+  private static func resolvePath(_ rawPath: String, baseDirectory: URL?) -> URL? {
+    guard !isDynamicPath(rawPath), !rawPath.contains("\0") else { return nil }
+    let expanded = (rawPath as NSString).expandingTildeInPath
+    if expanded.hasPrefix("/") {
+      return URL(fileURLWithPath: expanded).standardizedFileURL
+    }
+    guard let baseDirectory else { return nil }
+    return baseDirectory.appendingPathComponent(expanded).standardizedFileURL
+  }
+
+  private static func wouldOverwriteExistingFile(
+    rawPath: String, isDynamic: Bool, baseDirectory: URL?
+  ) -> Bool {
+    if rawPath == "/dev/null" { return false }
+    if isDynamic || isDynamicPath(rawPath) { return true }
+    guard let resolved = resolvePath(rawPath, baseDirectory: baseDirectory) else {
+      return true
+    }
+    return FileManager.default.fileExists(atPath: resolved.path)
+  }
+
+  private static func updateWorkingDirectory(_ currentDir: inout URL?, for tokens: [String]) {
+    guard let first = tokens.first else { return }
+    if first == "cd" {
+      let nonFlag = tokens.dropFirst().filter { !$0.hasPrefix("-") }
+      guard let dest = nonFlag.first else {
+        currentDir = FileManager.default.homeDirectoryForCurrentUser
+        return
+      }
+      if dest == "-" || isDynamicPath(dest) {
+        currentDir = nil
+      } else {
+        currentDir = resolvePath(dest, baseDirectory: currentDir)
+      }
+    } else if first == "pushd" || first == "popd" {
+      currentDir = nil
+    }
+  }
+
+  private static func classifySegment(
+    _ rawTokens: [String], baseDirectory: URL?, depth: Int
+  ) throws -> ChatCommandRisk {
     var tokens = rawTokens[...]
     while let first = tokens.first {
-      if first == "env" {
+      if first == "env" || first == "time" || first == "nohup" {
         tokens = tokens.dropFirst()
         continue
       }
@@ -471,20 +842,30 @@ public enum ChatCommandPolicy {
       return .forbidden("Pass '-l 1' to 'top' on macOS so it exits cleanly without a TTY.")
     }
     if exe == "security" {
+      let sub = (args.first ?? "").lowercased()
       let joined = args.joined(separator: " ").lowercased()
+      if sub.hasPrefix("delete-") {
+        return .requiresConfirmation("Permanently deletes a keychain item or keychain.")
+      }
       if joined.contains("password") || joined.contains("dump-keychain")
         || joined.contains("export") || joined.contains("unlock-keychain")
       {
         return .forbidden("Keychain credential extraction is not permitted in chat.")
       }
+      return .nonDestructive
     }
-    if let reason = destructiveExecutables[exe] {
+    if let reason = alwaysDestructiveExecutables[exe] {
       return .requiresConfirmation(reason)
+    }
+    if exe.hasPrefix("mkfs.") || exe.hasPrefix("newfs_") {
+      return .requiresConfirmation("Formats a filesystem.")
     }
 
     if exe == "command" {
       if args.first == "-v" || args.first == "-V" { return .nonDestructive }
-      if !args.isEmpty { return classifySegment(args) }
+      if !args.isEmpty {
+        return try classifySegment(args, baseDirectory: baseDirectory, depth: depth)
+      }
       return .nonDestructive
     }
     if exe == "top" && args.contains("-l") { return .nonDestructive }
@@ -497,70 +878,197 @@ public enum ChatCommandPolicy {
       }
       return .nonDestructive
 
-    case "sort":
-      return args.contains(where: { $0 == "-o" || $0 == "--output" || $0.hasPrefix("-o") })
-        ? .requiresConfirmation("Writes sorted output to a file.") : .nonDestructive
-
-    case "sed":
-      return args.contains(where: {
-        $0 == "-i" || $0 == "--in-place" || ($0.hasPrefix("-i") && $0.count > 2)
-      })
-        ? .requiresConfirmation("Edits files in place with 'sed -i'.") : .nonDestructive
-
-    case "awk":
-      let joined = args.joined(separator: " ")
-      return (joined.contains("system(") || joined.contains(">"))
-        ? .requiresConfirmation("Awk script invokes external commands or file output.")
-        : .nonDestructive
-
-    case "find", "fd", "mdfind":
-      let mutatingFlags: Set<String> = [
-        "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
-      ]
-      if exe == "find" && args.contains(where: { mutatingFlags.contains($0) }) {
-        return .requiresConfirmation("'find' deletes files or executes subcommands.")
+    case "kill":
+      if args.first == "-0" || (args.count >= 2 && args[0] == "-s" && args[1] == "0") {
+        return .nonDestructive
       }
-      if exe == "fd" && args.contains(where: { ["-x", "--exec", "-X", "--exec-batch"].contains($0) })
-      {
-        return .requiresConfirmation("'fd' executes subcommands on matches.")
+      return .requiresConfirmation("Terminates a running process.")
+
+    case "mkdir", "rmdir", "touch", "chmod", "chown", "chgrp", "trash":
+      return .nonDestructive
+
+    case "mv", "cp", "ditto":
+      return classifyMoveOrCopy(exe: exe, args: args, baseDirectory: baseDirectory)
+
+    case "ln":
+      let forced = args.contains(where: {
+        $0 == "--force"
+          || ($0.hasPrefix("-") && !$0.hasPrefix("--") && ($0.contains("f") || $0.contains("F")))
+      })
+      guard forced else { return .nonDestructive }
+      let operands = positionalOperands(from: args)
+      if let dest = operands.last, operands.count >= 2 {
+        if let resolved = resolvePath(dest, baseDirectory: baseDirectory) {
+          var isDir: ObjCBool = false
+          if !FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir) {
+            return .nonDestructive
+          }
+          if let attrs = try? FileManager.default.attributesOfItem(atPath: resolved.path),
+            attrs[.type] as? FileAttributeType == .typeSymbolicLink
+          {
+            return .nonDestructive
+          }
+        }
+        return .requiresConfirmation("Overwrites existing destination '\(dest)' with 'ln -f'.")
       }
       return .nonDestructive
 
-    case "sysctl":
-      return args.contains(where: { $0 == "-w" || (!$0.hasPrefix("-") && $0.contains("=")) })
-        ? .requiresConfirmation("Modifies kernel sysctl parameters.") : .nonDestructive
+    case "rsync":
+      let deleteFlags: Set<String> = [
+        "--delete", "--del", "--delete-before", "--delete-during", "--delete-delay",
+        "--delete-after", "--delete-excluded", "--remove-source-files",
+      ]
+      if args.contains(where: { deleteFlags.contains($0) }) {
+        return .requiresConfirmation("'rsync' permanently deletes extraneous or source files.")
+      }
+      return .nonDestructive
+
+    case "tar":
+      if args.contains("--remove-files") {
+        return .requiresConfirmation("'tar --remove-files' deletes source files after archiving.")
+      }
+      return .nonDestructive
+
+    case "dd":
+      for arg in args where arg.hasPrefix("of=") {
+        let out = String(arg.dropFirst(3))
+        if out != "/dev/null" {
+          return .requiresConfirmation("Writes raw blocks to '\(out)' with 'dd'.")
+        }
+      }
+      return .nonDestructive
+
+    case "tee":
+      let isAppend = args.contains(where: {
+        $0 == "-a" || $0 == "--append"
+          || ($0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("a"))
+      })
+      if isAppend { return .nonDestructive }
+      for file in positionalOperands(from: args) where file != "/dev/null" {
+        if wouldOverwriteExistingFile(
+          rawPath: file, isDynamic: isDynamicPath(file), baseDirectory: baseDirectory)
+        {
+          return .requiresConfirmation("Overwrites existing file '\(file)' with 'tee'.")
+        }
+      }
+      return .nonDestructive
+
+    case "xattr":
+      let deletes = args.contains(where: {
+        ["-c", "--clear", "-d", "--delete"].contains($0)
+      })
+      return deletes
+        ? .requiresConfirmation("Deletes extended file attributes without backup.")
+        : .nonDestructive
+
+    case "diskutil":
+      return classifyDiskutil(args)
+
+    case "launchctl":
+      let sub = args.first ?? ""
+      if sub == "kill" || (sub == "kickstart" && args.contains("-k")) {
+        return .requiresConfirmation("Force-terminates a running launchd service.")
+      }
+      return .nonDestructive
+
+    case "systemctl":
+      let sub = args.first ?? ""
+      if ["kill", "clean", "reboot", "poweroff", "halt"].contains(sub) {
+        return .requiresConfirmation("Executes destructive systemd action 'systemctl \(sub)'.")
+      }
+      return .nonDestructive
+
+    case "crontab":
+      if args.contains(where: {
+        $0 == "-r" || ($0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("r"))
+      }) {
+        return .requiresConfirmation("Deletes the current user's crontab.")
+      }
+      return .nonDestructive
+
+    case "sort":
+      if let out = flagArgument(names: ["-o", "--output"], in: args),
+        wouldOverwriteExistingFile(
+          rawPath: out, isDynamic: isDynamicPath(out), baseDirectory: baseDirectory)
+      {
+        return .requiresConfirmation("Overwrites existing file '\(out)' with 'sort -o'.")
+      }
+      return .nonDestructive
+
+    case "sed":
+      return classifySed(args)
+
+    case "perl", "ruby":
+      if hasBackupFreeInPlaceFlag(args) {
+        return .requiresConfirmation("Overwrites files in place with '\(exe) -i' without a backup.")
+      }
+      return .nonDestructive
+
+    case "awk":
+      return classifyAwk(args, baseDirectory: baseDirectory, depth: depth)
+
+    case "find", "fd", "mdfind":
+      return try classifyFindOrFd(
+        exe: exe, args: args, baseDirectory: baseDirectory, depth: depth)
+
+    case "xargs":
+      return try classifyXargs(args, baseDirectory: baseDirectory, depth: depth)
+
+    case "sh", "bash", "zsh":
+      if let script = inlineShellScript(args) {
+        return try classifyShellInternal(
+          command: script, baseDirectory: baseDirectory, depth: depth + 1)
+      }
+      return .nonDestructive
+
+    case "python", "python3":
+      if let code = flagArgument(names: ["-c"], in: args),
+        containsDestructivePythonCall(code)
+      {
+        return .requiresConfirmation("Inline Python script invokes destructive deletion or kill.")
+      }
+      return .nonDestructive
+
+    case "node":
+      if let code = flagArgument(names: ["-e", "--eval"], in: args),
+        containsDestructiveNodeCall(code)
+      {
+        return .requiresConfirmation("Inline Node.js script invokes destructive deletion or kill.")
+      }
+      return .nonDestructive
 
     case "defaults":
       guard let sub = args.first else { return .nonDestructive }
-      return ["read", "read-type", "domains", "find", "help"].contains(sub)
-        ? .nonDestructive
-        : .requiresConfirmation("Modifies macOS user defaults.")
-
-    case "plutil":
-      return args.allSatisfy({ $0 == "-p" || $0 == "-lint" || !$0.hasPrefix("-") })
-        && (args.contains("-p") || args.contains("-lint"))
-        ? .nonDestructive
-        : .requiresConfirmation("Modifies or converts a property list file.")
+      if sub == "delete" {
+        return .requiresConfirmation("Deletes macOS user defaults keys or an entire domain.")
+      }
+      return .nonDestructive
 
     case "codesign":
-      let mutating = args.contains(where: {
-        ["-s", "--sign", "--remove-signature", "--force", "-f"].contains($0)
-      })
-      return mutating
-        ? .requiresConfirmation("Signs or modifies a code signature.") : .nonDestructive
+      if args.contains("--remove-signature") {
+        return .requiresConfirmation("Removes an existing code signature.")
+      }
+      return .nonDestructive
 
     case "lipo":
-      let readOnly = args.contains(where: {
-        ["-info", "-archs", "-detailed_info", "-verify_arch"].contains($0)
-      }) && !args.contains("-output") && !args.contains("-o")
-      return readOnly
-        ? .nonDestructive : .requiresConfirmation("Creates or modifies a Mach-O binary.")
+      if let out = flagArgument(names: ["-output", "-o"], in: args),
+        wouldOverwriteExistingFile(
+          rawPath: out, isDynamic: isDynamicPath(out), baseDirectory: baseDirectory)
+      {
+        return .requiresConfirmation("Overwrites existing binary '\(out)' with 'lipo'.")
+      }
+      return .nonDestructive
 
     case "openssl":
-      guard let sub = args.first else { return .nonDestructive }
-      let writesOut = args.contains("-out") || args.contains("-keyout")
-      return (!writesOut && ["version", "dgst", "x509", "verify", "s_client"].contains(sub))
-        ? .nonDestructive : .requiresConfirmation("Generates or writes cryptographic material.")
+      for flag in ["-out", "-keyout"] {
+        if let out = flagArgument(names: [flag], in: args),
+          wouldOverwriteExistingFile(
+            rawPath: out, isDynamic: isDynamicPath(out), baseDirectory: baseDirectory)
+        {
+          return .requiresConfirmation("Overwrites existing file '\(out)' with 'openssl'.")
+        }
+      }
+      return .nonDestructive
 
     case "git":
       return classifyGit(args)
@@ -569,70 +1077,51 @@ public enum ChatCommandPolicy {
       return classifyGH(args)
 
     case "curl":
-      return classifyCurl(args)
+      return classifyCurl(args, baseDirectory: baseDirectory)
 
     case "gcloud":
       return classifyGcloud(args)
 
-    case "go":
-      guard let sub = args.first else { return .nonDestructive }
-      if ["--help", "-h", "help", "version", "env", "list", "doc", "vet"].contains(sub) {
-        return .nonDestructive
-      }
-      return .requiresConfirmation("Runs 'go \(sub)' build/test/install command.")
+    case "docker", "podman":
+      return classifyContainerCLI(exe: exe, args: args)
 
-    case "swift":
-      guard let sub = args.first else { return .nonDestructive }
-      if ["--version", "-version", "--help", "-h", "help"].contains(sub) { return .nonDestructive }
-      if sub == "package", let pkgSub = args.dropFirst().first,
-        ["describe", "dump-package", "show-dependencies"].contains(pkgSub)
-      {
-        return .nonDestructive
+    case "kubectl":
+      let sub = args.first(where: { !$0.hasPrefix("-") }) ?? ""
+      if ["delete", "drain"].contains(sub) {
+        return .requiresConfirmation("Executes destructive Kubernetes command 'kubectl \(sub)'.")
       }
-      return .requiresConfirmation("Runs 'swift \(sub)' command.")
+      return .nonDestructive
 
-    case "xcodebuild":
-      if args.allSatisfy({ ["-version", "-showsdks", "-list", "-help", "-usage"].contains($0) })
-        && !args.isEmpty
-      {
-        return .nonDestructive
+    case "sqlite3", "psql", "mysql":
+      let upper = args.joined(separator: " ").uppercased()
+      if upper.contains("DROP ") || upper.contains("TRUNCATE ") || upper.contains("DELETE FROM ") {
+        return .requiresConfirmation("Executes destructive SQL statement via '\(exe)'.")
       }
-      return .requiresConfirmation("Runs an xcodebuild build, test, or archive action.")
+      return .nonDestructive
 
     case "xcrun":
-      guard let sub = args.first else { return .nonDestructive }
-      if ["--find", "-f", "--show-sdk-path", "--show-sdk-version", "--version", "--help"].contains(
-        sub)
-      {
-        return .nonDestructive
+      if args.first == "simctl" {
+        let simSub = args.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? ""
+        if ["erase", "delete"].contains(simSub) {
+          return .requiresConfirmation("Permanently erases or deletes Simulator devices.")
+        }
       }
-      if sub == "simctl", args.dropFirst().first == "list" {
-        return .nonDestructive
-      }
-      return .requiresConfirmation("Runs 'xcrun \(sub)' command.")
+      return .nonDestructive
 
-    case "node", "python", "python3", "ruby", "java", "javac", "rustc", "cargo", "npm", "pnpm",
-      "yarn", "pip", "pip3", "brew":
-      if args.count == 1 && ["--version", "-V", "-v", "version", "--help", "-h"].contains(args[0]) {
-        return .nonDestructive
+    case "brew":
+      if args.contains("--zap") {
+        return .requiresConfirmation(
+          "'brew --zap' permanently removes user preferences and support data.")
       }
-      if exe == "brew", let sub = args.first,
-        ["list", "ls", "info", "leaves", "config", "doctor", "search", "deps", "outdated"]
-          .contains(sub)
-      {
-        return .nonDestructive
+      return .nonDestructive
+
+    case "npm", "pnpm", "yarn":
+      let sub = args.first(where: { !$0.hasPrefix("-") }) ?? ""
+      if ["publish", "unpublish"].contains(sub) {
+        return .requiresConfirmation(
+          "'\(exe) \(sub)' permanently mutates published registry versions.")
       }
-      if ["npm", "pnpm", "yarn"].contains(exe), let sub = args.first,
-        ["list", "ls", "view", "info", "outdated", "why"].contains(sub)
-      {
-        return .nonDestructive
-      }
-      if ["pip", "pip3"].contains(exe), let sub = args.first,
-        ["list", "show", "freeze", "check"].contains(sub)
-      {
-        return .nonDestructive
-      }
-      return .requiresConfirmation("Executes '\(exe)' script or package manager command.")
+      return .nonDestructive
 
     case "agent-cli":
       var cleaned: [String] = []
@@ -653,13 +1142,36 @@ public enum ChatCommandPolicy {
         cleaned.append(tok)
         i += 1
       }
-      if (try? DirectCLICommand.classify(arguments: cleaned, hasInput: false)) == .read {
-        return .nonDestructive
+      if let classification = try? DirectCLICommand.classify(arguments: cleaned, hasInput: false) {
+        switch classification {
+        case .read:
+          return .nonDestructive
+        case .protectedUI(let message):
+          return .forbidden(message)
+        case .unsupported(let message):
+          return .forbidden(message)
+        case .write:
+          return classifyCLIWrite(arguments: cleaned, input: nil)
+        }
       }
-      return .requiresConfirmation("Executes state-changing 'agent-cli' command.")
+      return classifyCLIWrite(arguments: cleaned, input: nil)
 
     default:
-      return .requiresConfirmation("Executes external command '\(exe)'.")
+      let destructiveSubcommands: Set<String> = [
+        "delete", "destroy", "erase", "purge", "wipe", "drop", "shred",
+      ]
+      let destructiveFlags: Set<String> = [
+        "--delete", "--purge", "--destroy", "--erase", "--wipe", "--force-delete",
+      ]
+      if let firstSub = args.first(where: { !$0.hasPrefix("-") }),
+        destructiveSubcommands.contains(firstSub.lowercased())
+      {
+        return .requiresConfirmation("Executes destructive action '\(exe) \(firstSub)'.")
+      }
+      if args.contains(where: { destructiveFlags.contains($0.lowercased()) }) {
+        return .requiresConfirmation("Executes '\(exe)' with a destructive deletion flag.")
+      }
+      return .nonDestructive
     }
   }
 
@@ -668,6 +1180,331 @@ public enum ChatCommandPolicy {
     let name = token[..<eq]
     guard let first = name.first, first.isLetter || first == "_" else { return false }
     return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+  }
+
+  private static func positionalOperands(from args: [String]) -> [String] {
+    var operands: [String] = []
+    var afterDoubleDash = false
+    for tok in args {
+      if afterDoubleDash {
+        operands.append(tok)
+      } else if tok == "--" {
+        afterDoubleDash = true
+      } else if !tok.hasPrefix("-") || tok == "-" {
+        operands.append(tok)
+      }
+    }
+    return operands
+  }
+
+  private static func flagArgument(names: [String], in args: [String]) -> String? {
+    var i = 0
+    while i < args.count {
+      let tok = args[i]
+      if tok == "--" { break }
+      if names.contains(tok) {
+        return i + 1 < args.count ? args[i + 1] : ""
+      }
+      for name in names {
+        if name.hasPrefix("--") && tok.hasPrefix(name + "=") {
+          return String(tok.dropFirst(name.count + 1))
+        }
+        if !name.hasPrefix("--") && name.count == 2 && tok.hasPrefix(name) && tok.count > 2 {
+          return String(tok.dropFirst(2))
+        }
+      }
+      i += 1
+    }
+    return nil
+  }
+
+  private static func classifyMoveOrCopy(
+    exe: String, args: [String], baseDirectory: URL?
+  ) -> ChatCommandRisk {
+    // Check last effective clobber flag (-n / --no-clobber vs -f / --force)
+    var noClobber = false
+    for tok in args {
+      if tok == "--" { break }
+      if tok == "--no-clobber" {
+        noClobber = true
+      } else if tok == "--force" {
+        noClobber = false
+      } else if tok.hasPrefix("-") && !tok.hasPrefix("--") {
+        for ch in tok.dropFirst() {
+          if ch == "n" { noClobber = true } else if ch == "f" { noClobber = false }
+        }
+      }
+    }
+    if noClobber { return .nonDestructive }
+
+    var filteredArgs: [String] = []
+    var i = 0
+    while i < args.count {
+      let tok = args[i]
+      if tok == "--" {
+        filteredArgs.append(contentsOf: args[i...])
+        break
+      }
+      if ["-t", "--target-directory", "-S", "--suffix"].contains(tok) {
+        i += 2
+        continue
+      }
+      filteredArgs.append(tok)
+      i += 1
+    }
+    let operands = positionalOperands(from: filteredArgs)
+    guard operands.count >= 2, let dest = operands.last else {
+      return .nonDestructive
+    }
+    let sources = Array(operands.dropLast())
+
+    if isDynamicPath(dest) {
+      let forced = args.contains(where: {
+        $0 == "--force" || ($0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("f"))
+      })
+      return forced
+        ? .requiresConfirmation("'\(exe) -f' may overwrite existing files at '\(dest)'.")
+        : .nonDestructive
+    }
+
+    guard let destURL = resolvePath(dest, baseDirectory: baseDirectory) else {
+      return .requiresConfirmation("'\(exe)' may overwrite an existing file at '\(dest)'.")
+    }
+    var isDir: ObjCBool = false
+    let destExists = FileManager.default.fileExists(atPath: destURL.path, isDirectory: &isDir)
+    if !destExists {
+      return .nonDestructive
+    }
+    if !isDir.boolValue {
+      return .requiresConfirmation("Overwrites existing file '\(dest)' with '\(exe)'.")
+    }
+    // Destination is an existing directory: check whether any source basename already exists inside it.
+    for src in sources {
+      if isDynamicPath(src) {
+        let nonEmpty =
+          ((try? FileManager.default.contentsOfDirectory(atPath: destURL.path))?.isEmpty == false)
+        if nonEmpty {
+          return .requiresConfirmation(
+            "'\(exe)' with wildcard source may overwrite existing files inside '\(dest)'.")
+        }
+      } else {
+        let leaf = URL(fileURLWithPath: src).lastPathComponent
+        if !leaf.isEmpty && leaf != "." && leaf != ".." {
+          let targetInDir = destURL.appendingPathComponent(leaf)
+          if FileManager.default.fileExists(atPath: targetInDir.path) {
+            return .requiresConfirmation(
+              "Overwrites existing path '\(leaf)' inside '\(dest)' with '\(exe)'.")
+          }
+        }
+      }
+    }
+    return .nonDestructive
+  }
+
+  private static func classifyDiskutil(_ args: [String]) -> ChatCommandRisk {
+    let nonFlag = args.filter { !$0.hasPrefix("-") }
+    guard let first = nonFlag.first?.lowercased() else { return .nonDestructive }
+    let destructiveTop: Set<String> = [
+      "erasedisk", "erasevolume", "eraseoptical", "zerodisk", "randomdisk", "secureerase",
+      "partitiondisk", "reformat", "destroyraid",
+    ]
+    if destructiveTop.contains(first) {
+      return .requiresConfirmation("Erases or repartitions a disk or volume with 'diskutil'.")
+    }
+    if first == "apfs" || first == "cs" || first == "corestorage" || first == "appleStorage" {
+      let second = nonFlag.dropFirst().first?.lowercased() ?? ""
+      if second.hasPrefix("delete") || second.hasPrefix("erase") || second == "revert" {
+        return .requiresConfirmation(
+          "Deletes or erases an APFS/CoreStorage volume or container with 'diskutil'.")
+      }
+    }
+    return .nonDestructive
+  }
+
+  private static func classifySed(_ args: [String]) -> ChatCommandRisk {
+    var i = 0
+    while i < args.count {
+      let tok = args[i]
+      if tok == "--" { break }
+      if tok == "--in-place" || tok == "--in-place=" {
+        return .requiresConfirmation(
+          "Overwrites files in place with 'sed --in-place' without a backup.")
+      }
+      if tok.hasPrefix("--in-place=") {
+        // Nonempty backup suffix (e.g. --in-place=.bak) is reversible
+        return .nonDestructive
+      }
+      if tok == "-i" {
+        let next = i + 1 < args.count ? args[i + 1] : ""
+        let remainingAfterNext = args.count - (i + 2)
+        if !next.isEmpty && (next.hasPrefix(".") || next.hasPrefix("~") || next.hasPrefix("_"))
+          && remainingAfterNext >= 2
+        {
+          return .nonDestructive
+        }
+        return .requiresConfirmation("Overwrites files in place with 'sed -i' without a backup.")
+      }
+      if tok.hasPrefix("-") && !tok.hasPrefix("--") && tok.count > 2 {
+        // Check for -i<suffix> or combined flags ending with i
+        let chars = Array(tok.dropFirst())
+        if let idx = chars.firstIndex(of: "i") {
+          let suffix = String(chars[(idx + 1)...])
+          if suffix.isEmpty {
+            return .requiresConfirmation(
+              "Overwrites files in place with 'sed -i' without a backup.")
+          }
+          return .nonDestructive
+        }
+      }
+      i += 1
+    }
+    return .nonDestructive
+  }
+
+  private static func hasBackupFreeInPlaceFlag(_ args: [String]) -> Bool {
+    for tok in args {
+      if tok == "--" { break }
+      if tok == "-i" { return true }
+      if tok.hasPrefix("-") && !tok.hasPrefix("--") {
+        let chars = Array(tok.dropFirst())
+        if let idx = chars.firstIndex(of: "i") {
+          let suffix = String(chars[(idx + 1)...])
+          if suffix.isEmpty { return true }
+        }
+      }
+    }
+    return false
+  }
+
+  private static func classifyAwk(
+    _ args: [String], baseDirectory: URL?, depth: Int
+  ) -> ChatCommandRisk {
+    let joined = args.joined(separator: " ")
+    if joined.contains("system(") {
+      return .requiresConfirmation("Awk script invokes external shell commands via 'system()'.")
+    }
+    return .nonDestructive
+  }
+
+  private static func classifyFindOrFd(
+    exe: String, args: [String], baseDirectory: URL?, depth: Int
+  ) throws -> ChatCommandRisk {
+    if exe == "find" {
+      if args.contains("-delete") {
+        return .requiresConfirmation("'find -delete' permanently deletes matched files.")
+      }
+      var i = 0
+      while i < args.count {
+        let tok = args[i]
+        if ["-exec", "-execdir", "-ok", "-okdir"].contains(tok) {
+          var subTokens: [String] = []
+          var j = i + 1
+          while j < args.count && args[j] != ";" && args[j] != "+" {
+            subTokens.append(args[j])
+            j += 1
+          }
+          if !subTokens.isEmpty {
+            let subRisk = try classifySegment(
+              subTokens, baseDirectory: baseDirectory, depth: depth + 1)
+            if subRisk != .nonDestructive { return subRisk }
+          }
+          i = j + 1
+          continue
+        }
+        i += 1
+      }
+      return .nonDestructive
+    }
+    if exe == "fd" {
+      let execFlags: Set<String> = ["-x", "--exec", "-X", "--exec-batch"]
+      if let idx = args.firstIndex(where: { execFlags.contains($0) }) {
+        var subTokens: [String] = []
+        var j = idx + 1
+        while j < args.count && args[j] != ";" {
+          subTokens.append(args[j])
+          j += 1
+        }
+        if !subTokens.isEmpty {
+          return try classifySegment(subTokens, baseDirectory: baseDirectory, depth: depth + 1)
+        }
+      }
+    }
+    return .nonDestructive
+  }
+
+  private static func classifyXargs(
+    _ args: [String], baseDirectory: URL?, depth: Int
+  ) throws -> ChatCommandRisk {
+    var i = 0
+    let flagsWithArg: Set<String> = [
+      "-I", "-J", "-L", "-n", "-P", "-s", "-E", "-d", "--delimiter", "--max-args", "--max-procs",
+      "--replace",
+    ]
+    while i < args.count {
+      let tok = args[i]
+      if tok == "--" {
+        i += 1
+        break
+      }
+      if flagsWithArg.contains(tok) {
+        i += 2
+        continue
+      }
+      if tok.hasPrefix("-") {
+        i += 1
+        continue
+      }
+      break
+    }
+    guard i < args.count else { return .nonDestructive }
+    return try classifySegment(Array(args[i...]), baseDirectory: baseDirectory, depth: depth + 1)
+  }
+
+  private static func inlineShellScript(_ args: [String]) -> String? {
+    var i = 0
+    while i < args.count {
+      let tok = args[i]
+      if tok == "--" { break }
+      if tok == "-c" || (tok.hasPrefix("-") && !tok.hasPrefix("--") && tok.hasSuffix("c")) {
+        return i + 1 < args.count ? args[i + 1] : nil
+      }
+      i += 1
+    }
+    return nil
+  }
+
+  private static func containsDestructivePythonCall(_ code: String) -> Bool {
+    let patterns = [
+      "shutil.rmtree", "os.remove(", "os.unlink(", "os.removedirs(", ".unlink(", "os.kill(",
+      "os.killpg(", "signal.SIGKILL",
+    ]
+    return patterns.contains(where: { code.contains($0) })
+  }
+
+  private static func containsDestructiveNodeCall(_ code: String) -> Bool {
+    let patterns = [
+      "rmSync(", "unlinkSync(", "rmdirSync(", ".rm(", ".unlink(", "process.kill(",
+    ]
+    return patterns.contains(where: { code.contains($0) })
+  }
+
+  private static func classifyContainerCLI(exe: String, args: [String]) -> ChatCommandRisk {
+    let nonFlag = args.filter { !$0.hasPrefix("-") }
+    guard let first = nonFlag.first?.lowercased() else { return .nonDestructive }
+    let second = nonFlag.dropFirst().first?.lowercased() ?? ""
+    if ["rm", "rmi", "prune", "kill"].contains(first)
+      || ["rm", "prune", "kill"].contains(second)
+    {
+      return .requiresConfirmation(
+        "Deletes or terminates containers, images, or volumes with '\(exe)'.")
+    }
+    if (first == "compose" && second == "down") || first == "down" {
+      if args.contains("-v") || args.contains("--volumes") || args.contains("--rmi") {
+        return .requiresConfirmation(
+          "Removes persistent volumes or images with '\(exe) compose down'.")
+      }
+    }
+    return .nonDestructive
   }
 
   private static func classifyGit(_ args: [String]) -> ChatCommandRisk {
@@ -683,7 +1520,8 @@ public enum ChatCommandPolicy {
         continue
       }
       if tok.hasPrefix("--git-dir=") || tok.hasPrefix("--work-tree=")
-        || tok.hasPrefix("--namespace=") || ["--no-pager", "-P", "--paginate", "--bare"].contains(tok)
+        || tok.hasPrefix("--namespace=")
+        || ["--no-pager", "-P", "--paginate", "--bare"].contains(tok)
       {
         i += 1
         continue
@@ -698,81 +1536,131 @@ public enum ChatCommandPolicy {
     let rest = Array(args[(i + 1)...])
     if rest.contains("--help") || rest.contains("-h") { return .nonDestructive }
 
-    let readSubcommands: Set<String> = [
-      "status", "log", "diff", "show", "rev-parse", "ls-remote", "ls-files", "ls-tree",
-      "cat-file", "describe", "shortlog", "blame", "grep", "for-each-ref", "merge-base",
-      "rev-list", "check-ignore", "check-attr", "name-rev", "verify-commit", "verify-tag",
-      "count-objects", "fsck", "whatchanged", "cherry", "range-diff", "help", "version",
-    ]
-    if readSubcommands.contains(sub) { return .nonDestructive }
-
     switch sub {
-    case "branch":
-      let mutating: Set<String> = [
-        "-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy",
-        "-u", "--set-upstream-to", "--unset-upstream", "--edit-description", "-f", "--force",
-      ]
-      if rest.contains(where: { mutating.contains($0) || $0.hasPrefix("--set-upstream-to=") }) {
-        return .requiresConfirmation("Deletes, renames, or modifies a Git branch.")
+    case "reset":
+      if rest.contains("--hard") || rest.contains("--merge") {
+        return .requiresConfirmation(
+          "'git reset \(rest.contains("--hard") ? "--hard" : "--merge")' discards uncommitted working-tree changes irreversibly."
+        )
       }
-      if rest.isEmpty
-        || rest.contains(where: {
-          ["-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "-l", "--list",
-            "--show-current", "--contains", "--no-contains", "--merged", "--no-merged",
-          ].contains($0)
-        })
+      return .nonDestructive
+
+    case "clean":
+      if rest.contains("-n") || rest.contains("--dry-run")
+        || rest.contains(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("n") })
       {
         return .nonDestructive
       }
-      return .requiresConfirmation("Creates or modifies a Git branch.")
+      return .requiresConfirmation("'git clean' permanently deletes untracked files.")
+
+    case "checkout":
+      if rest.contains("-f") || rest.contains("--force") || rest.contains("--discard-changes") {
+        return .requiresConfirmation(
+          "'git checkout --force' discards uncommitted local changes irreversibly.")
+      }
+      if let dashIdx = rest.firstIndex(of: "--"), dashIdx + 1 < rest.count {
+        return .requiresConfirmation(
+          "'git checkout -- <paths>' overwrites uncommitted working-tree changes irreversibly.")
+      }
+      return .nonDestructive
+
+    case "switch":
+      if rest.contains("-f") || rest.contains("--force") || rest.contains("--discard-changes") {
+        return .requiresConfirmation(
+          "'git switch --discard-changes' discards uncommitted local changes irreversibly.")
+      }
+      return .nonDestructive
+
+    case "restore":
+      let hasStaged =
+        rest.contains("--staged") || rest.contains("-S")
+        || rest.contains(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("S") })
+      let hasWorktree =
+        rest.contains("--worktree") || rest.contains("-W")
+        || rest.contains(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("W") })
+      if hasStaged && !hasWorktree {
+        return .nonDestructive
+      }
+      return .requiresConfirmation(
+        "'git restore' discards uncommitted working-tree changes irreversibly.")
+
+    case "branch":
+      let forceDeleteOrMove =
+        rest.contains(where: {
+          $0 == "-D" || $0 == "-M"
+            || ($0.hasPrefix("-") && !$0.hasPrefix("--") && ($0.contains("D") || $0.contains("M")))
+        })
+        || ((rest.contains("-d") || rest.contains("--delete") || rest.contains("-m")
+          || rest.contains("--move"))
+          && (rest.contains("-f") || rest.contains("--force")))
+      if forceDeleteOrMove {
+        return .requiresConfirmation(
+          "Force-deletes an unmerged Git branch or overwrites an existing branch.")
+      }
+      return .nonDestructive
 
     case "tag":
-      if rest.isEmpty
-        || rest.contains(where: {
-          ["-l", "--list", "-v", "--verify", "--contains", "--no-contains", "--points-at"]
-            .contains($0)
-        })
-      {
-        return .nonDestructive
+      let deletesOrOverwrites = rest.contains(where: {
+        ["-d", "--delete", "-f", "--force"].contains($0)
+          || ($0.hasPrefix("-") && !$0.hasPrefix("--") && ($0.contains("d") || $0.contains("f")))
+      })
+      if deletesOrOverwrites {
+        return .requiresConfirmation("Deletes or overwrites an existing Git tag.")
       }
-      return .requiresConfirmation("Creates or deletes a Git tag.")
-
-    case "remote":
-      if rest.isEmpty
-        || ["-v", "--verbose"].contains(rest.first ?? "")
-        || ["show", "get-url"].contains(rest.first ?? "")
-      {
-        return .nonDestructive
-      }
-      return .requiresConfirmation("Modifies Git remote configuration.")
+      return .nonDestructive
 
     case "stash":
-      if ["list", "show"].contains(rest.first ?? "") { return .nonDestructive }
-      return .requiresConfirmation("Modifies the Git stash or working tree.")
+      let stashSub = rest.first ?? ""
+      if ["drop", "clear"].contains(stashSub) {
+        return .requiresConfirmation("'git stash \(stashSub)' permanently deletes stashed changes.")
+      }
+      return .nonDestructive
 
     case "worktree":
-      if rest.first == "list" { return .nonDestructive }
-      return .requiresConfirmation("Modifies Git worktrees.")
+      if rest.first == "remove"
+        && rest.contains(where: { $0 == "-f" || $0 == "--force" })
+      {
+        return .requiresConfirmation(
+          "'git worktree remove --force' discards uncommitted changes in the worktree.")
+      }
+      return .nonDestructive
 
-    case "submodule":
-      if rest.isEmpty || ["status", "summary"].contains(rest.first ?? "") {
+    case "push":
+      if rest.contains("-n") || rest.contains("--dry-run") {
         return .nonDestructive
       }
-      return .requiresConfirmation("Modifies Git submodules.")
+      let forceOrDelete = rest.contains(where: { tok in
+        [
+          "-f", "--force", "--force-with-lease", "--force-if-includes", "-d", "--delete",
+          "--mirror", "--prune",
+        ].contains(tok)
+          || tok.hasPrefix("--force-with-lease=")
+          || (tok.hasPrefix("+") && tok.count > 1 && !tok.hasPrefix("+-"))
+          || (tok.hasPrefix(":") && tok.count > 1)
+      })
+      if forceOrDelete {
+        return .requiresConfirmation(
+          "'git push' with force or delete overwrites or deletes remote refs.")
+      }
+      return .nonDestructive
 
     case "reflog":
-      if rest.isEmpty || rest.first == "show" { return .nonDestructive }
-      return .requiresConfirmation("Modifies Git reflog entries.")
+      if let refSub = rest.first, ["delete", "expire"].contains(refSub) {
+        return .requiresConfirmation("Permanently purges Git reflog recovery entries.")
+      }
+      return .nonDestructive
 
-    case "config":
-      let readFlags: Set<String> = [
-        "-l", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch",
-      ]
-      if rest.contains(where: { readFlags.contains($0) }) { return .nonDestructive }
-      return .requiresConfirmation("Modifies Git configuration.")
+    case "prune", "filter-branch", "filter-repo":
+      return .requiresConfirmation("'git \(sub)' permanently rewrites history or prunes objects.")
+
+    case "gc":
+      if rest.contains(where: { $0.hasPrefix("--prune=now") || $0.hasPrefix("--prune=all") }) {
+        return .requiresConfirmation("'git gc' immediately prunes unreachable Git objects.")
+      }
+      return .nonDestructive
 
     default:
-      return .requiresConfirmation("Executes mutating Git command 'git \(sub)'.")
+      return .nonDestructive
     }
   }
 
@@ -800,21 +1688,30 @@ public enum ChatCommandPolicy {
     let rest = Array(filtered.dropFirst())
     let sub = rest.first ?? ""
 
-    if group == "auth" && sub == "status" { return .nonDestructive }
-    if group == "search" { return .nonDestructive }
-    if [
-      "repo", "pr", "issue", "run", "release", "workflow", "gist", "label", "ruleset",
-    ].contains(group),
-      ["list", "view", "status", "checks", "diff", "check"].contains(sub)
+    if ["delete", "delete-asset"].contains(sub) {
+      return .requiresConfirmation("Permanently deletes a GitHub \(group) resource.")
+    }
+    if ["secret", "variable", "ssh-key", "gpg-key", "deploy-key"].contains(group)
+      && ["remove", "delete"].contains(sub)
     {
-      return .nonDestructive
+      return .requiresConfirmation("Permanently deletes a GitHub \(group).")
+    }
+    if group == "pr" && sub == "merge" {
+      return .requiresConfirmation("Merges a pull request (merges cannot be undone on GitHub).")
+    }
+    if group == "repo" && sub == "edit"
+      && rest.contains(where: { $0 == "public" || $0 == "--visibility=public" })
+    {
+      return .requiresConfirmation("Changes repository visibility to public.")
     }
     if group == "api" {
       var method = "GET"
+      var endpoint = ""
+      var bodyText = ""
       var idx = 0
       while idx < rest.count {
         let tok = rest[idx]
-        if (tok == "-X" || tok == "--method"), idx + 1 < rest.count {
+        if tok == "-X" || tok == "--method", idx + 1 < rest.count {
           method = rest[idx + 1].uppercased()
           idx += 2
           continue
@@ -829,20 +1726,42 @@ public enum ChatCommandPolicy {
           idx += 1
           continue
         }
-        if ["-f", "-F", "--field", "--raw-field", "--input"].contains(tok)
-          || tok.hasPrefix("--field=") || tok.hasPrefix("--raw-field=") || tok.hasPrefix("--input=")
-        {
-          return .requiresConfirmation("Sends request body fields via 'gh api' (mutating request).")
+        if ["-f", "-F", "--field", "--raw-field"].contains(tok), idx + 1 < rest.count {
+          bodyText += " " + rest[idx + 1]
+          idx += 2
+          continue
+        }
+        if tok.hasPrefix("--field=") || tok.hasPrefix("--raw-field=") {
+          bodyText += " " + tok
+          idx += 1
+          continue
+        }
+        if !tok.hasPrefix("-") && endpoint.isEmpty {
+          endpoint = tok
         }
         idx += 1
       }
-      if method == "GET" || method == "HEAD" { return .nonDestructive }
-      return .requiresConfirmation("Executes 'gh api' with HTTP \(method).")
+      if method == "DELETE" {
+        return .requiresConfirmation("Executes 'gh api' with HTTP DELETE.")
+      }
+      if endpoint.lowercased().hasSuffix("/merge") && method != "GET" {
+        return .requiresConfirmation("Merges a pull request or branch via 'gh api'.")
+      }
+      if endpoint == "graphql" {
+        let lower = bodyText.lowercased()
+        if lower.contains("mutation")
+          && (lower.contains("delete") || lower.contains("mergepullrequest")
+            || lower.contains("transferrepository"))
+        {
+          return .requiresConfirmation("Executes a destructive GraphQL mutation via 'gh api'.")
+        }
+      }
+      return .nonDestructive
     }
-    return .requiresConfirmation("Executes mutating GitHub CLI command 'gh \(group) \(sub)'.")
+    return .nonDestructive
   }
 
-  private static func classifyCurl(_ args: [String]) -> ChatCommandRisk {
+  private static func classifyCurl(_ args: [String], baseDirectory: URL?) -> ChatCommandRisk {
     if args.contains("--help") || args.contains("-h") || args.contains("--version")
       || args.contains("-V")
     {
@@ -852,7 +1771,7 @@ public enum ChatCommandPolicy {
     var i = 0
     while i < args.count {
       let tok = args[i]
-      if (tok == "-X" || tok == "--request"), i + 1 < args.count {
+      if tok == "-X" || tok == "--request", i + 1 < args.count {
         method = args[i + 1].uppercased()
         i += 2
         continue
@@ -867,41 +1786,30 @@ public enum ChatCommandPolicy {
         i += 1
         continue
       }
-      let writeOrBodyFlags: Set<String> = [
-        "-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode",
-        "--json", "-F", "--form", "--form-string", "-T", "--upload-file",
-        "-o", "-O", "--output", "--remote-name-all", "-K", "--config",
-      ]
-      if writeOrBodyFlags.contains(tok)
-        || writeOrBodyFlags.contains(where: { $0.hasPrefix("--") && tok.hasPrefix($0 + "=") })
-      {
-        return .requiresConfirmation("'curl' sends request data or writes files to disk.")
-      }
       i += 1
     }
-    if method == "GET" || method == "HEAD" { return .nonDestructive }
-    return .requiresConfirmation("Executes 'curl' with HTTP \(method).")
+    if method == "DELETE" {
+      return .requiresConfirmation("Executes 'curl' with HTTP DELETE.")
+    }
+    if let out = flagArgument(names: ["-o", "--output"], in: args),
+      wouldOverwriteExistingFile(
+        rawPath: out, isDynamic: isDynamicPath(out), baseDirectory: baseDirectory)
+    {
+      return .requiresConfirmation("Overwrites existing file '\(out)' with 'curl -o'.")
+    }
+    return .nonDestructive
   }
 
   private static func classifyGcloud(_ args: [String]) -> ChatCommandRisk {
     if args.contains("--help") || args.contains("-h") || args.contains("--version") {
       return .nonDestructive
     }
-    let nonFlag = args.filter { !$0.hasPrefix("-") }
-    guard let lastVerb = nonFlag.first(where: {
-      ["list", "describe", "info", "version", "get-value"].contains($0)
-    }) ?? nonFlag.last else {
-      return .nonDestructive
+    let nonFlag = args.filter { !$0.hasPrefix("-") }.map { $0.lowercased() }
+    let destructiveVerbs: Set<String> = ["delete", "destroy", "purge", "reset", "wipe"]
+    if let verb = nonFlag.first(where: { destructiveVerbs.contains($0) }) {
+      return .requiresConfirmation("Executes destructive Google Cloud command ('\(verb)').")
     }
-    if ["list", "describe", "info", "version", "get-value"].contains(lastVerb)
-      && !nonFlag.contains(where: {
-        ["create", "delete", "update", "reset", "stop", "start", "ssh", "scp", "deploy", "set"]
-          .contains($0)
-      })
-    {
-      return .nonDestructive
-    }
-    return .requiresConfirmation("Executes mutating Google Cloud command.")
+    return .nonDestructive
   }
 }
 
