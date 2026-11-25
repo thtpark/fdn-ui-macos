@@ -91,6 +91,9 @@ public final class AppModel {
       if !writing && !pendingReadIDs.isEmpty {
         Task { await acknowledgePendingMessageReads() }
       }
+      if oldValue != writing {
+        onBackgroundWorkChanged?(hasActiveBackgroundWork)
+      }
     }
   }
   public private(set) var feedback: AppNotice?
@@ -112,7 +115,20 @@ public final class AppModel {
   public private(set) var chatProviders: [ChatProviderOption] = []
   public var selectedChatProvider = "copilot"
   public var selectedChatModel = ""
-  public private(set) var chatBusy = false
+  public private(set) var chatBusy = false {
+    didSet {
+      if oldValue != chatBusy {
+        onBackgroundWorkChanged?(hasActiveBackgroundWork)
+      }
+    }
+  }
+  public var sceneForeground = true {
+    didSet {
+      if !sceneForeground { pendingReadIDs.removeAll() }
+    }
+  }
+  @ObservationIgnored public var onBackgroundWorkChanged: (@MainActor (Bool) -> Void)?
+  public var hasActiveBackgroundWork: Bool { chatBusy || writing }
   public private(set) var chatLoadingProviders = false
   public var chatError: String?
   public private(set) var pendingChatConfirmation: ChatPendingConfirmation?
@@ -801,6 +817,16 @@ public final class AppModel {
     return true
   }
 
+  @discardableResult public func flushDrafts() async -> Bool {
+    do {
+      try await draftFlusher?()
+      return true
+    } catch {
+      notice = "The current draft could not be saved: \(error.localizedDescription)"
+      return false
+    }
+  }
+
   public func setVisible(_ value: Bool) {
     guard visible != value else { return }
     visible = value
@@ -809,7 +835,7 @@ public final class AppModel {
   }
 
   public func acknowledgeDisplayedMessage(_ message: JSONValue) async {
-    guard visible, connected, observingReady, let actor, let id = message.id,
+    guard sceneForeground, visible, connected, observingReady, let actor, let id = message.id,
       message["recipient_id"]?.string == actor.id,
       message["kind"]?.string != "agent-operation", message["agent_operation"] == nil,
       (message["read_at"]?.integer ?? 0) <= 0, !attemptedReadIDs.contains(id)
@@ -823,7 +849,8 @@ public final class AppModel {
     acknowledgingMessageReads = true
     defer { acknowledgingMessageReads = false }
     let token = session
-    while visible, connected, observingReady, session == token, !writing, !Task.isCancelled,
+    while sceneForeground, visible, connected, observingReady, session == token, !writing,
+      !Task.isCancelled,
       let id = pendingReadIDs.first
     {
       pendingReadIDs.remove(id)
@@ -1883,6 +1910,11 @@ extension AppModel {
       ) { liveTurn in
         guard self.session == token else { return }
         self.applyTurnUpdate(liveTurn, to: conversationID)
+        if !self.sceneForeground,
+          let snapshot = self.chats.first(where: { $0.id == conversationID })
+        {
+          Task { try? await self.privateStore.saveChat(snapshot) }
+        }
       }
       guard self.session == token else { return }
       self.applyTurnUpdate(finishedTurn, to: conversationID)

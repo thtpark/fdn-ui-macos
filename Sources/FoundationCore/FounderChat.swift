@@ -311,13 +311,145 @@ public enum DirectCLICommand {
   }
 }
 
+public struct ChatModelContextWindow: Equatable, Sendable {
+  public let maxContextTokens: Int
+  public let targetPromptBytes: Int
+  public let maxPromptBytes: Int
+  public let maxOutputTokens: Int
+
+  public init(
+    maxContextTokens: Int,
+    targetPromptBytes: Int? = nil,
+    maxPromptBytes: Int? = nil,
+    maxOutputTokens: Int = 16_384
+  ) {
+    self.maxContextTokens = maxContextTokens
+    let computedTarget = targetPromptBytes ?? max(maxContextTokens * 4, 512 * 1024)
+    self.targetPromptBytes = computedTarget
+    self.maxPromptBytes = maxPromptBytes ?? max(computedTarget, 4 * 1024 * 1024)
+    self.maxOutputTokens = maxOutputTokens
+  }
+
+  private static let copilotLongContextModels: Set<String> = [
+    "claude-fable-5", "claude-fable-5.1", "claude-haiku-5.5", "claude-opus-5.5",
+    "claude-sonnet-5.5", "gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon",
+    "gemini-4-neon", "gpt-5.6-sol", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol",
+    "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "grok-4.6", "grok-4.7",
+  ]
+
+  public static func supportsCopilotLongContextTier(model: String) -> Bool {
+    let normalized = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !normalized.isEmpty else { return false }
+    let leaf = normalized.split(separator: "/").last.map(String.init) ?? normalized
+    return copilotLongContextModels.contains(leaf)
+  }
+
+  public static func resolve(providerID: String, model: String) -> ChatModelContextWindow {
+    let provider = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let rawModel = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let leaf = rawModel.split(separator: "/").last.map(String.init) ?? rawModel
+
+    if provider == "gemini" || provider == "antigravity" || leaf.contains("gemini") {
+      if leaf.contains("1.5-pro") {
+        return ChatModelContextWindow(
+          maxContextTokens: 2_097_152,
+          targetPromptBytes: 8 * 1024 * 1024,
+          maxPromptBytes: 8 * 1024 * 1024,
+          maxOutputTokens: 8_192)
+      }
+      let outputTokens = (leaf.contains("2.0") || leaf.contains("1.5")) ? 8_192 : 65_536
+      return ChatModelContextWindow(
+        maxContextTokens: 1_048_576,
+        targetPromptBytes: 4 * 1024 * 1024,
+        maxPromptBytes: 8 * 1024 * 1024,
+        maxOutputTokens: outputTokens)
+    }
+
+    if supportsCopilotLongContextTier(model: leaf) || leaf.contains("grok-4") {
+      return ChatModelContextWindow(
+        maxContextTokens: 1_000_000,
+        targetPromptBytes: 4 * 1024 * 1024,
+        maxPromptBytes: 8 * 1024 * 1024,
+        maxOutputTokens: 32_768)
+    }
+
+    if provider == "anthropic" || leaf.contains("claude") {
+      let is1M =
+        leaf.contains("opus-4-6") || leaf.contains("sonnet-4-6") || leaf.contains("-5")
+        || leaf.contains("fable")
+      let outputTokens = leaf.contains("3-5-haiku") ? 8_192 : 16_384
+      return ChatModelContextWindow(
+        maxContextTokens: is1M ? 1_000_000 : 200_000,
+        targetPromptBytes: is1M ? 4 * 1024 * 1024 : 800 * 1024,
+        maxPromptBytes: 4 * 1024 * 1024,
+        maxOutputTokens: outputTokens)
+    }
+
+    if provider == "local" || leaf.contains("qwen") {
+      let physicalGiB = Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024))
+      let tokens: Int
+      switch physicalGiB {
+      case 128...: tokens = 262_144
+      case 64..<128: tokens = 131_072
+      case 36..<64: tokens = 65_536
+      default: tokens = 32_768
+      }
+      return ChatModelContextWindow(
+        maxContextTokens: tokens,
+        targetPromptBytes: tokens * 4,
+        maxPromptBytes: 4 * 1024 * 1024,
+        maxOutputTokens: 16_384)
+    }
+
+    if leaf.contains("gpt-4.1") || leaf.contains("gpt-5.6") || leaf.contains("gpt-6") {
+      return ChatModelContextWindow(
+        maxContextTokens: 1_047_576,
+        targetPromptBytes: 4 * 1024 * 1024,
+        maxPromptBytes: 8 * 1024 * 1024,
+        maxOutputTokens: 32_768)
+    }
+    if leaf.contains("gpt-5") {
+      return ChatModelContextWindow(
+        maxContextTokens: 400_000,
+        targetPromptBytes: 1_600_000,
+        maxPromptBytes: 4 * 1024 * 1024,
+        maxOutputTokens: 32_768)
+    }
+    if leaf.hasPrefix("o1") || leaf.hasPrefix("o3") || leaf.hasPrefix("o4") {
+      return ChatModelContextWindow(
+        maxContextTokens: 200_000,
+        targetPromptBytes: 800 * 1024,
+        maxPromptBytes: 4 * 1024 * 1024,
+        maxOutputTokens: 32_768)
+    }
+    if leaf.contains("gpt-4o") {
+      return ChatModelContextWindow(
+        maxContextTokens: 128_000,
+        targetPromptBytes: 512 * 1024,
+        maxPromptBytes: 4 * 1024 * 1024,
+        maxOutputTokens: 16_384)
+    }
+
+    return ChatModelContextWindow(
+      maxContextTokens: 1_048_576,
+      targetPromptBytes: 4 * 1024 * 1024,
+      maxPromptBytes: 8 * 1024 * 1024,
+      maxOutputTokens: 32_768)
+  }
+}
+
 public enum ChatRedactor {
   private static let protectedKeys: Set<String> = [
     "private_key", "password", "passphrase", "token", "access_token", "refresh_token",
     "cookie", "authorization", "secret", "bootstrap_url", "api_key",
   ]
 
-  public static func sanitize(_ value: JSONValue, depth: Int = 0) -> JSONValue {
+  public static func sanitize(
+    _ value: JSONValue,
+    depth: Int = 0,
+    maxArrayItems: Int = 250,
+    maxStringBytes: Int = 65_536
+  ) -> JSONValue {
     if depth > 12 { return .string("[truncated depth]") }
     switch value {
     case .object(let fields):
@@ -326,20 +458,25 @@ public enum ChatRedactor {
         if protectedKeys.contains(key.lowercased()) {
           cleaned[key] = .string("[REDACTED]")
         } else {
-          cleaned[key] = sanitize(child, depth: depth + 1)
+          cleaned[key] = sanitize(
+            child, depth: depth + 1, maxArrayItems: maxArrayItems, maxStringBytes: maxStringBytes)
         }
       }
       return .object(cleaned)
     case .array(let items):
-      let limit = 60
-      var mapped = items.prefix(limit).map { sanitize($0, depth: depth + 1) }
+      let limit = max(1, maxArrayItems)
+      var mapped = items.prefix(limit).map {
+        sanitize($0, depth: depth + 1, maxArrayItems: maxArrayItems, maxStringBytes: maxStringBytes)
+      }
       if items.count > limit {
         mapped.append(.string("[\(items.count - limit) additional items omitted]"))
       }
       return .array(mapped)
     case .string(let text):
-      if text.utf8.count > 8192 {
-        let prefix = String(text.prefix(4096))
+      let byteLimit = max(256, maxStringBytes)
+      if text.utf8.count > byteLimit {
+        let prefixChars = max(128, byteLimit / 2)
+        let prefix = String(text.prefix(prefixChars))
         return .string(prefix + "\n...[truncated \(text.utf8.count) UTF-8 bytes]")
       }
       return .string(text)
@@ -611,9 +748,9 @@ public struct UnsupportedPlatformChatModelClient: ChatModelClient {
 
 public enum CopilotEventParser {
   public static func parseFinalResponse(_ output: Data) throws -> String {
-    guard output.count <= 2 * 1024 * 1024 else {
+    guard output.count <= 16 * 1024 * 1024 else {
       throw CLIFailure(
-        code: "provider-failed", message: "Copilot machine output exceeded the 2 MiB event limit.")
+        code: "provider-failed", message: "Copilot machine output exceeded the 16 MiB event limit.")
     }
     let text = String(decoding: output, as: UTF8.self)
     var response = ""
@@ -702,9 +839,9 @@ public enum CopilotEventParser {
       throw CLIFailure(
         code: "provider-failed", message: "Copilot did not finish in a final-answer phase.")
     }
-    guard response.utf8.count <= 262_144 else {
+    guard response.utf8.count <= 2 * 1024 * 1024 else {
       throw CLIFailure(
-        code: "provider-failed", message: "Copilot final response exceeds its 256 KiB size limit.")
+        code: "provider-failed", message: "Copilot final response exceeds its 2 MiB size limit.")
     }
     return response
   }
@@ -771,7 +908,7 @@ public enum CopilotEventParser {
         && (provider.path.hasPrefix("http://127.0.0.1:")
           || provider.path.hasPrefix("http://localhost:"))
       guard provider.ready,
-        (provider.path.hasPrefix("/") || validLocalHTTP),
+        provider.path.hasPrefix("/") || validLocalHTTP,
         !provider.path.contains("\0")
       else {
         throw CLIFailure(
@@ -785,9 +922,12 @@ public enum CopilotEventParser {
       else {
         throw CLIFailure.invalid("Choose a valid model identifier.")
       }
+      let contextWindow = ChatModelContextWindow.resolve(providerID: provider.id, model: model)
       let promptData = Data(prompt.utf8)
-      guard promptData.count <= 512 * 1024 else {
-        throw CLIFailure.invalid("The chat prompt exceeded the 512 KiB safety budget.")
+      guard promptData.count <= contextWindow.maxPromptBytes else {
+        throw CLIFailure.invalid(
+          "The chat prompt exceeded the \(contextWindow.maxPromptBytes / (1024 * 1024)) MiB context limit for \(provider.displayName)."
+        )
       }
 
       if provider.id == "local" {
@@ -797,6 +937,8 @@ public enum CopilotEventParser {
           throw CLIFailure.invalid("Local Ollama loopback endpoint is invalid.")
         }
         let chosenModel = model.isEmpty ? (provider.models.first ?? "qwen3.8:27b-q8_0") : model
+        let resolvedNumCtx = await Self.resolveLocalContextTokens(
+          baseURL: baseURL, model: chosenModel, fallback: contextWindow.maxContextTokens)
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.timeoutInterval = TimeInterval(timeout)
@@ -805,6 +947,10 @@ public enum CopilotEventParser {
           "model": .string(chosenModel),
           "stream": .bool(false),
           "format": .string("json"),
+          "options": .object([
+            "num_ctx": .integer(Int64(resolvedNumCtx)),
+            "temperature": .number(0.1),
+          ]),
           "messages": .array([
             .object(["role": .string("user"), "content": .string(prompt)])
           ]),
@@ -844,7 +990,15 @@ public enum CopilotEventParser {
           "--no-ask-user", "--no-auto-update",
           "--output-format", "json", "--stream", "off", "--log-level", "none",
         ]
-        if !model.isEmpty { args += ["--model", model] }
+        if !model.isEmpty {
+          args += ["--model", model]
+          if ChatModelContextWindow.supportsCopilotLongContextTier(model: model),
+            await Self.copilotSupportsContextFlag(
+              executable: provider.path, directory: invocationDir)
+          {
+            args += ["--context", "long_context"]
+          }
+        }
         let output = try await ProviderSubprocess.run(
           executable: provider.path, arguments: args, directory: invocationDir,
           input: promptData, timeout: timeout)
@@ -889,9 +1043,9 @@ public enum CopilotEventParser {
             message: "Codex exited with status \(output.exitStatus).")
         }
         let replyData = try Data(contentsOf: replyFile)
-        guard replyData.count <= 262_144 else {
+        guard replyData.count <= 2 * 1024 * 1024 else {
           throw CLIFailure(
-            code: "provider-failed", message: "Codex response exceeded the 256 KiB limit.")
+            code: "provider-failed", message: "Codex response exceeded the 2 MiB limit.")
         }
         let text = String(decoding: replyData, as: UTF8.self).trimmingCharacters(
           in: .whitespacesAndNewlines)
@@ -908,6 +1062,56 @@ public enum CopilotEventParser {
       default:
         throw CLIFailure.invalid("Unsupported chat provider '\(provider.id)'.")
       }
+    }
+
+    private static let capabilityLock = NSLock()
+    nonisolated(unsafe) private static var copilotContextFlagCache: [String: Bool] = [:]
+
+    private static func copilotSupportsContextFlag(executable: String, directory: URL) async -> Bool
+    {
+      if let cached = capabilityLock.withLock({ copilotContextFlagCache[executable] }) {
+        return cached
+      }
+      guard
+        let output = try? await ProviderSubprocess.run(
+          executable: executable, arguments: ["--help"], directory: directory, input: Data(),
+          timeout: 5),
+        output.exitStatus == 0
+      else {
+        return false
+      }
+      let supported = String(decoding: output.stdout, as: UTF8.self).contains("--context")
+      capabilityLock.withLock { copilotContextFlagCache[executable] = supported }
+      return supported
+    }
+
+    private static func resolveLocalContextTokens(
+      baseURL: String, model: String, fallback: Int
+    ) async -> Int {
+      guard let showURL = URL(string: baseURL + "/api/show") else { return fallback }
+      var req = URLRequest(url: showURL)
+      req.httpMethod = "POST"
+      req.timeoutInterval = 3
+      req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      guard let body = try? JSONValue.object(["model": .string(model)]).encoded() else {
+        return fallback
+      }
+      req.httpBody = body
+      guard let (data, response) = try? await URLSession.shared.data(for: req),
+        let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+        let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+        let info = parsed["model_info"]?.object
+      else {
+        return fallback
+      }
+      var advertised = 0
+      for (key, value) in info where key.hasSuffix(".context_length") {
+        if let n = value.integer, n > 0 {
+          advertised = max(advertised, Int(n))
+        }
+      }
+      guard advertised > 0 else { return fallback }
+      return min(advertised, fallback)
     }
 
     private static func ensurePrivateDirectory(_ directory: URL) throws {
@@ -1062,13 +1266,13 @@ public enum CopilotEventParser {
       }
       if isErr {
         stderrBytes += chunk.count
-        if stderrBytes > 262_144 {
+        if stderrBytes > 1_048_576 {
           limitError = CLIFailure(
-            code: "provider-failed", message: "Provider stderr exceeded 256 KiB.")
+            code: "provider-failed", message: "Provider stderr exceeded 1 MiB.")
         }
-      } else if stdout.count + chunk.count > 2 * 1024 * 1024 {
+      } else if stdout.count + chunk.count > 16 * 1024 * 1024 {
         limitError = CLIFailure(
-          code: "provider-failed", message: "Provider stdout exceeded 2 MiB.")
+          code: "provider-failed", message: "Provider stdout exceeded 16 MiB.")
       } else {
         stdout.append(chunk)
       }
@@ -1297,9 +1501,9 @@ public enum CopilotEventParser {
         if kind == "agent_message_chunk", update["content"]?["type"]?.string == "text",
           let chunk = update["content"]?["text"]?.string
         {
-          if collected.utf8.count + chunk.utf8.count > 262_144 {
+          if collected.utf8.count + chunk.utf8.count > 2 * 1024 * 1024 {
             throw CLIFailure(
-              code: "provider-failed", message: "Antigravity reply exceeded 256 KiB.")
+              code: "provider-failed", message: "Antigravity reply exceeded 2 MiB.")
           }
           collected += chunk
         }
@@ -1334,7 +1538,7 @@ public enum CopilotEventParser {
         "method": .string(method), "params": params,
       ])
       try writer.write(contentsOf: request.encoded() + Data([10]))
-      for _ in 0..<4096 {
+      for _ in 0..<65_536 {
         lock.lock()
         let failed = failure
         lock.unlock()
@@ -1409,9 +1613,9 @@ public enum CopilotEventParser {
           throw CLIFailure(
             code: "provider-failed", message: "Antigravity closed stdout before completing ACP.")
         }
-        if pendingStdout.count + count > 1_048_576 {
+        if pendingStdout.count + count > 16 * 1024 * 1024 {
           throw CLIFailure(
-            code: "provider-failed", message: "Antigravity ACP frame exceeded 1 MiB.")
+            code: "provider-failed", message: "Antigravity ACP frame exceeded 16 MiB.")
         }
         pendingStdout.append(contentsOf: buffer[..<count])
       }

@@ -223,9 +223,16 @@ public struct AgentDiagnosticsPanel: View {
       }
       LabeledContent("Authoritative mode", value: value["mode"]?.string ?? "Unknown")
       if let reason = value["reason"]?.string, !reason.isEmpty {
-        LabeledContent("Reason") { EntityText(reason) }
+        let state = value["state"]?.string ?? ""
+        let formattedReason =
+          (state == "healthy" && reason == "idle-observed")
+          ? "Healthy — idle, ready for work"
+          : reason
+        LabeledContent("Status detail") { EntityText(formattedReason) }
       }
-      if let next = value["next_action"]?.string, !next.isEmpty {
+      if let next = value["next_action"]?.string, !next.isEmpty,
+        !(value["state"]?.string == "healthy" && value["reason"]?.string == "idle-observed")
+      {
         Text("Next action").font(.headline)
         EntityText(next)
       }
@@ -246,14 +253,30 @@ public struct AgentDiagnosticsPanel: View {
       }
       if let incident = value["incident"], incident != .null {
         Divider()
-        Text("Health incident").font(.headline)
-        ForEach(["kind", "state", "reason", "next_action"], id: \.self) { key in
-          if let text = incident[key]?.string {
-            LabeledContent(key.replacingOccurrences(of: "_", with: " ").capitalized, value: text)
+        if incident["state"]?.string == "resolved" {
+          DisclosureGroup("Last resolved incident") {
+            VStack(alignment: .leading, spacing: 8) {
+              ForEach(["kind", "state", "reason", "next_action"], id: \.self) { key in
+                if let text = incident[key]?.string {
+                  LabeledContent(
+                    key.replacingOccurrences(of: "_", with: " ").capitalized, value: text)
+                }
+              }
+              diagnosticTime(incident["since"]?.integer, "Incident started")
+              diagnosticTime(incident["resolved_at"]?.integer, "Incident resolved")
+            }.padding(.top, 6)
           }
+        } else {
+          Text("Active health incident").font(.headline).foregroundStyle(.orange)
+          ForEach(["kind", "state", "reason", "next_action"], id: \.self) { key in
+            if let text = incident[key]?.string {
+              LabeledContent(
+                key.replacingOccurrences(of: "_", with: " ").capitalized, value: text)
+            }
+          }
+          diagnosticTime(incident["since"]?.integer, "Incident started")
+          diagnosticTime(incident["resolved_at"]?.integer, "Incident resolved")
         }
-        diagnosticTime(incident["since"]?.integer, "Incident started")
-        diagnosticTime(incident["resolved_at"]?.integer, "Incident resolved")
       }
       TaskRecordDisclosure(value: value, title: "Complete safe diagnostic record")
     }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
@@ -294,15 +317,34 @@ public struct AgentDiagnosticsPanel: View {
       )
       .font(.caption).foregroundStyle(.secondary)
       if let problems = health["problems"]?.array, !problems.isEmpty {
-        Text("Component problems").font(.headline)
-        ForEach(Array(problems.enumerated()), id: \.offset) { _, problem in
-          VStack(alignment: .leading, spacing: 4) {
-            Text(
-              "\(problem["component"]?.string ?? "Unknown component"): \(problem["code"]?.string ?? "Unknown code")"
-            )
-            diagnosticTime(problem["first_seen_at"]?.integer, "First seen")
-            diagnosticTime(problem["last_seen_at"]?.integer, "Last seen")
-            diagnosticTime(problem["resolved_at"]?.integer, "Resolved")
+        let activeProblems = problems.filter { ($0["resolved_at"]?.integer ?? 0) <= 0 }
+        let resolvedProblems = problems.filter { ($0["resolved_at"]?.integer ?? 0) > 0 }
+        if !activeProblems.isEmpty {
+          Text("Active component problems").font(.headline)
+          ForEach(Array(activeProblems.enumerated()), id: \.offset) { _, problem in
+            VStack(alignment: .leading, spacing: 4) {
+              Text(
+                "\(problem["component"]?.string ?? "Unknown component"): \(problem["code"]?.string ?? "Unknown code")"
+              )
+              diagnosticTime(problem["first_seen_at"]?.integer, "First seen")
+              diagnosticTime(problem["last_seen_at"]?.integer, "Last seen")
+            }
+          }
+        }
+        if !resolvedProblems.isEmpty {
+          DisclosureGroup("Resolved component checks (\(resolvedProblems.count))") {
+            VStack(alignment: .leading, spacing: 8) {
+              ForEach(Array(resolvedProblems.enumerated()), id: \.offset) { _, problem in
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(
+                    "\(problem["component"]?.string ?? "Unknown component"): \(problem["code"]?.string ?? "Unknown code")"
+                  )
+                  diagnosticTime(problem["first_seen_at"]?.integer, "First seen")
+                  diagnosticTime(problem["last_seen_at"]?.integer, "Last seen")
+                  diagnosticTime(problem["resolved_at"]?.integer, "Resolved")
+                }
+              }
+            }.padding(.top, 6)
           }
         }
       }
@@ -456,7 +498,8 @@ public struct AgentDiagnosticsPanel: View {
                 if let gpus = localModel["gpus"]?.array, !gpus.isEmpty {
                   let names = gpus.compactMap { $0["name"]?.string }.joined(separator: ", ")
                   LabeledContent(
-                    "Detected GPUs", value: names.isEmpty ? "\(gpus.count)" : "\(gpus.count) (\(names))"
+                    "Detected GPUs",
+                    value: names.isEmpty ? "\(gpus.count)" : "\(gpus.count) (\(names))"
                   )
                 }
                 LabeledContent(

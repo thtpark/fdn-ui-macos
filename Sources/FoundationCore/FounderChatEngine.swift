@@ -9,7 +9,10 @@ public enum FounderChatPrompt {
     currentPrompt: String,
     stepObservations: [JSONValue],
     shellSupported: Bool = true,
-    repairError: String? = nil
+    repairError: String? = nil,
+    providerID: String? = nil,
+    model: String? = nil,
+    maxPromptBytes: Int? = nil
   ) throws -> String {
     var lines: [String] = []
     lines.append("FDN_FOUNDER_CHAT_CONTRACT")
@@ -67,6 +70,12 @@ public enum FounderChatPrompt {
     }
     lines.append(schema)
 
+    let resolvedProvider = providerID ?? conversation.provider
+    let resolvedModel = model ?? conversation.model
+    let contextWindow = ChatModelContextWindow.resolve(
+      providerID: resolvedProvider, model: resolvedModel)
+    let budgetBytes = max(maxPromptBytes ?? contextWindow.targetPromptBytes, 256 * 1024)
+
     let sortedCommands = availableCommands.sorted().joined(separator: ", ")
     lines.append("\nAVAILABLE_AGENT_CLI_COMMANDS")
     lines.append(sortedCommands)
@@ -74,42 +83,93 @@ public enum FounderChatPrompt {
     lines.append("\nCURRENT_UI_CONTEXT_JSON")
     lines.append(String(decoding: try ChatRedactor.sanitize(uiSnapshot).encoded(), as: UTF8.self))
 
-    let priorTurns = conversation.turns.filter { $0.state != .running }.suffix(8)
-    if !priorTurns.isEmpty {
-      lines.append("\nRECENT_CHAT_HISTORY_JSON")
-      let history: [JSONValue] = priorTurns.map { turn in
-        .object([
-          "user": .string(String(turn.userPrompt.prefix(2000))),
-          "assistant": .string(String(turn.assistantReply.prefix(3000))),
-          "state": .string(turn.state.rawValue),
-          "actions": .array(
-            turn.actions.suffix(8).map {
-              .object([
-                "category": .string($0.category),
-                "summary": .string($0.summary),
-                "state": .string($0.state),
-              ])
-            }),
-        ])
+    let completedTurns = conversation.turns.filter { $0.state != .running }
+    let historyConfigs: [(turns: Int, userChars: Int, assistantChars: Int, actions: Int)] = [
+      (32, 32_000, 48_000, 12),
+      (16, 12_000, 18_000, 8),
+      (8, 4_000, 6_000, 6),
+      (4, 1_500, 2_500, 4),
+      (0, 0, 0, 0),
+    ]
+    let observationProfiles: [(items: Int, stringBytes: Int)] = [
+      (250, 65_536),
+      (120, 24_576),
+      (60, 8_192),
+      (30, 3_072),
+      (15, 1_024),
+    ]
+
+    func assemble(
+      historyTier: (turns: Int, userChars: Int, assistantChars: Int, actions: Int),
+      obsTier: (items: Int, stringBytes: Int)?
+    ) throws -> String {
+      var sections = lines
+      if historyTier.turns > 0 {
+        let priorTurns = completedTurns.suffix(historyTier.turns)
+        if !priorTurns.isEmpty {
+          sections.append("\nRECENT_CHAT_HISTORY_JSON")
+          let history: [JSONValue] = priorTurns.map { turn in
+            .object([
+              "user": .string(String(turn.userPrompt.prefix(historyTier.userChars))),
+              "assistant": .string(String(turn.assistantReply.prefix(historyTier.assistantChars))),
+              "state": .string(turn.state.rawValue),
+              "actions": .array(
+                turn.actions.suffix(historyTier.actions).map {
+                  .object([
+                    "category": .string($0.category),
+                    "summary": .string($0.summary),
+                    "state": .string($0.state),
+                  ])
+                }),
+            ])
+          }
+          sections.append(String(decoding: try JSONValue.array(history).encoded(), as: UTF8.self))
+        }
       }
-      lines.append(String(decoding: try JSONValue.array(history).encoded(), as: UTF8.self))
+
+      sections.append("\nCURRENT_FOUNDER_REQUEST")
+      sections.append(currentPrompt)
+
+      if !stepObservations.isEmpty {
+        sections.append("\nEXECUTED_STEP_OBSERVATIONS_JSON")
+        let adjustedObservations: [JSONValue]
+        if let obsTier {
+          adjustedObservations = stepObservations.enumerated().map { idx, item in
+            let isLatest = idx == stepObservations.count - 1
+            let itemCap = isLatest ? max(obsTier.items, 40) : obsTier.items
+            let strCap = isLatest ? max(obsTier.stringBytes, 4_096) : obsTier.stringBytes
+            return ChatRedactor.sanitize(item, maxArrayItems: itemCap, maxStringBytes: strCap)
+          }
+        } else {
+          adjustedObservations = stepObservations
+        }
+        sections.append(
+          String(decoding: try JSONValue.array(adjustedObservations).encoded(), as: UTF8.self))
+      }
+      if let repairError {
+        sections.append("\nFORMAT_CORRECTION_REQUIRED")
+        sections.append(
+          "Your previous output failed JSON parsing (\(repairError)). Emit ONLY a valid JSON object {\"reply\":\"...\",\"actions\":[...]}."
+        )
+      }
+      return sections.joined(separator: "\n")
     }
 
-    lines.append("\nCURRENT_FOUNDER_REQUEST")
-    lines.append(currentPrompt)
-
-    if !stepObservations.isEmpty {
-      lines.append("\nEXECUTED_STEP_OBSERVATIONS_JSON")
-      lines.append(
-        String(decoding: try JSONValue.array(stepObservations).encoded(), as: UTF8.self))
+    for historyTier in historyConfigs {
+      let candidate = try assemble(historyTier: historyTier, obsTier: nil)
+      if candidate.utf8.count <= budgetBytes {
+        return candidate
+      }
     }
-    if let repairError {
-      lines.append("\nFORMAT_CORRECTION_REQUIRED")
-      lines.append(
-        "Your previous output failed JSON parsing (\(repairError)). Emit ONLY a valid JSON object {\"reply\":\"...\",\"actions\":[...]}."
-      )
+    let minimalHistory = historyConfigs.last ?? (0, 0, 0, 0)
+    for obsTier in observationProfiles {
+      let candidate = try assemble(historyTier: minimalHistory, obsTier: obsTier)
+      if candidate.utf8.count <= budgetBytes {
+        return candidate
+      }
     }
-    return lines.joined(separator: "\n")
+    return try assemble(
+      historyTier: minimalHistory, obsTier: observationProfiles.last ?? (15, 1_024))
   }
 }
 
@@ -168,7 +228,9 @@ enum FounderChatEngine {
           currentPrompt: prompt,
           stepObservations: stepObservations,
           shellSupported: model.chatShellSupported,
-          repairError: repairError)
+          repairError: repairError,
+          providerID: provider.id,
+          model: selectedModel)
 
         let rawOutput = try await modelClient.complete(
           prompt: fullPrompt, provider: provider, model: selectedModel, timeout: 180)

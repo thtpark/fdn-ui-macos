@@ -529,4 +529,63 @@ final class FounderChatTests: XCTestCase {
       XCTAssertFalse(reason.isEmpty)
     }
   }
+
+  func testModelContextWindowsSupportLargeGeminiPromptsAndAutoFitMultiStepObservations()
+    async throws
+  {
+    let gemini25 = ChatModelContextWindow.resolve(providerID: "gemini", model: "gemini-2.5-pro")
+    XCTAssertEqual(gemini25.maxContextTokens, 1_048_576)
+    XCTAssertGreaterThanOrEqual(gemini25.maxPromptBytes, 4 * 1024 * 1024)
+    XCTAssertEqual(gemini25.maxOutputTokens, 65_536)
+
+    let gemini15 = ChatModelContextWindow.resolve(providerID: "gemini", model: "gemini-1.5-pro")
+    XCTAssertEqual(gemini15.maxContextTokens, 2_097_152)
+    XCTAssertEqual(gemini15.maxPromptBytes, 8 * 1024 * 1024)
+
+    let antigravity = ChatModelContextWindow.resolve(providerID: "antigravity", model: "")
+    XCTAssertEqual(antigravity.maxContextTokens, 1_048_576)
+    XCTAssertGreaterThanOrEqual(antigravity.maxPromptBytes, 4 * 1024 * 1024)
+
+    XCTAssertTrue(ChatModelContextWindow.supportsCopilotLongContextTier(model: "gemini-4-neon"))
+    XCTAssertTrue(ChatModelContextWindow.supportsCopilotLongContextTier(model: "claude-opus-5.5"))
+    XCTAssertFalse(ChatModelContextWindow.supportsCopilotLongContextTier(model: "gpt-4.1"))
+
+    let actor = try AgentSnapshot(
+      .object([
+        "id": .string(PreviewIDs.mira), "name": .string("Mira"),
+        "founder": .bool(true), "active": .bool(true), "mode": .string("manual"),
+        "revision": .integer(1),
+      ]))
+    let binding = try IdentityBinding(
+      .object([
+        "instance_id": .string("inst_1"), "agent_id": .string(PreviewIDs.mira),
+        "device_id": .string("dev_1"), "generation": .integer(1),
+      ]))
+    let conversation = ChatConversation(
+      binding: binding, settings: .init(executable: "/bin/cli", configuration: "/cfg/a.json"),
+      provider: "gemini", model: "gemini-2.5-pro")
+
+    // Build a > 700 KiB observation (previously rejected by the 512 KiB budget) and verify Gemini preserves it.
+    let largeText = String(repeating: "A", count: 60_000)
+    let observations: [JSONValue] = (0..<14).map { idx in
+      .object([
+        "step": .integer(Int64(idx + 1)),
+        "data": .string(largeText),
+      ])
+    }
+    let geminiPrompt = try FounderChatPrompt.build(
+      actor: actor, uiSnapshot: .object([:]), availableCommands: ["status", "task list"],
+      conversation: conversation, currentPrompt: "Inspect all agent logs",
+      stepObservations: observations, providerID: "gemini", model: "gemini-2.5-pro")
+    XCTAssertGreaterThan(geminiPrompt.utf8.count, 512 * 1024)
+    XCTAssertLessThanOrEqual(geminiPrompt.utf8.count, gemini25.targetPromptBytes)
+
+    // Verify automatic compaction keeps prompt within smaller custom budgets without throwing.
+    let fittedPrompt = try FounderChatPrompt.build(
+      actor: actor, uiSnapshot: .object([:]), availableCommands: ["status"],
+      conversation: conversation, currentPrompt: "Summarize",
+      stepObservations: observations, providerID: "openai", model: "gpt-4o",
+      maxPromptBytes: 300 * 1024)
+    XCTAssertLessThanOrEqual(fittedPrompt.utf8.count, 300 * 1024)
+  }
 }
