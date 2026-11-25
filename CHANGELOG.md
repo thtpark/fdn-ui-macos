@@ -1,4 +1,17 @@
-# Foundation for macOS 0.4.15 (development)
+# Foundation for macOS 0.4.16 (development)
+
+- Add model-aware `ChatModelContextWindow` budgets (including 1M–2M token
+  Gemini/Antigravity and long-context Copilot models) and automatic multi-tier
+  history/observation compaction in `FounderChatPrompt` so large multi-step
+  observations fit cleanly without hitting a fixed 512 KiB prompt cap.
+- Improve **Agent diagnostics** readability by presenting `healthy` /
+  `idle-observed` status clearly and separating active health incidents and
+  component problems from collapsible resolved history.
+- Track foreground scene visibility and active background work in `AppModel` so
+  in-flight chat turns persist incrementally while keeping automatic message
+  read receipts strictly foreground-only.
+
+## Foundation for macOS 0.4.15 (development)
 
 - Update Founder Chat confirmation policy so non-destructive and reversible
   commands/mutations execute automatically, prompting Founder (`Allow & Run` /
