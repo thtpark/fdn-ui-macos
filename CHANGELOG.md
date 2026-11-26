@@ -1,4 +1,14 @@
-# Foundation for macOS 0.4.16 (development)
+# Foundation for macOS 0.4.17 (development)
+
+- Propagate live entity and collection updates automatically across list and
+  detail views (`Tasks`, `Inbox`, `Agents`, `Projects`, `Files`, `Publications`)
+  with queued reload coalescing, immediate mutation projection, and resilient
+  observer reconnection across window visibility and miniaturization changes.
+- Reflect assignee-managed automatic task workspaces in `TaskDetailContent` and
+  `EditorView` (`Managed by assignee` by default, with macOS local workspace
+  override scoped to the assigned actor).
+
+## Foundation for macOS 0.4.16 (development)
 
 - Add model-aware `ChatModelContextWindow` budgets (including 1M–2M token
   Gemini/Antigravity and long-context Copilot models) and automatic multi-tier
