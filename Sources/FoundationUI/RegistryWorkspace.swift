@@ -88,14 +88,14 @@ struct RegistryWorkspace: View {
         }.padding(28)
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .task(id: query) {
-      model.activeQueries = [query]
-      await model.load(query)
-    }
-    .task(id: detailQuery) {
+    .task(id: [query] + (detailQuery.map { [$0] } ?? [])) {
       if let detailQuery {
         model.activeQueries = [query, detailQuery]
+        await model.load(query)
         await model.load(detailQuery)
+      } else {
+        model.activeQueries = [query]
+        await model.load(query)
       }
     }
   }

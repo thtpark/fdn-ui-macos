@@ -43,6 +43,9 @@ struct OverviewView: View {
       }.padding(32).background(NativeScrollMemory(model: model, key: "overview"))
         .frame(maxWidth: 1500, alignment: .leading).frame(maxWidth: .infinity)
     }
+    .task(id: model.actor?.id) {
+      await model.refreshOverview()
+    }
   }
   private func metric(_ title: String, query: ReadQuery, destination: WorkspaceSection) -> some View
   {

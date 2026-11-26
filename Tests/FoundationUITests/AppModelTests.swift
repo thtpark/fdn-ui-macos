@@ -563,4 +563,54 @@ final class AppModelTests: XCTestCase {
     app.editor = nil
     await app.shutdown()
   }
+
+  func
+    testLiveObservationsSurviveVisibilityTransitionsAndPropagateAcrossListAndDetailWithoutManualRefresh()
+    async throws
+  {
+    let preview = PreviewCLI()
+    let app = model(client: preview)
+    await app.connect()
+    app.section = .tasks
+    app.taskFilters.mine = false
+    let listQuery = app.taskFilters.query(actorID: app.actor?.id)
+    let detailQuery = ReadQuery(.task, id: PreviewIDs.task)
+    app.selectedTaskID = PreviewIDs.task
+    app.activeQueries = [listQuery, detailQuery]
+    await app.load(listQuery)
+    await app.load(detailQuery)
+
+    // Simulate rapid window hide/deminiaturize transition that previously raced closingClient with watchTask.
+    app.setVisible(false)
+    app.setVisible(true)
+    for _ in 0..<50 where !app.observingReady {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertTrue(app.observingReady)
+
+    // External update on the task updates BOTH the detail view and list view automatically without manual refresh.
+    let currentRev = try XCTUnwrap(app.resource(detailQuery).value?["revision"]?.integer)
+    _ = try await preview.mutate(
+      Mutation(
+        .taskChange, target: PreviewIDs.task,
+        body: .object([
+          "kind": .string("edit"),
+          "title": .string("Auto-refreshed live task title"),
+          "reason": .string("Verify automatic live UI update"),
+        ]),
+        revision: currentRev),
+      operationID: "external_live_task_update")
+
+    for _ in 0..<50
+    where app.resource(detailQuery).value?["title"]?.string != "Auto-refreshed live task title" {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertEqual(
+      app.resource(detailQuery).value?["title"]?.string, "Auto-refreshed live task title")
+    XCTAssertEqual(
+      app.resource(listQuery).items.first(where: { $0.id == PreviewIDs.task })?["title"]?.string,
+      "Auto-refreshed live task title")
+
+    await app.shutdown()
+  }
 }

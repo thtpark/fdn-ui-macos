@@ -292,7 +292,7 @@ struct EditorView: View {
       ).foregroundStyle(.secondary)
     case .taskApprove:
       Text(
-        "Approve only this exact specification after reviewing instructions, acceptance criteria, current discussion, assignment/workspace, provider, blockers and policy. The server rechecks readiness and current authority."
+        "Approve only this exact specification after reviewing instructions, acceptance criteria, current discussion, assignment, provider, blockers and policy. Workspace setup is handled automatically by the assignee."
       )
       generationContext
     case .taskVerify:

@@ -108,8 +108,20 @@ struct InboxWorkspace: View {
         ).frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }.task(id: query) {
-      model.activeQueries = [query]
+      if let id = model.selectedMessageID {
+        let msgQuery = ReadQuery(.message, id: id)
+        let selected =
+          model.resource(msgQuery).value ?? model.resource(query).items.first { $0.id == id }
+        let root = selected.flatMap(MessageConversation.rootID) ?? id
+        model.activeQueries = [
+          query, msgQuery, ReadQuery(.message, id: root), ReadQuery(.threadPage, id: root),
+        ]
+      } else {
+        model.activeQueries = [query]
+      }
       await model.load(query)
+    }.onChange(of: model.selectedMessageID) { _, value in
+      if value == nil { model.activeQueries = [query] }
     }.task(id: model.resource(query).capturedAt) {
       await model.loadConversationOrigins(query)
     }
@@ -206,7 +218,7 @@ struct ConversationView: View {
       }.padding(28).background(NativeScrollMemory(model: model, key: "message:\(rootID)"))
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
       .task(id: id) { await model.load(messageQuery) }
-      .task(id: rootID) {
+      .task(id: [inboxQuery, messageQuery, originalQuery, threadQuery]) {
         model.activeQueries = [inboxQuery, messageQuery, originalQuery, threadQuery]
         await model.load(originalQuery)
         await model.load(threadQuery)

@@ -523,8 +523,19 @@ public final class AppModel {
   public func load(_ query: ReadQuery, more: Bool = false, reset: Bool = false) async {
     guard connected, let client else { return }
     let state = resource(query)
-    guard !state.loading else { return }
     let attempt = session
+    if state.loading {
+      guard !more else { return }
+      state.pendingReload = true
+      if reset { state.pendingReset = true }
+      while state.loading && connected && session == attempt && !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(15))
+      }
+      guard connected, session == attempt, !Task.isCancelled, state.pendingReload else { return }
+    }
+    state.pendingReload = false
+    let shouldReset = reset || state.pendingReset
+    state.pendingReset = false
     state.loading = true
     var actual = query
     if more {
@@ -540,7 +551,7 @@ public final class AppModel {
       let value = response.data
       if [.diagnostics, .operation].contains(query.kind) { try query.validate(value) }
       if query.isPaged {
-        if reset { state.resetPages() }
+        if shouldReset { state.resetPages() }
         state.installPage(
           actual, value: value,
           preservePosition: query.kind == .messageHistory || query.kind == .threadPage)
@@ -548,6 +559,7 @@ public final class AppModel {
         state.loading = false
         state.capturedAt = Date()
         state.warnings = response.warnings
+        propagateCollectionItems(kind: query.kind, items: state.items)
         resubscribe()
       } else {
         setResource(query, response: response)
@@ -576,6 +588,9 @@ public final class AppModel {
         connectionError = error.localizedDescription
       }
     }
+    if state.pendingReload, connected, session == attempt, !Task.isCancelled {
+      await load(query, more: false, reset: state.pendingReset)
+    }
   }
 
   private func setResource(_ query: ReadQuery, response: CLIResponse) {
@@ -586,6 +601,54 @@ public final class AppModel {
     state.capturedAt = Date()
     state.loading = false
     state.warnings = response.warnings
+    if [.agents, .projects].contains(query.kind) {
+      propagateCollectionItems(kind: query.kind, items: state.items)
+    } else {
+      propagateEntityToCollections(kind: query.kind, record: response.data)
+    }
+  }
+
+  private func propagateEntityToCollections(kind: ReadQuery.Kind, record: JSONValue) {
+    guard record.id != nil else { return }
+    let matchingCollectionKinds: Set<ReadQuery.Kind>
+    switch kind {
+    case .task: matchingCollectionKinds = [.tasks]
+    case .message: matchingCollectionKinds = [.inbox, .messageHistory, .threadPage]
+    case .agent: matchingCollectionKinds = [.agents]
+    case .project: matchingCollectionKinds = [.projects]
+    case .file: matchingCollectionKinds = [.files]
+    case .publication: matchingCollectionKinds = [.publications]
+    default: return
+    }
+    for (loadedQuery, loadedState) in resources
+    where matchingCollectionKinds.contains(loadedQuery.kind) {
+      loadedState.updateMatchingItem(record)
+    }
+  }
+
+  private func propagateCollectionItems(kind: ReadQuery.Kind, items: [JSONValue]) {
+    let singleKind: ReadQuery.Kind
+    switch kind {
+    case .tasks: singleKind = .task
+    case .inbox, .messageHistory, .threadPage: singleKind = .message
+    case .agents: singleKind = .agent
+    case .projects: singleKind = .project
+    case .files: singleKind = .file
+    case .publications: singleKind = .publication
+    default: return
+    }
+    for item in items {
+      guard let id = item.id, let cached = resources[ReadQuery(singleKind, id: id)],
+        cached.value != nil
+      else { continue }
+      let incomingRev = item["revision"]?.integer ?? 0
+      let cachedRev = cached.value?["revision"]?.integer ?? 0
+      if incomingRev >= cachedRev {
+        cached.value = item
+        cached.capturedAt = Date()
+        cached.failure = nil
+      }
+    }
   }
 
   public func conversations(_ query: ReadQuery) -> [MessageConversation] {
@@ -649,17 +712,37 @@ public final class AppModel {
     switch section {
     case .overview: await refreshOverview()
     case .tasks:
-      await load(ReadQuery(.tasks))
-      if let selectedTaskID { await load(ReadQuery(.task, id: selectedTaskID)) }
+      let listQuery = taskFilters.query(actorID: actor?.id)
+      await load(listQuery)
+      if let selectedTaskID {
+        await load(ReadQuery(.task, id: selectedTaskID))
+        await load(ReadQuery(.discussion, id: selectedTaskID))
+        await load(ReadQuery(.runs, id: selectedTaskID))
+      }
     case .inbox:
-      await load(ReadQuery(.inbox))
+      let listQuery =
+        inboxFolder == "pending"
+        ? ReadQuery(.inbox, urgent: inboxUrgent)
+        : ReadQuery(.messageHistory, folder: inboxFolder)
+      await load(listQuery)
       if let selectedMessageID {
         await load(ReadQuery(.message, id: selectedMessageID))
-        await load(ReadQuery(.thread, id: selectedMessageID))
+        let root =
+          resource(ReadQuery(.message, id: selectedMessageID)).value.flatMap(
+            MessageConversation.rootID) ?? selectedMessageID
+        await load(ReadQuery(.threadPage, id: root))
       }
-    case .agents: await load(ReadQuery(.agents))
-    case .projects: await load(ReadQuery(.projects))
-    case .notes: await load(ReadQuery(.note, scope: "company"))
+    case .agents:
+      await load(ReadQuery(.agents))
+      if let selectedAgentID { await load(ReadQuery(.agent, id: selectedAgentID)) }
+    case .projects:
+      await load(ReadQuery(.projects))
+      if let selectedProjectID { await load(ReadQuery(.project, id: selectedProjectID)) }
+    case .notes:
+      if noteScope == "company" || !noteTarget.isEmpty {
+        await load(
+          ReadQuery(.note, id: noteScope == "company" ? "" : noteTarget, scope: noteScope))
+      }
     case .files: await load(ReadQuery(.files))
     case .publications: await load(ReadQuery(.publications))
     default: break
@@ -873,6 +956,15 @@ public final class AppModel {
       }
     }
   }
+  public func ensureObserving() {
+    guard visible, connected else { return }
+    if watchTask == nil || !observingReady {
+      restartActivity()
+    } else {
+      resubscribe()
+    }
+  }
+
   private func restartActivity() {
     watchTask?.cancel()
     subscriptionTask?.cancel()
@@ -887,33 +979,62 @@ public final class AppModel {
       return
     }
     let token = session
+    let pendingClose = closingClient
     watchTask = Task { [weak self] in
-      let events = await client.observations()
-      do {
-        for try await event in events {
-          try Task.checkCancellation()
-          guard let self, self.session == token else { return }
-          switch event {
-          case .connection(let live): self.observingReady = live
-          case .failure(let query, let failure):
-            if let query {
-              self.resource(self.baseQuery(query)).failure = failure.localizedDescription
-            } else {
-              self.observingReady = false
-              self.watchError = failure.localizedDescription
+      await pendingClose?.value
+      var backoffSeconds = 1
+      while !Task.isCancelled {
+        guard let self, self.session == token, self.connected, self.visible else { return }
+        let events = await client.observations()
+        self.resubscribe()
+        do {
+          for try await event in events {
+            try Task.checkCancellation()
+            guard self.session == token, self.connected, self.visible else { return }
+            switch event {
+            case .connection(let live):
+              self.observingReady = live
+              if live {
+                self.watchError = nil
+                backoffSeconds = 1
+              }
+            case .failure(let query, let failure):
+              if let query {
+                self.resource(self.baseQuery(query)).failure = failure.localizedDescription
+              } else {
+                self.observingReady = false
+                self.watchError = failure.localizedDescription
+              }
+            case .snapshot(let query, let response):
+              self.receiveObservation(query, response: response)
             }
-          case .snapshot(let query, let response):
-            self.receiveObservation(query, response: response)
           }
+          guard !Task.isCancelled, self.session == token, self.connected, self.visible else {
+            return
+          }
+          self.observingReady = false
+        } catch is CancellationError {
+          return
+        } catch {
+          guard !Task.isCancelled, self.session == token, self.connected, self.visible else {
+            return
+          }
+          self.observingReady = false
+          if (error as? CLIFailure)?.code == "permission-denied" {
+            self.watchError =
+              "Observation disconnected: \(error.localizedDescription). Reconnect to revalidate cached data."
+            return
+          }
+          self.watchError = error.localizedDescription
         }
-      } catch {
-        guard !Task.isCancelled, let self, self.session == token else { return }
-        self.observingReady = false
-        self.watchError =
-          "Observation disconnected: \(error.localizedDescription). Reconnect to revalidate cached data."
+        do {
+          try await Task.sleep(for: .seconds(backoffSeconds))
+        } catch {
+          return
+        }
+        backoffSeconds = min(backoffSeconds * 2, 5)
       }
     }
-    resubscribe()
   }
 
   public func retainObservation(_ query: ReadQuery) {
@@ -1024,14 +1145,19 @@ public final class AppModel {
     subscriptionTask?.cancel()
     let queries = requestedSubscriptions()
     let token = session
+    let pendingClose = closingClient
     subscriptionTask = Task { [weak self] in
+      await pendingClose?.value
+      guard !Task.isCancelled, let self, self.session == token, self.connected, self.visible else {
+        return
+      }
       do {
         try await client.setSubscriptions(queries)
-        guard !Task.isCancelled, let self, self.session == token else { return }
+        guard !Task.isCancelled, self.session == token else { return }
         self.observingReady = true
         self.watchError = nil
       } catch {
-        guard !Task.isCancelled, let self, self.session == token else { return }
+        guard !Task.isCancelled, self.session == token else { return }
         self.observingReady = false
         self.watchError = error.localizedDescription
       }
@@ -1051,6 +1177,7 @@ public final class AppModel {
       state.failure = nil
       state.loading = false
       state.capturedAt = Date()
+      propagateCollectionItems(kind: query.kind, items: state.items)
     } else {
       setResource(query, response: response)
     }
@@ -1548,7 +1675,7 @@ public final class AppModel {
         let warnings = "CLI warnings: " + result.warnings.joined(separator: "\n")
         feedback = .warning(notifyOnSuccess ? (notice ?? "") + "\n" + warnings : warnings)
       }
-      await refreshCurrent()
+      await applyMutationResultAndRefresh(mutation: mutation, response: result)
       return proposal
     } catch {
       let fault =
@@ -1571,6 +1698,92 @@ public final class AppModel {
           "Outcome unknown. Original action \(proposal.id) was retained; do not send a replacement."
       }
       throw fault
+    }
+  }
+
+  private func applyMutationResultAndRefresh(mutation: Mutation, response: CLIResponse) async {
+    let data = response.data
+    switch mutation.kind {
+    case .taskCreate, .taskChange:
+      if let id = data.id {
+        setResource(ReadQuery(.task, id: id), response: response)
+      }
+    case .projectCreate, .projectChange:
+      if let id = data.id {
+        setResource(ReadQuery(.project, id: id), response: response)
+      }
+    case .noteSet:
+      let scope = mutation.body["scope"]?.string ?? ""
+      let target = scope == "company" ? "" : (mutation.body["target_id"]?.string ?? "")
+      if !scope.isEmpty {
+        setResource(ReadQuery(.note, id: target, scope: scope), response: response)
+      }
+    case .messageSend, .messageRead, .messageReceipt, .requestReport:
+      if let id = data.id {
+        setResource(ReadQuery(.message, id: id), response: response)
+      }
+    case .commentEdit:
+      if let id = data.id {
+        setResource(ReadQuery(.entry, id: id), response: response)
+      }
+    case .mode, .status:
+      if let id = data.id {
+        setResource(ReadQuery(.agent, id: id), response: response)
+        if id == actor?.id, let updated = try? AgentSnapshot(data) {
+          actor = updated
+          modeObservedAt = Date()
+        }
+      }
+    case .publicationCreate, .publicationChange:
+      if let id = data.id {
+        setResource(ReadQuery(.publication, id: id), response: response)
+      }
+    case .fileFinalize, .filePublish, .fileGrant:
+      if let id = data.id {
+        setResource(ReadQuery(.file, id: id), response: response)
+      }
+    default:
+      break
+    }
+
+    await refreshCurrent()
+
+    let relatedKinds: Set<ReadQuery.Kind>
+    switch mutation.kind {
+    case .taskCreate, .taskChange:
+      relatedKinds = [.tasks, .task, .taskHistory, .runs]
+    case .commentAdd, .commentEdit, .worklog:
+      relatedKinds = [.discussion, .task, .taskHistory, .mentions]
+    case .projectCreate, .projectChange:
+      relatedKinds = [.projects, .project]
+    case .noteSet:
+      relatedKinds = [.note, .noteHistory, .noteContext]
+    case .messageSend, .messageRead, .messageReceipt, .requestReport, .announcementSend:
+      relatedKinds = [.inbox, .messageHistory, .threadPage, .message]
+    case .mode, .status, .agentPreferences, .preferences:
+      relatedKinds = [.agents, .agent, .diagnostics]
+    case .publicationCreate, .publicationChange:
+      relatedKinds = [.publications, .publication, .publicationVersions]
+    case .fileBegin, .fileFinalize, .filePublish, .fileGrant, .fileDelete, .fileDownloaded:
+      relatedKinds = [.files, .file]
+    case .mentionAcknowledge:
+      relatedKinds = [.mentions]
+    case .knowledgePut:
+      relatedKinds = [.knowledge, .knowledgeHistory]
+    case .workspaceBind, .workspaceEnable, .workspaceDisable:
+      relatedKinds = [.workspaces]
+    case .cliCommand:
+      relatedKinds = [.tasks, .task, .projects, .agents, .inbox, .note, .files, .publications]
+    default:
+      relatedKinds = []
+    }
+    let alreadyRefreshed = Set(activeQueries)
+    let candidates = resources.keys.filter { query in
+      query.cursor.isEmpty && relatedKinds.contains(query.kind) && !alreadyRefreshed.contains(query)
+        && resources[query]?.value != nil
+    }
+    for query in candidates {
+      await load(query)
     }
   }
 }

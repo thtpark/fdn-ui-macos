@@ -12,26 +12,72 @@ public final class ResourceState {
   public var pageOrder: [ReadQuery] = []
   public var pageValues: [ReadQuery: JSONValue] = [:]
   public var newerAvailable = false
+  var pendingReload = false
+  var pendingReset = false
   public var items: [JSONValue] { value?.array ?? value?["items"]?.array ?? [] }
   public var nextCursor: String? { value?["next_cursor"]?.string.flatMap { $0.isEmpty ? nil : $0 } }
   public init() {}
 
   public func installPage(_ query: ReadQuery, value: JSONValue, preservePosition: Bool) {
     if preservePosition, query.cursor.isEmpty, pageOrder.count > 1, let old = pageValues[query] {
-      let oldIDs = old["items"]?.array?.compactMap(\.id) ?? []
-      let newIDs = value["items"]?.array?.compactMap(\.id) ?? []
-      if oldIDs != newIDs { newerAvailable = true }
-      let incoming = Dictionary(
-        (value["items"]?.array ?? []).compactMap { item in item.id.map { ($0, item) } },
+      let incomingItems = value["items"]?.array ?? []
+      let oldItems = old["items"]?.array ?? []
+      let oldIDSet = Set(oldItems.compactMap(\.id))
+      let incomingMap = Dictionary(
+        incomingItems.compactMap { item in item.id.map { ($0, item) } },
         uniquingKeysWith: { _, latest in latest })
+      let added = incomingItems.filter { item in
+        guard let id = item.id else { return false }
+        return !oldIDSet.contains(id)
+      }
       if var object = old.object {
-        object["items"] = .array((old["items"]?.array ?? []).map { incoming[$0.id ?? ""] ?? $0 })
+        let updatedOld = oldItems.map { incomingMap[$0.id ?? ""] ?? $0 }
+        object["items"] = .array(added + updatedOld)
         pageValues[query] = .object(object)
       }
+      newerAvailable = false
     } else {
       if !pageOrder.contains(query) { pageOrder.append(query) }
       pageValues[query] = value
     }
+    rebuildMergedPages(fallback: value)
+  }
+
+  func updateMatchingItem(_ item: JSONValue) {
+    guard let id = item.id else { return }
+    if !pageOrder.isEmpty {
+      var changed = false
+      for page in pageOrder {
+        guard var object = pageValues[page]?.object,
+          var pageItems = object["items"]?.array,
+          let idx = pageItems.firstIndex(where: { $0.id == id })
+        else { continue }
+        pageItems[idx] = item
+        object["items"] = .array(pageItems)
+        pageValues[page] = .object(object)
+        changed = true
+      }
+      if changed, let current = value {
+        rebuildMergedPages(fallback: current)
+      }
+      return
+    }
+    if var array = value?.array, let idx = array.firstIndex(where: { $0.id == id }) {
+      array[idx] = item
+      value = .array(array)
+      capturedAt = Date()
+    } else if var object = value?.object,
+      var array = object["items"]?.array,
+      let idx = array.firstIndex(where: { $0.id == id })
+    {
+      array[idx] = item
+      object["items"] = .array(array)
+      value = .object(object)
+      capturedAt = Date()
+    }
+  }
+
+  private func rebuildMergedPages(fallback: JSONValue) {
     var merged: [JSONValue] = []
     for page in pageOrder {
       for item in pageValues[page]?["items"]?.array ?? [] {
@@ -42,7 +88,7 @@ public final class ResourceState {
         }
       }
     }
-    var object = value.object ?? [:]
+    var object = fallback.object ?? [:]
     object["items"] = .array(merged)
     if let last = pageOrder.last { object["next_cursor"] = pageValues[last]?["next_cursor"] }
     self.value = .object(object)

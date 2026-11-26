@@ -52,7 +52,20 @@ struct TaskWorkspace: View {
         TaskResultsPane(model: model, query: query, viewMode: viewMode)
       }
     }.task(id: query) {
-      if model.selectedTaskID == nil { model.activeQueries = [query] }
+      if let id = model.selectedTaskID {
+        let activityFilter: TaskActivityFilter =
+          switch model.taskTab {
+          case "Comments": .comments
+          case "Worklogs": .worklogs
+          case "Runs & result": .runs
+          default: .all
+          }
+        let historyQueries = model.taskTab == "History" ? [ReadQuery(.taskHistory, id: id)] : []
+        model.activeQueries =
+          [query, ReadQuery(.task, id: id)] + activityFilter.queries(taskID: id) + historyQueries
+      } else {
+        model.activeQueries = [query]
+      }
       await model.load(query)
     }.onChange(of: model.selectedTaskID) { _, value in
       if value == nil { model.activeQueries = [query] }
@@ -144,7 +157,9 @@ struct TaskDetailView: View {
   }
 
   var body: some View {
-    let observed = [listQuery, query] + activity.wrappedValue.queries(taskID: id)
+    let historyQueries = model.taskTab == "History" ? [ReadQuery(.taskHistory, id: id)] : []
+    let observed =
+      [listQuery, query] + activity.wrappedValue.queries(taskID: id) + historyQueries
     TaskDetailContent(
       model: model, id: id, activityFilter: activity, actionsEnabled: model.manualAvailable,
       showHistory: model.taskTab == "History", showTechnical: model.taskTab == "Technical"

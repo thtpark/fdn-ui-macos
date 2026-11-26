@@ -180,7 +180,11 @@ private struct TaskMetadataInspector: View {
       }
       TaskMetadataField(title: "Provider", value: task["provider"]?.string ?? "Not selected")
       TaskMetadataField(title: "Model", value: task["model"]?.string ?? "Provider default")
-      TaskMetadataField(title: "Workspace", value: task["workspace_ref"]?.string ?? "Not bound")
+      let workspaceRef = (task["workspace_ref"]?.string ?? "").trimmingCharacters(
+        in: .whitespacesAndNewlines)
+      TaskMetadataField(
+        title: "Workspace",
+        value: workspaceRef.isEmpty ? "Managed by assignee" : workspaceRef)
       if let waiting = task["waiting"], waiting != .null {
         TaskMetadataField(title: "Waiting", value: waiting["kind"]?.string ?? "Blocked")
       }
@@ -232,7 +236,11 @@ private struct TaskInspectorActions: View {
       Menu("Assignment & provider", systemImage: "person.crop.circle") {
         action("Assign...", .taskAssign)
         action("Provider / model...", .taskProvider)
-        action("Authorized workspace...", .taskWorkspace)
+        #if os(macOS)
+          if task["assignee_id"]?.string == model.actor?.id {
+            action("Override local workspace...", .taskWorkspace)
+          }
+        #endif
       }
       Menu("State & approval", systemImage: "checkmark.circle") {
         action(

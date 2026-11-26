@@ -75,7 +75,15 @@ public struct WorkspaceView: View {
       AgentAdditionView(model: model, initialDraft: request.draft)
     }
     .task { if model.preview && !model.connected { await model.connect() } }
-    .onChange(of: scenePhase, initial: true) { _, phase in model.setVisible(phase == .active) }
+    .onAppear { model.setVisible(true) }
+    .onChange(of: scenePhase, initial: true) { _, phase in
+      model.sceneForeground = (phase == .active)
+      if phase == .background {
+        model.setVisible(false)
+      } else {
+        model.setVisible(true)
+      }
+    }
     .onOpenURL { url in
       guard let reference = EntityReference(url: url) else {
         model.notice = "This Foundation link is not a supported entity reference."
@@ -96,10 +104,14 @@ public struct WorkspaceView: View {
       }
     }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) {
-      _ in model.setVisible(false)
+      _ in
+      model.sceneForeground = false
+      model.setVisible(false)
     }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) {
-      _ in model.setVisible(true)
+      _ in
+      model.setVisible(true)
+      model.sceneForeground = (scenePhase == .active)
     }
     .entityLinks(model: model) { model.openReference($0) }
   }
