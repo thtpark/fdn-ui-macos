@@ -153,9 +153,15 @@ struct RegistryWorkspace: View {
           Button("Pause / resume this agent...") {
             model.editor = EditorRequest(.mode, target: value.id ?? "", basis: value)
           }.disabled(model.writing)
-          Button("Request fresh sign-in...") {
-            model.editor = EditorRequest(.signInRequest, target: value.id ?? "")
-          }.disabled(!model.founderAdministrationAvailable)
+          Button("Request sign-in...") {
+            let preferred = value["preferences"]?["provider"]?.string ?? ""
+            let basis: JSONValue? =
+              ["codex", "copilot", "antigravity"].contains(preferred)
+              ? .object(["provider": .string(preferred)]) : nil
+            model.editor = EditorRequest(.signInRequest, target: value.id ?? "", basis: basis)
+          }
+          .disabled(!model.founderAgentControlsAvailable)
+          .accessibilityIdentifier("registry-request-sign-in")
           Button("Open sign-in assistance") {
             model.selectedAgentID = value.id
             model.section = .sessions

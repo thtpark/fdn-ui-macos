@@ -49,6 +49,7 @@ struct EditorView: View {
       && (![.message, .reply].contains(request.kind) || draft.recipient != model.actor?.id)
       && (model.manualAvailable
         || (request.kind == .messageRead && model.messageReadAvailable)
+        || (request.kind == .signInRequest && model.founderAgentControlsAvailable)
         || (request.kind == .mode && draft.choice == "manual" && model.actor?.founder == true))
       && (!needsEffectAcknowledgement || acknowledgedEffects)
       && modelSelectionAllowed
@@ -113,7 +114,9 @@ struct EditorView: View {
                 "This draft has an unresolved dispatched action. Publishing a replacement is locked. Keep the draft and reconcile the exact original proposal in Diagnostics."
             )
           }
-          if !model.manualAvailable && request.kind != .mode && request.kind != .messageRead {
+          if !model.manualAvailable && request.kind != .mode && request.kind != .messageRead
+            && !(request.kind == .signInRequest && model.founderAgentControlsAvailable)
+          {
             ErrorNotice(
               message:
                 "Publishing is locked. Your text remains a local draft; fresh authoritative manual mode is required."
@@ -239,7 +242,11 @@ struct EditorView: View {
   @ViewBuilder private var fields: some View {
     switch request.kind {
     case .signInRequest:
-      Text("Request a fresh sign-in check for \(model.name(for: request.target))").font(.headline)
+      Text("Request sign-in for \(model.name(for: request.target))").font(.headline)
+      Text(
+        "Issues a 15-minute protected sign-in handoff notice in Inbox, even if this provider is already signed in (for example to switch accounts or configure a GEMINI_API_KEY)."
+      )
+      .font(.callout).foregroundStyle(.secondary)
       Picker("Provider", selection: $draft.provider) {
         Text("Codex").tag("codex")
         Text("Copilot").tag("copilot")

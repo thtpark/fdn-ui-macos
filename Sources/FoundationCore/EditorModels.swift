@@ -94,6 +94,7 @@ public struct EditorRequest: Identifiable, Codable, Sendable {
     self.basis = basis
   }
   public var reviewedRevision: Int64? {
+    if kind == .signInRequest { return nil }
     if kind == .preferences && !target.isEmpty {
       return basis?["preferences"]?["revision"]?.integer ?? 1
     }
@@ -159,6 +160,10 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     selected = basis?["selected"]?.boolean ?? false
     archived = basis?["archived"]?.boolean ?? false
     switch request.kind {
+    case .signInRequest:
+      let candidate =
+        basis?["provider"]?.string ?? basis?["preferences"]?["provider"]?.string ?? provider
+      provider = ["codex", "copilot", "antigravity"].contains(candidate) ? candidate : "copilot"
     case .modelRequest:
       recipient = request.target
       body =

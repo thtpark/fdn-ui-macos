@@ -2312,7 +2312,8 @@ extension AppModel {
     }
     let allowsAIMode =
       mutation.map {
-        $0.kind == .messageRead || $0.isAgentControl || $0.isSharing || $0.isPause
+        $0.kind == .messageRead || $0.isAgentControl || $0.kind == .signInRequest || $0.isSharing
+          || $0.isPause
           || ($0.kind == .cliCommand
             && ChatCommandPolicy.cliAllowsAIMode(
               arguments: $0.body["arguments"]?.array?.compactMap(\.string) ?? []))

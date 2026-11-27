@@ -13,6 +13,7 @@ public enum HumanWritePolicy {
     guard
       actor.mode == "manual" || mutation.kind == .messageRead
         || (mutation.isAgentControl && actor.founder)
+        || (mutation.kind == .signInRequest && actor.founder)
         || (mutation.isSharing && actor.founder)
         || (mutation.isPause && actor.founder)
         || (mutation.kind == .cliCommand && actor.founder

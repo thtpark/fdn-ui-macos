@@ -67,14 +67,14 @@ struct AssistanceWorkspace: View {
             }.frame(maxWidth: 240)
           }
           if model.actor?.founder == true {
-            Button("Request fresh sign-in...") {
+            Button("Request sign-in...") {
               model.editor = EditorRequest(
                 .signInRequest, target: authorization.target,
                 basis: .object(["provider": .string(authorization.provider)]))
             }
-            .disabled(authorization.target.isEmpty || !model.founderAdministrationAvailable)
+            .disabled(authorization.target.isEmpty || !model.founderAgentControlsAvailable)
             Text(
-              "A new request expires after 15 minutes. It asks for a fresh authentication check, never starts login or inference and does not change mode. A handled request is not successful sign-in."
+              "A new request expires after 15 minutes. The agent issues a fresh sign-in handoff notice even if already signed in (to switch accounts or API keys), without starting login, inference or changing mode."
             )
             .font(.callout).foregroundStyle(.secondary)
           }
@@ -163,11 +163,21 @@ struct AssistanceWorkspace: View {
       for query in queries { await model.load(query) }
       authorization.target =
         model.selectedAgentID.flatMap { $0 == model.actor?.id ? nil : $0 } ?? ""
+      if let preferred = target?["preferences"]?["provider"]?.string,
+        ["codex", "copilot", "antigravity"].contains(preferred)
+      {
+        authorization.provider = preferred
+      }
     }
     .onChange(of: authorization.target) { _, _ in
       screenID = ""
       authorization.application = ""
       authorization.desktopFallback = false
+      if let preferred = target?["preferences"]?["provider"]?.string,
+        ["codex", "copilot", "antigravity"].contains(preferred)
+      {
+        authorization.provider = preferred
+      }
     }
     .onChange(of: screenID) { _, _ in
       authorization.application = ""

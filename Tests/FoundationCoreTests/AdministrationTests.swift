@@ -72,6 +72,33 @@ final class AdministrationTests: XCTestCase {
         let expiry = try XCTUnwrap(proposal.result?["expires_at"]?.integer)
         XCTAssertTrue((899...901).contains(expiry - Int64(Date().timeIntervalSince1970)))
         XCTAssertEqual(proposal.result?["response_requested"]?.boolean, false)
+
+        // Founder can also request sign-in while Founder itself is in AI mode.
+        _ = try await model.perform(
+          Mutation(
+            .mode, target: PreviewIDs.mira,
+            body: .object(["mode": .string("ai"), "reason": .string("Switch Founder to AI mode")]),
+            revision: 1))
+        XCTAssertFalse(model.manualAvailable)
+        XCTAssertTrue(model.founderAgentControlsAvailable)
+        let aiModeProposal = try await model.perform(
+          Mutation(
+            .signInRequest, target: PreviewIDs.atlas,
+            body: .object([
+              "provider": .string("antigravity"),
+              "reason": .string("Switch Antigravity account to API key while in AI mode"),
+            ])))
+        XCTAssertEqual(aiModeProposal.state, .accepted)
+
+        let preselectedDraft = EditorDraft(
+          request: EditorRequest(
+            .signInRequest, target: PreviewIDs.atlas,
+            basis: .object([
+              "id": .string(PreviewIDs.atlas), "revision": .integer(4),
+              "preferences": .object(["provider": .string("antigravity")]),
+            ])),
+          actorID: PreviewIDs.mira)
+        XCTAssertEqual(preselectedDraft.provider, "antigravity")
       } else {
         do {
           _ = try await model.perform(mutation)

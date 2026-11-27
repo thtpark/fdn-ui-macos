@@ -39,7 +39,7 @@ public struct HumanHelpButton: View {
           }
           .disabled(!model.availableCommands.contains("share open"))
           Button("Agent diagnostics", systemImage: "stethoscope") { diagnostics = true }
-          Menu("Request fresh sign-in", systemImage: "key") {
+          Menu("Request sign-in", systemImage: "key") {
             ForEach(["codex", "copilot", "antigravity"], id: \.self) { provider in
               Button(provider == "antigravity" ? "Antigravity CLI" : provider.capitalized) {
                 model.editor = EditorRequest(
@@ -49,7 +49,7 @@ public struct HumanHelpButton: View {
             }
           }
           .disabled(
-            !model.founderAdministrationAvailable
+            !model.founderAgentControlsAvailable
               || !model.availableCommands.contains("agent request-sign-in"))
         } label: {
           Label("Help \(model.name(for: target))", systemImage: "lifepreserver")
