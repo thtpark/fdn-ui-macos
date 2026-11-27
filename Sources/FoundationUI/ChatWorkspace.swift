@@ -10,12 +10,10 @@ struct ChatWorkspace: View {
 	@State private var pendingDeleteID: String?
 	@State private var composerFocused = false
 	@AppStorage("foundation.chat.composerHeight") private var customComposerHeight: Double = 0
-	@State private var dragStartHeight: Double?
-	@State private var hoveringResizeHandle = false
-	@State private var currentRenderedComposerHeight: CGFloat = 34
+	@State private var currentRenderedComposerHeight: CGFloat = 28
 
-	private static let minComposerHeight: Double = 30
-	private static let maxComposerHeight: Double = 340
+	static let minComposerHeight: Double = 26
+	static let maxComposerHeight: Double = 400
 
 	private static let starterPrompts = [
 		"Summarize pending inbox messages and tasks awaiting verification.",
@@ -268,7 +266,6 @@ struct ChatWorkspace: View {
 				Divider()
 				confirmationBanner(pending)
 			}
-			Divider()
 			composerBar
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -472,126 +469,105 @@ struct ChatWorkspace: View {
 		}
 	}
 
-	private var composerResizeHandle: some View {
-		HStack {
-			Spacer()
-			Capsule()
-				.fill(
-					hoveringResizeHandle || dragStartHeight != nil
-						? Color.foundationAccent.opacity(0.75)
-						: Color.secondary.opacity(0.32)
-				)
-				.frame(width: 38, height: 4)
-			Spacer()
-		}
-		.frame(height: 10)
-		.contentShape(Rectangle())
-		.help("Drag up or down to resize chat input box (double-click to reset to auto)")
-		.accessibilityIdentifier("chat-composer-resize-handle")
-		.accessibilityLabel("Resize chat input height")
-		.onHover { hovering in
-			hoveringResizeHandle = hovering
-			if hovering {
-				NSCursor.resizeUpDown.push()
-			} else {
-				NSCursor.pop()
-			}
-		}
-		.onTapGesture(count: 2) {
-			customComposerHeight = 0
-		}
-		.gesture(
-			DragGesture(minimumDistance: 1, coordinateSpace: .global)
-				.onChanged { value in
-					let base =
-						dragStartHeight
-						?? (customComposerHeight > 0
-							? customComposerHeight
-							: Double(currentRenderedComposerHeight))
-					if dragStartHeight == nil {
-						dragStartHeight = base
-					}
-					let proposed = base - Double(value.translation.height)
-					customComposerHeight = min(
-						max(proposed, Self.minComposerHeight),
-						Self.maxComposerHeight)
-				}
-				.onEnded { _ in
-					dragStartHeight = nil
-				}
-		)
+	private var activeComposerHeight: CGFloat? {
+		guard customComposerHeight > 0 else { return nil }
+		return CGFloat(
+			min(
+				max(customComposerHeight, Self.minComposerHeight),
+				Self.maxComposerHeight))
 	}
 
 	private var composerBar: some View {
-		VStack(alignment: .leading, spacing: 6) {
-			composerResizeHandle
-
-			ChatComposerInput(
-				placeholder:
-					"Ask the AI model to inspect records, control the UI, or run shell and agent-cli commands...",
-				text: $promptText,
-				isFocused: $composerFocused,
-				fixedHeight: customComposerHeight > 0
-					? CGFloat(customComposerHeight) : nil,
-				onHeightChange: { height in
-					if abs(currentRenderedComposerHeight - height) > 0.5 {
-						currentRenderedComposerHeight = height
-					}
+		VStack(alignment: .leading, spacing: 0) {
+			ComposerResizeSplitter(
+				drawsDivider: true,
+				showsGripPill: true,
+				invertsDelta: false,
+				currentHeight: {
+					customComposerHeight > 0
+						? customComposerHeight
+						: Double(currentRenderedComposerHeight)
 				},
-				onSubmit: submitPrompt
+				onResize: { newHeight in
+					customComposerHeight = min(
+						max(newHeight, Self.minComposerHeight),
+						Self.maxComposerHeight)
+				},
+				onReset: {
+					customComposerHeight = 0
+				}
 			)
-			.padding(.horizontal, 10)
-			.padding(.vertical, 6)
-			.background(.background, in: RoundedRectangle(cornerRadius: 9))
-			.overlay(
-				RoundedRectangle(cornerRadius: 9)
-					.strokeBorder(
-						composerFocused
-							? Color.foundationAccent.opacity(0.6)
-							: Color.secondary.opacity(0.25),
-						lineWidth: 1)
-			)
+			.frame(maxWidth: .infinity)
+			.frame(height: 14)
 
-			HStack(spacing: 12) {
-				Text(
-					"Enter to send · Shift+Enter for new line · Drag top bar to resize"
+			VStack(alignment: .leading, spacing: 6) {
+				ChatComposerInput(
+					placeholder:
+						"Ask the AI model to inspect records, control the UI, or run shell and agent-cli commands...",
+					text: $promptText,
+					isFocused: $composerFocused,
+					fixedHeight: activeComposerHeight,
+					onHeightChange: { height in
+						if abs(currentRenderedComposerHeight - height) > 0.5 {
+							currentRenderedComposerHeight = height
+						}
+					},
+					onSubmit: submitPrompt
 				)
-				.font(.caption).foregroundStyle(.secondary)
-				if customComposerHeight > 0 {
-					Button("Auto height") {
-						customComposerHeight = 0
+				.fixedSize(horizontal: false, vertical: true)
+				.padding(.horizontal, 10)
+				.padding(.vertical, 6)
+				.background(.background, in: RoundedRectangle(cornerRadius: 9))
+				.overlay(
+					RoundedRectangle(cornerRadius: 9)
+						.strokeBorder(
+							composerFocused
+								? Color.foundationAccent.opacity(0.6)
+								: Color.secondary.opacity(0.25),
+							lineWidth: 1)
+				)
+
+				HStack(spacing: 12) {
+					Text(
+						"Enter to send · Shift+Enter for new line · Drag top divider up/down to resize"
+					)
+					.font(.caption).foregroundStyle(.secondary)
+					if customComposerHeight > 0 {
+						Button("Auto height") {
+							customComposerHeight = 0
+						}
+						.buttonStyle(.link)
+						.font(.caption)
+						.accessibilityIdentifier("chat-composer-reset-height")
 					}
-					.buttonStyle(.link)
-					.font(.caption)
-					.accessibilityIdentifier("chat-composer-reset-height")
-				}
-				Spacer()
-				if model.chatBusy {
-					Button("Stop", role: .destructive) {
-						model.stopChat()
+					Spacer()
+					if model.chatBusy {
+						Button("Stop", role: .destructive) {
+							model.stopChat()
+						}
+						.controlSize(.small)
+						.accessibilityIdentifier("chat-stop")
 					}
+					Button {
+						submitPrompt()
+					} label: {
+						Label("Send", systemImage: "arrow.up.circle.fill")
+					}
+					.buttonStyle(.borderedProminent)
 					.controlSize(.small)
-					.accessibilityIdentifier("chat-stop")
+					.keyboardShortcut(.return, modifiers: [.command])
+					.disabled(
+						model.chatBusy
+							|| promptText.trimmingCharacters(
+								in: .whitespacesAndNewlines
+							).isEmpty
+							|| !hasReadyProvider
+					)
+					.accessibilityIdentifier("chat-send")
 				}
-				Button {
-					submitPrompt()
-				} label: {
-					Label("Send", systemImage: "arrow.up.circle.fill")
-				}
-				.buttonStyle(.borderedProminent)
-				.controlSize(.small)
-				.keyboardShortcut(.return, modifiers: [.command])
-				.disabled(
-					model.chatBusy
-						|| promptText.trimmingCharacters(
-							in: .whitespacesAndNewlines
-						).isEmpty
-						|| !hasReadyProvider
-				)
-				.accessibilityIdentifier("chat-send")
 			}
+			.padding(.horizontal, 20).padding(.top, 0).padding(.bottom, 10)
 		}
-		.padding(.horizontal, 20).padding(.top, 2).padding(.bottom, 10)
 		.background(.bar)
 		.accessibilityElement(children: .contain)
 	}
@@ -876,6 +852,224 @@ final class ChatComposerTextView: NSTextView {
 	}
 }
 
+final class ComposerResizeBarNSView: NSView {
+	var drawsDivider = true
+	var showsGripPill = true
+	var drawsCornerGrip = false
+	var invertsDelta = false
+	var currentHeight: (() -> Double)?
+	var onResize: ((Double) -> Void)?
+	var onReset: (() -> Void)?
+
+	private var isHovering = false
+	private var isDragging = false
+	private var dragStartScreenY: CGFloat = 0
+	private var dragStartHeight: Double = 28
+	private var trackingAreaRef: NSTrackingArea?
+
+	override var mouseDownCanMoveWindow: Bool { false }
+
+	override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+	override func resetCursorRects() {
+		super.resetCursorRects()
+		addCursorRect(bounds, cursor: .resizeUpDown)
+	}
+
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let existing = trackingAreaRef {
+			removeTrackingArea(existing)
+		}
+		let area = NSTrackingArea(
+			rect: .zero,
+			options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+			owner: self,
+			userInfo: nil)
+		addTrackingArea(area)
+		trackingAreaRef = area
+	}
+
+	override func mouseEntered(with event: NSEvent) {
+		isHovering = true
+		needsDisplay = true
+	}
+
+	override func mouseExited(with event: NSEvent) {
+		isHovering = false
+		if !isDragging {
+			needsDisplay = true
+		}
+	}
+
+	private func screenY(for event: NSEvent) -> CGFloat {
+		if let window = event.window ?? self.window {
+			return window.convertPoint(toScreen: event.locationInWindow).y
+		}
+		return NSEvent.mouseLocation.y
+	}
+
+	private func applyScreenY(_ currentY: CGFloat) {
+		let rawDelta = Double(currentY - dragStartScreenY)
+		let signedDelta = invertsDelta ? -rawDelta : rawDelta
+		onResize?(dragStartHeight + signedDelta)
+	}
+
+	override func mouseDown(with event: NSEvent) {
+		if event.clickCount >= 2 {
+			onReset?()
+			return
+		}
+		isDragging = true
+		dragStartScreenY = screenY(for: event)
+		dragStartHeight = currentHeight?() ?? 28
+		needsDisplay = true
+
+		// For real hardware drags, track modal mouse events on the window (like NSSplitView)
+		// so NSHostingView gesture recognizers or fast pointer motion never interrupt resizing.
+		if let window = self.window, NSEvent.pressedMouseButtons & 1 != 0 {
+			NSCursor.resizeUpDown.push()
+			defer {
+				NSCursor.pop()
+				isDragging = false
+				needsDisplay = true
+			}
+			window.trackEvents(
+				matching: [.leftMouseDragged, .leftMouseUp],
+				timeout: NSEvent.foreverDuration,
+				mode: .eventTracking
+			) { trackedEvent, stop in
+				guard let trackedEvent else { return }
+				switch trackedEvent.type {
+				case .leftMouseDragged:
+					self.applyScreenY(NSEvent.mouseLocation.y)
+				case .leftMouseUp:
+					stop.pointee = true
+				default:
+					break
+				}
+			}
+		}
+	}
+
+	override func mouseDragged(with event: NSEvent) {
+		guard isDragging else { return }
+		applyScreenY(screenY(for: event))
+	}
+
+	override func mouseUp(with event: NSEvent) {
+		isDragging = false
+		needsDisplay = true
+	}
+
+	override func draw(_ dirtyRect: NSRect) {
+		super.draw(dirtyRect)
+		let active = isHovering || isDragging
+		let accent = NSColor(Color.foundationAccent)
+
+		if drawsDivider {
+			let lineColor =
+				active
+				? accent.withAlphaComponent(0.65)
+				: NSColor.separatorColor
+			lineColor.setFill()
+			let lineThickness: CGFloat = active ? 1.5 : 1.0
+			NSRect(
+				x: 0,
+				y: bounds.maxY - lineThickness,
+				width: bounds.width,
+				height: lineThickness
+			).fill()
+		}
+
+		if showsGripPill {
+			let pillWidth: CGFloat = 42
+			let pillHeight: CGFloat = 4
+			let pillRect = NSRect(
+				x: (bounds.width - pillWidth) / 2,
+				y: (bounds.height - pillHeight) / 2 - 1,
+				width: pillWidth,
+				height: pillHeight)
+			let path = NSBezierPath(
+				roundedRect: pillRect, xRadius: pillHeight / 2,
+				yRadius: pillHeight / 2)
+			(active
+				? accent.withAlphaComponent(0.85)
+				: NSColor.secondaryLabelColor.withAlphaComponent(0.38))
+				.setFill()
+			path.fill()
+		}
+
+		if drawsCornerGrip {
+			let strokeColor =
+				active
+				? accent.withAlphaComponent(0.85)
+				: NSColor.secondaryLabelColor.withAlphaComponent(0.45)
+			strokeColor.setStroke()
+			let path = NSBezierPath()
+			path.lineWidth = 1.25
+			path.lineCapStyle = .round
+			for offset: CGFloat in [4, 8, 12] {
+				path.move(to: NSPoint(x: bounds.maxX - offset, y: bounds.minY + 2))
+				path.line(to: NSPoint(x: bounds.maxX - 2, y: bounds.minY + offset))
+			}
+			path.stroke()
+		}
+	}
+}
+
+private struct ComposerResizeSplitter: NSViewRepresentable {
+	let drawsDivider: Bool
+	let showsGripPill: Bool
+	let invertsDelta: Bool
+	let currentHeight: () -> Double
+	let onResize: (Double) -> Void
+	let onReset: () -> Void
+
+	func makeNSView(context: Context) -> ComposerResizeBarNSView {
+		let view = ComposerResizeBarNSView()
+		view.drawsDivider = drawsDivider
+		view.showsGripPill = showsGripPill
+		view.invertsDelta = invertsDelta
+		view.currentHeight = currentHeight
+		view.onResize = onResize
+		view.onReset = onReset
+		view.toolTip =
+			"Drag up or down to resize chat input box (double-click to reset to auto height)"
+		if showsGripPill {
+			view.setAccessibilityIdentifier("chat-composer-resize-handle")
+			view.setAccessibilityLabel("Resize chat input height")
+		}
+		return view
+	}
+
+	func updateNSView(_ nsView: ComposerResizeBarNSView, context: Context) {
+		nsView.drawsDivider = drawsDivider
+		nsView.showsGripPill = showsGripPill
+		nsView.invertsDelta = invertsDelta
+		nsView.currentHeight = currentHeight
+		nsView.onResize = onResize
+		nsView.onReset = onReset
+		nsView.window?.invalidateCursorRects(for: nsView)
+	}
+}
+
+final class ChatComposerScrollView: NSScrollView {
+	var preferredHeight: CGFloat = 24 {
+		didSet {
+			if abs(oldValue - preferredHeight) > 0.5 {
+				invalidateIntrinsicContentSize()
+			}
+		}
+	}
+
+	override var mouseDownCanMoveWindow: Bool { false }
+
+	override var intrinsicContentSize: NSSize {
+		NSSize(width: NSView.noIntrinsicMetric, height: preferredHeight)
+	}
+}
+
 private struct ChatComposerInput: NSViewRepresentable {
 	let placeholder: String
 	@Binding var text: String
@@ -888,8 +1082,8 @@ private struct ChatComposerInput: NSViewRepresentable {
 		Coordinator(parent: self)
 	}
 
-	func makeNSView(context: Context) -> NSScrollView {
-		let scrollView = NSScrollView()
+	func makeNSView(context: Context) -> ChatComposerScrollView {
+		let scrollView = ChatComposerScrollView()
 		scrollView.drawsBackground = false
 		scrollView.borderType = .noBorder
 		scrollView.hasVerticalScroller = false
@@ -906,7 +1100,7 @@ private struct ChatComposerInput: NSViewRepresentable {
 		layoutManager.addTextContainer(textContainer)
 
 		let textView = ChatComposerTextView(
-			frame: NSRect(x: 0, y: 0, width: 400, height: 40),
+			frame: NSRect(x: 0, y: 0, width: 400, height: 28),
 			textContainer: textContainer)
 		textView.delegate = context.coordinator
 		textView.isRichText = false
@@ -947,10 +1141,15 @@ private struct ChatComposerInput: NSViewRepresentable {
 		return scrollView
 	}
 
-	func updateNSView(_ nsView: NSScrollView, context: Context) {
+	func updateNSView(_ nsView: ChatComposerScrollView, context: Context) {
 		context.coordinator.parent = self
 		guard let textView = nsView.documentView as? ChatComposerTextView else { return }
 		textView.placeholderString = placeholder
+		var shouldInvalidate = false
+		if context.coordinator.lastFixedHeight != fixedHeight {
+			context.coordinator.lastFixedHeight = fixedHeight
+			shouldInvalidate = true
+		}
 		if textView.string != text {
 			context.coordinator.isProgrammaticUpdate = true
 			textView.string = text
@@ -958,6 +1157,17 @@ private struct ChatComposerInput: NSViewRepresentable {
 			textView.setSelectedRange(NSRange(location: end, length: 0))
 			textView.needsDisplay = true
 			context.coordinator.isProgrammaticUpdate = false
+			shouldInvalidate = true
+		}
+		if shouldInvalidate {
+			let updatedHeight = measureAndApplyHeight(
+				nsView: nsView, proposedWidth: nsView.bounds.width)
+			nsView.preferredHeight = updatedHeight
+			nsView.invalidateIntrinsicContentSize()
+			nsView.needsLayout = true
+			Task { @MainActor in
+				onHeightChange(updatedHeight)
+			}
 		}
 		if isFocused, let window = nsView.window, window.firstResponder !== textView {
 			Task { @MainActor in
@@ -971,26 +1181,22 @@ private struct ChatComposerInput: NSViewRepresentable {
 		}
 	}
 
-	func sizeThatFits(
-		_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context
-	) -> CGSize {
+	private func measureAndApplyHeight(
+		nsView: ChatComposerScrollView, proposedWidth: CGFloat?
+	) -> CGFloat {
 		guard let textView = nsView.documentView as? ChatComposerTextView,
 			let layoutManager = textView.layoutManager,
 			let textContainer = textView.textContainer
 		else {
-			return CGSize(width: proposal.width ?? 320, height: 42)
+			return fixedHeight ?? 28
 		}
 		let font = textView.font ?? NSFont.preferredFont(forTextStyle: .body)
 		let lineHeight = layoutManager.defaultLineHeight(for: font)
 		let insetY = textView.textContainerInset.height * 2
-		let singleLineHeight = ceil(lineHeight + insetY)
-		let minHeight =
-			fixedHeight.map { max($0, singleLineHeight) } ?? singleLineHeight
-		let maxHeight =
-			fixedHeight.map { max($0, singleLineHeight) }
-			?? ceil(lineHeight * 5 + insetY)
+		let singleLineHeight = max(ceil(lineHeight + insetY), 24)
 
-		let width = max(proposal.width ?? nsView.bounds.width, 120)
+		let rawWidth = proposedWidth ?? nsView.bounds.width
+		let width = max(rawWidth > 1 ? rawWidth : 320, 120)
 		let scrollerWidth =
 			nsView.hasVerticalScroller ? nsView.verticalScroller?.frame.width ?? 0 : 0
 		let contentWidth = max(width - scrollerWidth, 80)
@@ -1006,21 +1212,40 @@ private struct ChatComposerInput: NSViewRepresentable {
 			layoutManager.extraLineFragmentTextContainer != nil
 			? layoutManager.extraLineFragmentRect : .zero
 		let rawContentHeight = max(usedRect.maxY, extraRect.maxY) + insetY
-		let needsScroll = rawContentHeight > maxHeight + 1
+
+		let resolvedHeight: CGFloat
+		if let fixedHeight {
+			resolvedHeight = max(ceil(fixedHeight), singleLineHeight)
+		} else {
+			let autoMax = ceil(lineHeight * 5 + insetY)
+			resolvedHeight = min(max(ceil(rawContentHeight), singleLineHeight), autoMax)
+		}
+
+		let needsScroll = rawContentHeight > resolvedHeight + 1
 		if nsView.hasVerticalScroller != needsScroll {
 			nsView.hasVerticalScroller = needsScroll
 		}
-		let clampedHeight = min(max(ceil(rawContentHeight), minHeight), maxHeight)
+		return resolvedHeight
+	}
+
+	func sizeThatFits(
+		_ proposal: ProposedViewSize, nsView: ChatComposerScrollView, context: Context
+	) -> CGSize {
+		let resolvedHeight = measureAndApplyHeight(
+			nsView: nsView, proposedWidth: proposal.width)
+		nsView.preferredHeight = resolvedHeight
 		Task { @MainActor in
-			onHeightChange(clampedHeight)
+			onHeightChange(resolvedHeight)
 		}
-		return CGSize(width: proposal.width ?? width, height: clampedHeight)
+		let width = max(proposal.width ?? nsView.bounds.width, 120)
+		return CGSize(width: width, height: resolvedHeight)
 	}
 
 	@MainActor
 	final class Coordinator: NSObject, NSTextViewDelegate {
 		var parent: ChatComposerInput
 		var isProgrammaticUpdate = false
+		var lastFixedHeight: CGFloat?
 
 		init(parent: ChatComposerInput) {
 			self.parent = parent
@@ -1032,6 +1257,12 @@ private struct ChatComposerInput: NSViewRepresentable {
 			else { return }
 			if parent.text != textView.string {
 				parent.text = textView.string
+			}
+			if let scrollView = textView.enclosingScrollView as? ChatComposerScrollView {
+				let updatedHeight = parent.measureAndApplyHeight(
+					nsView: scrollView, proposedWidth: scrollView.bounds.width)
+				scrollView.preferredHeight = updatedHeight
+				scrollView.invalidateIntrinsicContentSize()
 			}
 		}
 	}

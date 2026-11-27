@@ -542,6 +542,139 @@ final class FounderChatViewTests: XCTestCase {
     await app.shutdown()
   }
 
+  func testComposerResizeHandleHitTestsAndResizesInputBoxInRealWindow() async throws {
+    UserDefaults.standard.removeObject(forKey: "foundation.chat.composerHeight")
+    defer { UserDefaults.standard.removeObject(forKey: "foundation.chat.composerHeight") }
+
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("resize-composer-chat")),
+      client: PreviewCLI(founder: true), chatModelClient: ScriptedChatModelClient(outputs: []))
+    app.setVisible(true)
+    await app.connect()
+    app.section = .chat
+    await app.refreshChatProviders()
+
+    let hostingView = NSHostingView(
+      rootView: ChatWorkspace(model: app).frame(width: 1100, height: 760))
+    let window = NSWindow(
+      contentRect: NSRect(x: 100, y: 100, width: 1100, height: 760),
+      styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    defer { window.contentView = nil }
+    window.contentView = hostingView
+    hostingView.frame = NSRect(x: 0, y: 0, width: 1100, height: 760)
+    hostingView.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(80))
+    hostingView.layoutSubtreeIfNeeded()
+
+    let splitter = try XCTUnwrap(findResizeBar(in: hostingView))
+    let scrollView = try XCTUnwrap(findComposerScrollView(in: hostingView))
+    XCTAssertFalse(splitter.mouseDownCanMoveWindow)
+
+    let initialHeight = scrollView.frame.height
+    XCTAssertLessThanOrEqual(initialHeight, 32, "Default single-line composer should start compact")
+
+    // Verify AppKit hit-testing reaches the resize bar directly (not blocked by any overlay or bar view)
+    let centerInWindow = splitter.convert(
+      NSPoint(x: splitter.bounds.midX, y: splitter.bounds.midY), to: nil)
+    let hitView = try XCTUnwrap(window.contentView?.hitTest(centerInWindow))
+    XCTAssertTrue(
+      hitView === splitter || hitView.isDescendant(of: splitter),
+      "Expected resize bar to win hitTest, got \(type(of: hitView))")
+
+    // Drag upward by +130pt -> composer height must grow by ~130pt
+    let downEvent = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .leftMouseDown, location: centerInWindow, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+    )
+    splitter.mouseDown(with: downEvent)
+
+    let dragUpLocation = NSPoint(x: centerInWindow.x, y: centerInWindow.y + 130)
+    let dragUpEvent = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .leftMouseDragged, location: dragUpLocation, modifierFlags: [], timestamp: 0.02,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+    )
+    splitter.mouseDragged(with: dragUpEvent)
+
+    let upEvent = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .leftMouseUp, location: dragUpLocation, modifierFlags: [], timestamp: 0.04,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 0)
+    )
+    splitter.mouseUp(with: upEvent)
+
+    try await Task.sleep(for: .milliseconds(50))
+    hostingView.layoutSubtreeIfNeeded()
+    let expandedHeight = scrollView.frame.height
+    XCTAssertGreaterThan(
+      expandedHeight, initialHeight + 115,
+      "Expected composer scroll view to expand from \(initialHeight) to ~\(initialHeight + 130), got \(expandedHeight)"
+    )
+
+    // Drag downward by -90pt -> composer height must shrink accordingly
+    let secondCenter = splitter.convert(
+      NSPoint(x: splitter.bounds.midX, y: splitter.bounds.midY), to: nil)
+    let downEvent2 = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .leftMouseDown, location: secondCenter, modifierFlags: [], timestamp: 0.1,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1)
+    )
+    splitter.mouseDown(with: downEvent2)
+    let dragDownLocation = NSPoint(x: secondCenter.x, y: secondCenter.y - 90)
+    let dragDownEvent = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .leftMouseDragged, location: dragDownLocation, modifierFlags: [], timestamp: 0.12,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1)
+    )
+    splitter.mouseDragged(with: dragDownEvent)
+    let upEvent2 = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .leftMouseUp, location: dragDownLocation, modifierFlags: [], timestamp: 0.14,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0)
+    )
+    splitter.mouseUp(with: upEvent2)
+
+    try await Task.sleep(for: .milliseconds(50))
+    hostingView.layoutSubtreeIfNeeded()
+    let shrunkHeight = scrollView.frame.height
+    XCTAssertLessThan(
+      shrunkHeight, expandedHeight - 75,
+      "Expected composer scroll view to shrink from \(expandedHeight), got \(shrunkHeight)")
+
+    // Double-click resets back to compact auto single-line height
+    let resetCenter = splitter.convert(
+      NSPoint(x: splitter.bounds.midX, y: splitter.bounds.midY), to: nil)
+    let doubleClick = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .leftMouseDown, location: resetCenter, modifierFlags: [], timestamp: 0.2,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 3, clickCount: 2, pressure: 1)
+    )
+    splitter.mouseDown(with: doubleClick)
+    try await Task.sleep(for: .milliseconds(50))
+    hostingView.layoutSubtreeIfNeeded()
+    XCTAssertEqual(scrollView.frame.height, initialHeight, accuracy: 2)
+
+    await app.shutdown()
+  }
+
+  private func findResizeBar(in root: NSView) -> ComposerResizeBarNSView? {
+    if let match = root as? ComposerResizeBarNSView { return match }
+    for child in root.subviews {
+      if let found = findResizeBar(in: child) { return found }
+    }
+    return nil
+  }
+
+  private func findComposerScrollView(in root: NSView) -> ChatComposerScrollView? {
+    if let match = root as? ChatComposerScrollView { return match }
+    for child in root.subviews {
+      if let found = findComposerScrollView(in: child) { return found }
+    }
+    return nil
+  }
+
   private func findComposerTextView(in root: NSView) -> ChatComposerTextView? {
     if let match = root as? ChatComposerTextView { return match }
     for child in root.subviews {
