@@ -599,20 +599,23 @@ public struct ChatAction: Codable, Equatable, Sendable {
 public struct ChatStepEnvelope: Codable, Equatable, Sendable {
   public var reply: String
   public var actions: [ChatAction]
+  public var done: Bool?
 
-  public init(reply: String, actions: [ChatAction] = []) {
+  public init(reply: String, actions: [ChatAction] = [], done: Bool? = nil) {
     self.reply = reply
     self.actions = actions
+    self.done = done
   }
 
   enum CodingKeys: String, CodingKey {
-    case reply, actions
+    case reply, actions, done
   }
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     reply = try container.decodeIfPresent(String.self, forKey: .reply) ?? ""
     actions = try container.decodeIfPresent([ChatAction].self, forKey: .actions) ?? []
+    done = try container.decodeIfPresent(Bool.self, forKey: .done)
   }
 
   public static func parse(_ raw: String) throws -> ChatStepEnvelope {
@@ -622,30 +625,143 @@ public struct ChatStepEnvelope: Codable, Equatable, Sendable {
     }
     let candidate = unwrapCodeFence(trimmed)
     if candidate.hasPrefix("{") {
-      do {
-        let envelope = try JSONDecoder().decode(ChatStepEnvelope.self, from: Data(candidate.utf8))
-        if envelope.actions.isEmpty
-          && envelope.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-          throw CLIFailure(
-            code: "provider-failed",
-            message: "The AI model returned neither actions nor a reply message.")
-        }
-        if envelope.actions.count > 12 {
-          throw CLIFailure(
-            code: "provider-failed",
-            message: "The AI model requested more than 12 actions in a single step.")
-        }
-        return envelope
-      } catch let failure as CLIFailure {
-        throw failure
-      } catch {
+      return try decodeValidatedEnvelope(candidate)
+    }
+    if let embedded = try extractEmbeddedEnvelope(from: trimmed) {
+      return embedded
+    }
+    return ChatStepEnvelope(reply: trimmed, actions: [], done: nil)
+  }
+
+  private static func decodeValidatedEnvelope(_ jsonText: String) throws -> ChatStepEnvelope {
+    do {
+      let envelope = try JSONDecoder().decode(ChatStepEnvelope.self, from: Data(jsonText.utf8))
+      if envelope.actions.isEmpty
+        && envelope.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      {
         throw CLIFailure(
           code: "provider-failed",
-          message: "The AI model returned malformed structured JSON: \(error.localizedDescription)")
+          message: "The AI model returned neither actions nor a reply message.")
+      }
+      if envelope.actions.count > 12 {
+        throw CLIFailure(
+          code: "provider-failed",
+          message: "The AI model requested more than 12 actions in a single step.")
+      }
+      return envelope
+    } catch let failure as CLIFailure {
+      throw failure
+    } catch {
+      throw CLIFailure(
+        code: "provider-failed",
+        message: "The AI model returned malformed structured JSON: \(error.localizedDescription)")
+    }
+  }
+
+  private static func extractEmbeddedEnvelope(from text: String) throws -> ChatStepEnvelope? {
+    // 1. Check for a fenced ```json / ``` block preceded or followed by prose.
+    if let fenceRange = text.range(of: "```") {
+      let leadingProse = String(text[..<fenceRange.lowerBound]).trimmingCharacters(
+        in: .whitespacesAndNewlines)
+      let afterStart = text[fenceRange.upperBound...]
+      if let lineBreak = afterStart.firstIndex(of: "\n") {
+        let lang = afterStart[..<lineBreak].trimmingCharacters(in: .whitespacesAndNewlines)
+          .lowercased()
+        if lang.isEmpty || lang == "json" {
+          let bodyStart = afterStart.index(after: lineBreak)
+          let remaining = afterStart[bodyStart...]
+          if let closeRange = remaining.range(of: "```") {
+            let block = String(remaining[..<closeRange.lowerBound]).trimmingCharacters(
+              in: .whitespacesAndNewlines)
+            if block.hasPrefix("{"),
+              block.contains("\"actions\"") || block.contains("\"reply\"")
+            {
+              var decoded = try decodeValidatedEnvelope(block)
+              if decoded.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                !leadingProse.isEmpty
+              {
+                decoded.reply = leadingProse
+              }
+              return decoded
+            }
+          } else {
+            let unclosed = String(remaining).trimmingCharacters(in: .whitespacesAndNewlines)
+            if unclosed.hasPrefix("{"),
+              unclosed.contains("\"actions\"") || unclosed.contains("\"reply\"")
+            {
+              throw CLIFailure(
+                code: "provider-failed",
+                message: "The AI model returned an unclosed JSON code fence.")
+            }
+          }
+        }
       }
     }
-    return ChatStepEnvelope(reply: trimmed, actions: [])
+
+    // 2. Scan for a top-level JSON object containing "actions" and/or "reply" after leading prose.
+    var searchStart = text.startIndex
+    while let braceStart = text[searchStart...].firstIndex(of: "{") {
+      let leadingProse = String(text[..<braceStart]).trimmingCharacters(in: .whitespacesAndNewlines)
+      if let braceEnd = matchingClosingBrace(in: text, from: braceStart) {
+        let slice = String(text[braceStart...braceEnd])
+        if slice.contains("\"actions\"") || (slice.contains("\"reply\"") && slice.contains("\"done\"")) {
+          if let rawObj = try? JSONDecoder().decode(JSONValue.self, from: Data(slice.utf8)),
+            let fields = rawObj.object,
+            fields["actions"] != nil || fields["reply"] != nil
+          {
+            var decoded = try decodeValidatedEnvelope(slice)
+            if decoded.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !leadingProse.isEmpty
+            {
+              decoded.reply = leadingProse
+            }
+            return decoded
+          }
+        }
+        searchStart = text.index(after: braceEnd)
+      } else {
+        let tail = String(text[braceStart...])
+        if tail.contains("\"actions\"") || tail.contains("\"reply\"") {
+          throw CLIFailure(
+            code: "provider-failed",
+            message: "The AI model returned a truncated structured JSON envelope.")
+        }
+        break
+      }
+    }
+    return nil
+  }
+
+  private static func matchingClosingBrace(
+    in text: String, from openIndex: String.Index
+  ) -> String.Index? {
+    var depth = 0
+    var inString = false
+    var escaped = false
+    var idx = openIndex
+    while idx < text.endIndex {
+      let ch = text[idx]
+      if inString {
+        if escaped {
+          escaped = false
+        } else if ch == "\\" {
+          escaped = true
+        } else if ch == "\"" {
+          inString = false
+        }
+      } else {
+        if ch == "\"" {
+          inString = true
+        } else if ch == "{" {
+          depth += 1
+        } else if ch == "}" {
+          depth -= 1
+          if depth == 0 { return idx }
+        }
+      }
+      idx = text.index(after: idx)
+    }
+    return nil
   }
 
   private static func unwrapCodeFence(_ text: String) -> String {
@@ -1354,12 +1470,30 @@ public enum CopilotEventParser {
       try settings.encoded().write(
         to: settingsDir.appendingPathComponent("settings.json"), options: .atomic)
 
+      let apiKey = resolveAntigravityAPIKey(home: home)
+      if apiKey == nil {
+        let sharedAuthDir = home.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+        for name in [
+          "antigravity-oauth-token", "installation_id", "jetski_state.pbtxt",
+          "google_accounts.json", "oauth_creds.json",
+        ] {
+          let src = sharedAuthDir.appendingPathComponent(name)
+          let dst = settingsDir.appendingPathComponent(name)
+          if FileManager.default.fileExists(atPath: src.path),
+            !FileManager.default.fileExists(atPath: dst.path)
+          {
+            try? FileManager.default.createSymbolicLink(at: dst, withDestinationURL: src)
+          }
+        }
+      }
+
       let args = [
         "acp", "--stdio", "--include-default-customizations=false", "--disable-telemetry",
         "--gemini-dir", relative, "--agent", agentName,
       ]
       let session = ACPSessionProcess(
-        executable: executable, arguments: args, directory: invocationDir, timeout: timeout)
+        executable: executable, arguments: args, directory: invocationDir,
+        apiKey: apiKey, timeout: timeout)
       return try await withTaskCancellationHandler {
         try await Task.detached(priority: .userInitiated) {
           try session.exchange(prompt: prompt, model: model)
@@ -1368,6 +1502,30 @@ public enum CopilotEventParser {
         session.stop(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
       }
     }
+
+    private static func resolveAntigravityAPIKey(home: URL) -> String? {
+      let candidates = [
+        home.appendingPathComponent(".foundation/state/providers/antigravity/gemini-api-key"),
+        home.appendingPathComponent(".gemini/antigravity-cli/gemini-api-key"),
+      ]
+      for url in candidates {
+        if let raw = try? String(contentsOf: url, encoding: .utf8) {
+          let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty, trimmed.count <= 512,
+            !trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value >= 0x7f })
+          {
+            return trimmed
+          }
+        }
+      }
+      if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+        !envKey.isEmpty, envKey.count <= 512
+      {
+        return envKey
+      }
+      return nil
+    }
   }
 
   private final class ACPSessionProcess: @unchecked Sendable {
@@ -1375,16 +1533,18 @@ public enum CopilotEventParser {
     private let executable: String
     private let arguments: [String]
     private let directory: URL
+    private let apiKey: String?
     private let timeout: Int
     private var process: Process?
     private var finished = false
     private var failure: CLIFailure?
     private var pendingStdout = Data()
 
-    init(executable: String, arguments: [String], directory: URL, timeout: Int) {
+    init(executable: String, arguments: [String], directory: URL, apiKey: String?, timeout: Int) {
       self.executable = executable
       self.arguments = arguments
       self.directory = directory
+      self.apiKey = apiKey
       self.timeout = timeout
     }
 
@@ -1399,7 +1559,11 @@ public enum CopilotEventParser {
       child.executableURL = URL(fileURLWithPath: executable)
       child.arguments = arguments
       child.currentDirectoryURL = directory
-      child.environment = ProcessInfo.processInfo.environment
+      var env = ProcessInfo.processInfo.environment
+      if let apiKey, !apiKey.isEmpty {
+        env["GEMINI_API_KEY"] = apiKey
+      }
+      child.environment = env
       child.standardOutput = outPipe
       child.standardError = errPipe
       child.standardInput = inPipe
@@ -1450,7 +1614,7 @@ public enum CopilotEventParser {
             "terminal": .bool(false),
           ]),
           "clientInfo": .object([
-            "name": .string("FoundationDesktop"), "version": .string("0.4.12"),
+            "name": .string("FoundationDesktop"), "version": .string("0.4.18"),
           ]),
         ]),
         reader: reader, writer: writer, onNotify: nil)
@@ -1459,25 +1623,43 @@ public enum CopilotEventParser {
           code: "prerequisite", message: "Antigravity returned an unsupported ACP version.")
       }
 
+      var nextID: Int64 = 2
+      if let apiKey, !apiKey.isEmpty {
+        _ = try call(
+          id: nextID, method: "authenticate",
+          params: .object(["methodId": .string("gemini-api-key")]),
+          reader: reader, writer: writer, onNotify: nil)
+        nextID += 1
+      }
+
       let newSession = try call(
-        id: 2, method: "session/new",
+        id: nextID, method: "session/new",
         params: .object(["cwd": .string(directory.path), "mcpServers": .array([])]),
         reader: reader, writer: writer, onNotify: nil)
+      nextID += 1
       guard let sessionID = newSession["sessionId"]?.string, !sessionID.isEmpty else {
         throw CLIFailure(
           code: "provider-failed", message: "Antigravity omitted its ACP session identifier.")
       }
 
       if !model.isEmpty {
+        let availableIDs =
+          (newSession["models"]?["availableModels"]?.array ?? []).compactMap {
+            $0["modelId"]?.string
+          }
+        let resolvedModel =
+          !availableIDs.contains(model) && availableIDs.contains(model + "-high")
+          ? model + "-high" : model
         _ = try call(
-          id: 3, method: "session/set_model",
-          params: .object(["sessionId": .string(sessionID), "modelId": .string(model)]),
+          id: nextID, method: "session/set_model",
+          params: .object(["sessionId": .string(sessionID), "modelId": .string(resolvedModel)]),
           reader: reader, writer: writer, onNotify: nil)
+        nextID += 1
       }
 
       var collected = ""
       let promptResult = try call(
-        id: 4, method: "session/prompt",
+        id: nextID, method: "session/prompt",
         params: .object([
           "sessionId": .string(sessionID),
           "prompt": .array([
@@ -1513,7 +1695,7 @@ public enum CopilotEventParser {
           code: "provider-failed", message: "Antigravity turn did not finish cleanly.")
       }
       _ = try call(
-        id: 5, method: "session/close",
+        id: nextID + 1, method: "session/close",
         params: .object(["sessionId": .string(sessionID)]),
         reader: reader, writer: writer, onNotify: nil)
 

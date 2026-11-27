@@ -504,6 +504,44 @@ final class FounderChatViewTests: XCTestCase {
     await app.shutdown()
   }
 
+  func testLongMultiStepTurnAndPrematureEmptyActionsContinueUntilFullCompletion() async throws {
+    var scriptedOutputs: [String] = []
+    for step in 1...12 {
+      scriptedOutputs.append(
+        #"Checking step \#(step): {"reply":"Step \#(step) progress...","actions":[{"type":"read","query_kind":"projects"}],"done":false}"#
+      )
+    }
+    // Emit a premature actions=[] with done=false — engine must nudge continuation instead of stopping as done!
+    scriptedOutputs.append(
+      #"{"reply":"Next, I'll check the agents registry...","actions":[],"done":false}"#
+    )
+    scriptedOutputs.append(
+      #"{"reply":"Inspecting agents...","actions":[{"type":"read","query_kind":"agents"}],"done":false}"#
+    )
+    scriptedOutputs.append(
+      #"{"reply":"Completed all 13 action steps and verified project and agent state.","actions":[],"done":true}"#
+    )
+
+    let scripted = ScriptedChatModelClient(outputs: scriptedOutputs)
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("long-turn-chat")),
+      client: PreviewCLI(founder: true), chatModelClient: scripted)
+    app.setVisible(true)
+    await app.connect()
+    await app.sendChatPrompt("Run a 13-step full audit without stopping early")
+
+    let turn = try XCTUnwrap(app.selectedChat?.turns.first)
+    XCTAssertEqual(turn.state, .completed)
+    XCTAssertEqual(turn.actions.count, 13)
+    XCTAssertTrue(
+      turn.assistantReply.contains("Completed all 13 action steps"), turn.assistantReply)
+    let prompts = await scripted.prompts
+    XCTAssertEqual(prompts.count, 15)
+    XCTAssertTrue(prompts[13].contains("CONTINUATION_REQUIRED"))
+    await app.shutdown()
+  }
+
   private func findComposerTextView(in root: NSView) -> ChatComposerTextView? {
     if let match = root as? ChatComposerTextView { return match }
     for child in root.subviews {

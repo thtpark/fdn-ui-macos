@@ -125,9 +125,29 @@ final class FounderChatTests: XCTestCase {
     XCTAssertTrue(plain.actions.isEmpty)
     XCTAssertEqual(plain.reply, "Plain conversational answer with no actions.")
 
+    let prosePlusFence = """
+      Let me inspect Agent2 diagnostics first:
+      ```json
+      {"reply": "", "actions": [{"type": "read", "query_kind": "agents"}], "done": false}
+      ```
+      """
+    let parsedProseFence = try ChatStepEnvelope.parse(prosePlusFence)
+    XCTAssertEqual(parsedProseFence.actions.count, 1)
+    XCTAssertEqual(parsedProseFence.done, false)
+    XCTAssertEqual(parsedProseFence.reply, "Let me inspect Agent2 diagnostics first:")
+
+    let prosePlusInline =
+      #"Checking tasks now: {"reply": "Reading tasks...", "actions": [{"type": "read", "query_kind": "tasks"}], "done": false}"#
+    let parsedInline = try ChatStepEnvelope.parse(prosePlusInline)
+    XCTAssertEqual(parsedInline.actions.count, 1)
+    XCTAssertEqual(parsedInline.done, false)
+
     XCTAssertThrowsError(try ChatStepEnvelope.parse("   "))
     XCTAssertThrowsError(try ChatStepEnvelope.parse(#"{"reply": "", "actions": []}"#))
     XCTAssertThrowsError(try ChatStepEnvelope.parse(#"{"reply": "unterminated"#))
+    XCTAssertThrowsError(
+      try ChatStepEnvelope.parse(#"Let me check: {"reply": "truncated", "actions": [{"type": "read""#)
+    )
   }
 
   func testChatPersistenceIsOwnerOnlyAndIsolatedByIdentityAndSettings() async throws {

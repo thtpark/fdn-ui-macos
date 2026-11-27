@@ -1021,9 +1021,15 @@ public final class AppModel {
           }
           self.observingReady = false
           if (error as? CLIFailure)?.code == "permission-denied" {
-            self.watchError =
-              "Observation disconnected: \(error.localizedDescription). Reconnect to revalidate cached data."
-            return
+            let stillAuthorized = await self.verifyIdentityStillActive(client: client, token: token)
+            guard !Task.isCancelled, self.session == token, self.connected, self.visible else {
+              return
+            }
+            if !stillAuthorized {
+              self.watchError =
+                "Observation disconnected: \(error.localizedDescription). Reconnect to revalidate cached data."
+              return
+            }
           }
           self.watchError = error.localizedDescription
         }
@@ -1034,6 +1040,32 @@ public final class AppModel {
         }
         backoffSeconds = min(backoffSeconds * 2, 5)
       }
+    }
+  }
+
+  private func verifyIdentityStillActive(client: any AgentCLI, token: UUID) async -> Bool {
+    guard let expectedBinding = binding else { return false }
+    do {
+      let idResponse = try await client.runRead(arguments: ["agent", "identity"])
+      guard session == token, connected else { return false }
+      let currentBinding = try IdentityBinding(idResponse.data)
+      guard currentBinding == expectedBinding else { return false }
+      let statusResponse = try await client.runRead(arguments: ["status"])
+      if let rawAgent = statusResponse.data["agent"],
+        let currentActor = try? AgentSnapshot(rawAgent)
+      {
+        return currentActor.id == expectedBinding.agentID && currentActor.active
+      }
+      return true
+    } catch let failure as CLIFailure where failure.code == "permission-denied" {
+      return false
+    } catch {
+      // If runRead isn't implemented (e.g., PreviewCLI/EmbeddedCLI) or transport is transiently reconnecting,
+      // only treat as terminal when runRead explicitly returned permission-denied or a mismatched binding.
+      if (error as? CLIFailure)?.code == "prerequisite" {
+        return false
+      }
+      return true
     }
   }
 

@@ -26,7 +26,7 @@ public enum ObservationEvent: Sendable {
 
     public func events() -> AsyncThrowingStream<ObservationEvent, any Error> {
       listener?.finish()
-      return AsyncThrowingStream(bufferingPolicy: .bufferingOldest(32)) { continuation in
+      return AsyncThrowingStream(bufferingPolicy: .bufferingOldest(512)) { continuation in
         listener = continuation
         continuation.yield(.connection(ready))
       }
@@ -175,6 +175,18 @@ public enum ObservationEvent: Sendable {
           for waiter in readyWaiters.values { waiter.resume() }
           readyWaiters.removeAll()
           yield(.connection(true))
+          if !subscriptions.isEmpty, let child {
+            let currentSubscriptions = Array(subscriptions)
+            let subID = "read_" + UUID().uuidString.lowercased()
+            if let encodedQueries = try? JSONDecoder().decode(
+              JSONValue.self, from: JSONEncoder().encode(currentSubscriptions)),
+              let subBytes = try? JSONValue.object([
+                "id": .string(subID), "op": .string("subscribe"), "queries": encodedQueries,
+              ]).encoded()
+            {
+              enqueue(id: subID, data: subBytes + Data([10]), child: child)
+            }
+          }
         case "result":
           guard let id = frame["id"]?.string, let waiter = pending.removeValue(forKey: id) else {
             return
@@ -306,7 +318,7 @@ public enum ObservationEvent: Sendable {
 
     init(settings: ConnectionSettings) throws {
       let pair = AsyncThrowingStream<Data, any Error>.makeStream(
-        bufferingPolicy: .bufferingOldest(16))
+        bufferingPolicy: .bufferingOldest(512))
       lines = pair.stream
       continuation = pair.continuation
       let invocation = try Invocation(settings: settings, command: ["observe"])
@@ -373,15 +385,10 @@ public enum ObservationEvent: Sendable {
       drained.enter()
       DispatchQueue.global(qos: .userInitiated).async {
         defer { self.drained.leave() }
-        var count = 0
         do {
           while true {
             let chunk = try self.readChunk(self.diagnostic.fileHandleForReading)
             if chunk.isEmpty { break }
-            count += chunk.count
-            guard count <= 65_536 else {
-              throw CLIFailure.protocolError("Observer stderr exceeded its private limit.")
-            }
           }
         } catch {
           self.continuation.finish(throwing: error)

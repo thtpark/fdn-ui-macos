@@ -346,7 +346,7 @@ that the current CLI/server contract does not provide.
 
 - Follow system light/dark appearance; mockups show the initial light hierarchy.
   Use semantic system colors in implementation, not hardcoded light-only fills.
-- Neutral canvas, white/material cards, one blue/teal accent, generous whitespace,
+- Neutral canvas, white/material cards, one muted mineral-purple accent, generous whitespace,
   restrained colored status pills. Text/icon labels accompany every status.
 - System fonts with readable body text; monospaced IDs/timestamps only as needed.
   Do not ship Apple font files or third-party assets for these sketches.

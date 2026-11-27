@@ -1,4 +1,21 @@
-# Foundation for macOS 0.4.17 (development)
+# Foundation for macOS 0.4.18 (development)
+
+- Execute multi-step Founder Chat tasks all the way to completion: parse
+  prose-prefixed structured JSON envelopes cleanly, continue automatically when
+  `done` is `false` or an unexecuted next step is announced, raise the per-turn
+  action budget to 64 steps, and avoid marking unfinished turns `done`.
+- Make the Chat composer compact by default (single-line minimum) with a
+  draggable top resize handle and `Auto height` reset.
+- Improve connection stability across certificate renewals and transient SSH/IAP
+  reconnects by expanding observer stream buffers, re-applying subscriptions on
+  observer restart, falling back to bounded direct reads on transient observer
+  hiccups, and verifying active identity before stopping live observation.
+- Support private `GEMINI_API_KEY` and bridged OAuth state in
+  `AntigravityACPClient`, including `gemini-4-carbon` model selection.
+- Update the application accent palette and main diamond icon to an understated
+  mineral-iris purple.
+
+## Foundation for macOS 0.4.17 (development)
 
 - Propagate live entity and collection updates automatically across list and
   detail views (`Tasks`, `Inbox`, `Agents`, `Projects`, `Files`, `Publications`)

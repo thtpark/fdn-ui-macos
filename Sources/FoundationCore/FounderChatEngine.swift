@@ -10,6 +10,7 @@ public enum FounderChatPrompt {
     stepObservations: [JSONValue],
     shellSupported: Bool = true,
     repairError: String? = nil,
+    continuationReminder: String? = nil,
     providerID: String? = nil,
     model: String? = nil,
     maxPromptBytes: Int? = nil
@@ -25,13 +26,13 @@ public enum FounderChatPrompt {
       "Authoritative mode: \(actor.mode). Content writes unlocked: \(actor.mode == "manual" ? "true" : "false (authoritative manual mode is required before Foundation content writes; reads, UI navigation, non-destructive shell commands, and Founder agent/sharing/mode controls work in any mode)")."
     )
     lines.append(
-      "Return ONLY one valid JSON object matching {\"reply\": \"Markdown message\", \"actions\": [...]}. Do not wrap in prose outside JSON."
+      "Return ONLY one valid JSON object matching {\"reply\": \"Markdown message\", \"actions\": [...], \"done\": false|true}. Do not wrap in prose outside JSON."
     )
     lines.append(
-      "When you need data or need to execute UI / agent-cli\(shellSupported ? " / local shell" : "") operations, include 1-12 items in \"actions\" and a brief progress note in \"reply\". You will receive exact JSON observations in the next step."
+      "When you need data or need to execute UI / agent-cli\(shellSupported ? " / local shell" : "") operations, include 1-12 items in \"actions\", set \"done\": false, and put a brief progress note in \"reply\". You will receive exact JSON observations in the next step."
     )
     lines.append(
-      "When all requested actions and checks are complete (or no actions are needed), return \"actions\": [] and put your complete, accurate Markdown answer in \"reply\"."
+      "COMPLETE EVERY TASK TO THE END: Execute Founder's entire request across as many steps as needed until every requested part is genuinely completed and verified. NEVER stop mid-task after merely inspecting, planning, or announcing what you will do next when you can emit those actions now. Return \"actions\": [] with \"done\": true ONLY when all requested work and checks are completely finished (or genuinely blocked on an external/human-only boundary)."
     )
     if shellSupported {
       lines.append(
@@ -149,8 +150,12 @@ public enum FounderChatPrompt {
       if let repairError {
         sections.append("\nFORMAT_CORRECTION_REQUIRED")
         sections.append(
-          "Your previous output failed JSON parsing (\(repairError)). Emit ONLY a valid JSON object {\"reply\":\"...\",\"actions\":[...]}."
+          "Your previous output failed JSON parsing (\(repairError)). Emit ONLY a valid JSON object {\"reply\":\"...\",\"actions\":[...],\"done\":false|true}."
         )
+      }
+      if let continuationReminder {
+        sections.append("\nCONTINUATION_REQUIRED")
+        sections.append(continuationReminder)
       }
       return sections.joined(separator: "\n")
     }
@@ -175,7 +180,26 @@ public enum FounderChatPrompt {
 
 @MainActor
 enum FounderChatEngine {
-  static let maxSteps = 10
+  static let maxSteps = 64
+
+  private static func looksLikeIncompleteProgressReply(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+    if trimmed.hasSuffix("...") || trimmed.hasSuffix("…") || trimmed.hasSuffix(":") {
+      return true
+    }
+    let lower = trimmed.lowercased()
+    let lastLine =
+      (lower.split(whereSeparator: \.isNewline).last.map(String.init) ?? lower)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let incompleteLeads = [
+      "next, i'll ", "next i'll ", "next, i will ", "next i will ",
+      "now i'll ", "now i will ", "now let me ", "let me now ",
+      "let me check ", "let me inspect ", "let me run ", "i'll now ",
+      "i will now ", "proceeding to ", "moving on to ",
+    ]
+    return incompleteLeads.contains { lastLine.hasPrefix($0) || lower.hasPrefix($0) }
+  }
 
   static func runTurn(
     prompt: String,
@@ -202,8 +226,12 @@ enum FounderChatEngine {
 
       var stepObservations: [JSONValue] = []
       var repairError: String?
+      var consecutiveRepairs = 0
+      var continuationReminder: String?
+      var continuationNudges = 0
+      var step = 1
 
-      for step in 1...maxSteps {
+      while step <= maxSteps {
         try Task.checkCancellation()
         guard let currentActor = model.actor, currentActor.active, currentActor.founder,
           model.connected
@@ -229,19 +257,22 @@ enum FounderChatEngine {
           stepObservations: stepObservations,
           shellSupported: model.chatShellSupported,
           repairError: repairError,
+          continuationReminder: continuationReminder,
           providerID: provider.id,
           model: selectedModel)
 
         let rawOutput = try await modelClient.complete(
-          prompt: fullPrompt, provider: provider, model: selectedModel, timeout: 180)
+          prompt: fullPrompt, provider: provider, model: selectedModel, timeout: 300)
         try Task.checkCancellation()
 
         let envelope: ChatStepEnvelope
         do {
           envelope = try ChatStepEnvelope.parse(rawOutput)
           repairError = nil
+          consecutiveRepairs = 0
         } catch {
-          if repairError == nil && step < maxSteps {
+          if consecutiveRepairs < 2 {
+            consecutiveRepairs += 1
             repairError = error.localizedDescription
             continue
           }
@@ -249,6 +280,19 @@ enum FounderChatEngine {
         }
 
         if envelope.actions.isEmpty {
+          let needsContinuation =
+            envelope.done == false
+            || (envelope.done == nil && looksLikeIncompleteProgressReply(envelope.reply))
+          if needsContinuation && continuationNudges < 3 && step < maxSteps {
+            continuationNudges += 1
+            if !envelope.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              turn.assistantReply = envelope.reply
+              onUpdate(turn)
+            }
+            continuationReminder =
+              "Your previous response stopped with actions=[] before completing Founder's task (\(envelope.done == false ? "done was false" : "reply described an unexecuted next step")). Emit the concrete actions needed to finish the task now with \"done\": false, or if all requested work and checks are genuinely complete, return \"actions\": [] with \"done\": true and the complete final summary."
+            continue
+          }
           turn.assistantReply = envelope.reply
           turn.state = .completed
           turn.completedAt = Int64(Date().timeIntervalSince1970)
@@ -256,6 +300,7 @@ enum FounderChatEngine {
           return turn
         }
 
+        continuationReminder = nil
         if !envelope.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
           turn.assistantReply = envelope.reply
           onUpdate(turn)
@@ -284,14 +329,13 @@ enum FounderChatEngine {
             "step": .integer(Int64(step)),
             "results": .array(stepResults),
           ]))
+        step += 1
       }
 
-      if turn.assistantReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        turn.assistantReply =
-          "Reached the maximum of \(maxSteps) action steps for a single turn. Review the executed actions above or send a follow-up instruction to continue."
-      }
-      turn.state = .completed
+      turn.state = .cancelled
       turn.completedAt = Int64(Date().timeIntervalSince1970)
+      turn.error =
+        "Paused after \(maxSteps) action steps before reaching a final completion step. Send 'Continue' to finish the remaining work."
       onUpdate(turn)
       return turn
     } catch is CancellationError {

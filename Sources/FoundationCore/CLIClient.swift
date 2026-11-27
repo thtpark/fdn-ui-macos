@@ -68,9 +68,15 @@ private actor PermitPool {
       let offline = [.version, .help, .guides, .guide].contains(query.kind)
       let started = await observer.started
       if !direct && (!offline || started) {
-        let response = try await observer.query(query)
-        try query.validate(response.data)
-        return response
+        do {
+          let response = try await observer.query(query)
+          try query.validate(response.data)
+          return response
+        } catch let failure as CLIFailure
+          where failure.code == "unavailable" || failure.code == "transport"
+        {
+          try Task.checkCancellation()
+        }
       }
       let invocation = try Invocation(settings: settings, command: query.arguments())
       try await readers.acquire()

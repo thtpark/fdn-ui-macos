@@ -6,9 +6,9 @@ extension Color {
   static let foundationAccent = Color(
     nsColor: NSColor(name: "FoundationAccent") { appearance in
       if appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua {
-        return NSColor(srgbRed: 0.33, green: 0.78, blue: 0.70, alpha: 1)
+        return NSColor(srgbRed: 0.65, green: 0.58, blue: 0.89, alpha: 1)
       }
-      return NSColor(srgbRed: 0.08, green: 0.43, blue: 0.39, alpha: 1)
+      return NSColor(srgbRed: 0.34, green: 0.27, blue: 0.58, alpha: 1)
     })
   static let workspaceCanvas = Color(nsColor: .windowBackgroundColor)
 }

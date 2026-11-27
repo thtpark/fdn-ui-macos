@@ -9,6 +9,13 @@ struct ChatWorkspace: View {
 	@State private var promptText = ""
 	@State private var pendingDeleteID: String?
 	@State private var composerFocused = false
+	@AppStorage("foundation.chat.composerHeight") private var customComposerHeight: Double = 0
+	@State private var dragStartHeight: Double?
+	@State private var hoveringResizeHandle = false
+	@State private var currentRenderedComposerHeight: CGFloat = 34
+
+	private static let minComposerHeight: Double = 30
+	private static let maxComposerHeight: Double = 340
 
 	private static let starterPrompts = [
 		"Summarize pending inbox messages and tasks awaiting verification.",
@@ -465,19 +472,79 @@ struct ChatWorkspace: View {
 		}
 	}
 
+	private var composerResizeHandle: some View {
+		HStack {
+			Spacer()
+			Capsule()
+				.fill(
+					hoveringResizeHandle || dragStartHeight != nil
+						? Color.foundationAccent.opacity(0.75)
+						: Color.secondary.opacity(0.32)
+				)
+				.frame(width: 38, height: 4)
+			Spacer()
+		}
+		.frame(height: 10)
+		.contentShape(Rectangle())
+		.help("Drag up or down to resize chat input box (double-click to reset to auto)")
+		.accessibilityIdentifier("chat-composer-resize-handle")
+		.accessibilityLabel("Resize chat input height")
+		.onHover { hovering in
+			hoveringResizeHandle = hovering
+			if hovering {
+				NSCursor.resizeUpDown.push()
+			} else {
+				NSCursor.pop()
+			}
+		}
+		.onTapGesture(count: 2) {
+			customComposerHeight = 0
+		}
+		.gesture(
+			DragGesture(minimumDistance: 1, coordinateSpace: .global)
+				.onChanged { value in
+					let base =
+						dragStartHeight
+						?? (customComposerHeight > 0
+							? customComposerHeight
+							: Double(currentRenderedComposerHeight))
+					if dragStartHeight == nil {
+						dragStartHeight = base
+					}
+					let proposed = base - Double(value.translation.height)
+					customComposerHeight = min(
+						max(proposed, Self.minComposerHeight),
+						Self.maxComposerHeight)
+				}
+				.onEnded { _ in
+					dragStartHeight = nil
+				}
+		)
+	}
+
 	private var composerBar: some View {
-		VStack(alignment: .leading, spacing: 10) {
+		VStack(alignment: .leading, spacing: 6) {
+			composerResizeHandle
+
 			ChatComposerInput(
 				placeholder:
 					"Ask the AI model to inspect records, control the UI, or run shell and agent-cli commands...",
 				text: $promptText,
 				isFocused: $composerFocused,
+				fixedHeight: customComposerHeight > 0
+					? CGFloat(customComposerHeight) : nil,
+				onHeightChange: { height in
+					if abs(currentRenderedComposerHeight - height) > 0.5 {
+						currentRenderedComposerHeight = height
+					}
+				},
 				onSubmit: submitPrompt
 			)
-			.padding(10)
-			.background(.background, in: RoundedRectangle(cornerRadius: 10))
+			.padding(.horizontal, 10)
+			.padding(.vertical, 6)
+			.background(.background, in: RoundedRectangle(cornerRadius: 9))
 			.overlay(
-				RoundedRectangle(cornerRadius: 10)
+				RoundedRectangle(cornerRadius: 9)
 					.strokeBorder(
 						composerFocused
 							? Color.foundationAccent.opacity(0.6)
@@ -487,14 +554,23 @@ struct ChatWorkspace: View {
 
 			HStack(spacing: 12) {
 				Text(
-					"Only irreversible destructive commands ask for confirmation. Press Enter to send, Shift+Enter for a new line."
+					"Enter to send · Shift+Enter for new line · Drag top bar to resize"
 				)
 				.font(.caption).foregroundStyle(.secondary)
+				if customComposerHeight > 0 {
+					Button("Auto height") {
+						customComposerHeight = 0
+					}
+					.buttonStyle(.link)
+					.font(.caption)
+					.accessibilityIdentifier("chat-composer-reset-height")
+				}
 				Spacer()
 				if model.chatBusy {
 					Button("Stop", role: .destructive) {
 						model.stopChat()
 					}
+					.controlSize(.small)
 					.accessibilityIdentifier("chat-stop")
 				}
 				Button {
@@ -503,6 +579,7 @@ struct ChatWorkspace: View {
 					Label("Send", systemImage: "arrow.up.circle.fill")
 				}
 				.buttonStyle(.borderedProminent)
+				.controlSize(.small)
 				.keyboardShortcut(.return, modifiers: [.command])
 				.disabled(
 					model.chatBusy
@@ -514,7 +591,7 @@ struct ChatWorkspace: View {
 				.accessibilityIdentifier("chat-send")
 			}
 		}
-		.padding(.horizontal, 24).padding(.vertical, 16)
+		.padding(.horizontal, 20).padding(.top, 2).padding(.bottom, 10)
 		.background(.bar)
 		.accessibilityElement(children: .contain)
 	}
@@ -673,6 +750,26 @@ private struct ChatTurnView: View {
 				if let error = turn.error {
 					ErrorNotice(message: error)
 				}
+				if turn.state == .cancelled && !model.chatBusy
+					&& model.founderChatAvailable
+				{
+					HStack {
+						Spacer()
+						Button {
+							Task {
+								await model.sendChatPrompt(
+									"Continue and complete the remaining steps of the previous request to the end."
+								)
+							}
+						} label: {
+							Label(
+								"Continue task",
+								systemImage: "play.fill")
+						}
+						.controlSize(.small)
+						.accessibilityIdentifier("chat-continue-turn")
+					}
+				}
 			}
 		}
 	}
@@ -783,6 +880,8 @@ private struct ChatComposerInput: NSViewRepresentable {
 	let placeholder: String
 	@Binding var text: String
 	@Binding var isFocused: Bool
+	let fixedHeight: CGFloat?
+	let onHeightChange: (CGFloat) -> Void
 	let onSubmit: () -> Void
 
 	func makeCoordinator() -> Coordinator {
@@ -884,8 +983,12 @@ private struct ChatComposerInput: NSViewRepresentable {
 		let font = textView.font ?? NSFont.preferredFont(forTextStyle: .body)
 		let lineHeight = layoutManager.defaultLineHeight(for: font)
 		let insetY = textView.textContainerInset.height * 2
-		let minHeight = ceil(lineHeight * 2 + insetY)
-		let maxHeight = ceil(lineHeight * 8 + insetY)
+		let singleLineHeight = ceil(lineHeight + insetY)
+		let minHeight =
+			fixedHeight.map { max($0, singleLineHeight) } ?? singleLineHeight
+		let maxHeight =
+			fixedHeight.map { max($0, singleLineHeight) }
+			?? ceil(lineHeight * 5 + insetY)
 
 		let width = max(proposal.width ?? nsView.bounds.width, 120)
 		let scrollerWidth =
@@ -908,6 +1011,9 @@ private struct ChatComposerInput: NSViewRepresentable {
 			nsView.hasVerticalScroller = needsScroll
 		}
 		let clampedHeight = min(max(ceil(rawContentHeight), minHeight), maxHeight)
+		Task { @MainActor in
+			onHeightChange(clampedHeight)
+		}
 		return CGSize(width: proposal.width ?? width, height: clampedHeight)
 	}
 

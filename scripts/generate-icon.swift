@@ -33,7 +33,7 @@ for size in [16, 32, 128, 256, 512] {
     context.cgContext.scaleBy(x: 1, y: -1)
     let tile = NSBezierPath(
       roundedRect: NSRect(x: 72, y: 72, width: 880, height: 880), xRadius: 196, yRadius: 196)
-    NSColor(srgbRed: 0.06, green: 0.19, blue: 0.22, alpha: 1).setFill()
+    NSColor(srgbRed: 0.11, green: 0.09, blue: 0.18, alpha: 1).setFill()
     tile.fill()
     context.cgContext.saveGState()
     context.cgContext.setShadow(
@@ -43,13 +43,13 @@ for size in [16, 32, 128, 256, 512] {
     context.cgContext.restoreGState()
     polygon(
       [(512, 195), (210, 430), (512, 710), (512, 472)],
-      color: NSColor(srgbRed: 0.15, green: 0.67, blue: 0.61, alpha: 1))
+      color: NSColor(srgbRed: 0.39, green: 0.31, blue: 0.65, alpha: 1))
     polygon(
       [(512, 195), (814, 430), (512, 710), (512, 472)],
-      color: NSColor(srgbRed: 0.35, green: 0.83, blue: 0.74, alpha: 1))
+      color: NSColor(srgbRed: 0.56, green: 0.48, blue: 0.82, alpha: 1))
     polygon(
       [(512, 195), (814, 430), (512, 472), (210, 430)],
-      color: NSColor(srgbRed: 0.76, green: 1, blue: 0.93, alpha: 1))
+      color: NSColor(srgbRed: 0.85, green: 0.81, blue: 0.95, alpha: 1))
     NSGraphicsContext.restoreGraphicsState()
     guard let data = bitmap.representation(using: .png, properties: [:]) else {
       fatalError("Could not encode icon PNG")
