@@ -1,4 +1,11 @@
-# Foundation for macOS 0.4.18 (development)
+# Foundation for macOS 0.4.19 (development)
+
+- Replace **Inbox** with realtime **Messages**: 1:1 agent messaging, multi-agent
+  group rooms, dedicated project chat rooms, inline media (images and videos)
+  and file sharing, reply-to message quotes, `@mention` targeting, and per-member
+  read receipts.
+
+## Foundation for macOS 0.4.18 (development)
 
 - Execute multi-step Founder Chat tasks all the way to completion: parse
   prose-prefixed structured JSON envelopes cleanly, continue automatically when

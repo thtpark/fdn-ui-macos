@@ -22,7 +22,7 @@ struct FoundationDesktopApp: App {
         }
         ForEach(
           Array(
-            [WorkspaceSection.overview, .inbox, .tasks, .projects, .agents, .notes, .activity]
+            [WorkspaceSection.overview, .messages, .tasks, .projects, .agents, .notes, .activity]
               .enumerated()), id: \.offset
         ) { index, section in
           Button(section.title) { model.section = section }
@@ -43,8 +43,8 @@ struct FoundationDesktopApp: App {
           .keyboardShortcut("k", modifiers: [.command, .shift])
           .disabled(!model.founderChatAvailable || model.chatBusy)
         }
-        Button("New message...") { model.editor = EditorRequest(.message) }
-          .keyboardShortcut("m", modifiers: [.command, .shift]).disabled(!model.manualAvailable)
+        Button("Open Messages...") { model.section = .messages }
+          .keyboardShortcut("m", modifiers: [.command, .shift]).disabled(!model.connected)
         Button("New task...") { model.editor = EditorRequest(.taskCreate) }
           .keyboardShortcut("t", modifiers: [.command, .shift]).disabled(!model.manualAvailable)
       }

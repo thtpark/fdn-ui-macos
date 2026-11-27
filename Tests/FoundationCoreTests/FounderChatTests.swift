@@ -146,7 +146,8 @@ final class FounderChatTests: XCTestCase {
     XCTAssertThrowsError(try ChatStepEnvelope.parse(#"{"reply": "", "actions": []}"#))
     XCTAssertThrowsError(try ChatStepEnvelope.parse(#"{"reply": "unterminated"#))
     XCTAssertThrowsError(
-      try ChatStepEnvelope.parse(#"Let me check: {"reply": "truncated", "actions": [{"type": "read""#)
+      try ChatStepEnvelope.parse(
+        #"Let me check: {"reply": "truncated", "actions": [{"type": "read""#)
     )
   }
 

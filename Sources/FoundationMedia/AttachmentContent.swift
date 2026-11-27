@@ -38,6 +38,58 @@ public struct MessageContent: View {
   }
 }
 
+public struct RoomMessageContent: View {
+  public let model: AppModel
+  public let message: RoomMessageRecord
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var displayed = false
+
+  public init(model: AppModel, message: RoomMessageRecord) {
+    self.model = model
+    self.message = message
+  }
+
+  private var nonInlineFiles: [FileAttachment] {
+    guard
+      let segments = try? AttachmentMarkdown.segments(
+        message.body, attachments: message.attachments)
+    else { return message.attachments }
+    let inlined = Set(
+      segments.compactMap { segment -> String? in
+        if case .media(let file, _) = segment { return file.id }
+        return nil
+      })
+    return message.attachments.filter { !inlined.contains($0.id) }
+  }
+
+  public var body: some View {
+    content.task(
+      id: displayed && scenePhase == .active && model.connected && model.observingReady
+        ? message.id : nil
+    ) {
+      if displayed && scenePhase == .active {
+        await model.acknowledgeDisplayedRoomMessage(message)
+      }
+    }
+  }
+
+  @ViewBuilder private var content: some View {
+    let bodyView = VStack(alignment: .leading, spacing: 10) {
+      AttachmentContent(model: model, record: message.raw, showFiles: false)
+      ForEach(message.attachments) { file in
+        AttachmentDownload(model: model, file: file)
+      }
+    }
+    if #available(macOS 15, iOS 18, *) {
+      bodyView.onScrollVisibilityChange(threshold: 0.1) { displayed = $0 }
+    } else {
+      bodyView
+        .onAppear { displayed = true }
+        .onDisappear { displayed = false }
+    }
+  }
+}
+
 public struct AttachmentContent: View {
   public let model: AppModel
   public let record: JSONValue

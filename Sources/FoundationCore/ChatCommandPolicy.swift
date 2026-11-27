@@ -1896,6 +1896,16 @@ extension DirectCLICommand {
       return target.isEmpty ? nil : ReadQuery(.threadPage, id: target, cursor: cursor, limit: limit)
     case "message diagnose":
       return target.isEmpty ? nil : ReadQuery(.messageDiagnostics, id: target)
+    case "room list":
+      return ReadQuery(
+        .rooms,
+        scope: flagValue("--kind", in: rest) ?? "",
+        project: flagValue("--project", in: rest) ?? "")
+    case "room show": return target.isEmpty ? nil : ReadQuery(.room, id: target)
+    case "room messages":
+      return target.isEmpty
+        ? nil : ReadQuery(.roomMessages, id: target, cursor: cursor, limit: limit)
+    case "room message": return target.isEmpty ? nil : ReadQuery(.roomMessage, id: target)
     case "note show":
       let scope = flagValue("--scope", in: rest) ?? "company"
       return ReadQuery(.note, id: target, scope: scope)

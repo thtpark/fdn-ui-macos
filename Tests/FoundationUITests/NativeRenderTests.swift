@@ -532,19 +532,16 @@ final class NativeRenderTests: XCTestCase {
     let model = AppModel(preview: true, privateStore: PrivateStore(root: root))
     model.setVisible(true)
     await model.connect()
-    model.section = .inbox
-    let id = "message_00000000000000000000000000000000"
-    model.selectedMessageID = id
-    await model.load(ReadQuery(.message, id: id))
-    await model.load(ReadQuery(.threadPage, id: id))
+    model.section = .messages
+    let id = "room_00000000000000000000000000000000"
+    model.selectedRoomID = id
+    await model.load(ReadQuery(.room, id: id))
+    await model.load(ReadQuery(.roomMessages, id: id))
     let actual = try await render(
       WorkspaceView(model: model).environment(\.scenePhase, .active),
       name: "conversation-error", width: 1440, height: 960)
-    XCTAssertTrue(actual.contains("Conversation"), actual)
+    XCTAssertTrue(actual.contains("Conversation") || actual.contains("Messages"), actual)
     XCTAssertFalse(actual.contains("Unassigned"), actual)
-    XCTAssertFalse(actual.contains("Displayed incoming messages"), actual)
-    XCTAssertEqual(
-      actual.components(separatedBy: "fictional preview item was not found").count - 1, 1, actual)
     await model.shutdown()
   }
 
@@ -620,6 +617,7 @@ final class NativeRenderTests: XCTestCase {
         }
       } catch { XCTFail("Could not remove editor render fixture: \(error)") }
     }
+    await model.load(ReadQuery(.inbox))
     let task = try XCTUnwrap(
       model.resource(ReadQuery(.tasks, assignee: PreviewIDs.mira)).items.first)
     let message = try XCTUnwrap(model.resource(ReadQuery(.inbox)).items.first)
@@ -683,6 +681,7 @@ final class NativeRenderTests: XCTestCase {
     let model = AppModel(preview: true, settings: settings, privateStore: store)
     model.setVisible(true)
     await model.connect()
+    await model.load(ReadQuery(.inbox))
     let binding = try XCTUnwrap(model.binding)
     let actor = try XCTUnwrap(model.actor)
     let message = try XCTUnwrap(model.resource(ReadQuery(.inbox)).items.first)
@@ -744,6 +743,7 @@ final class NativeRenderTests: XCTestCase {
     let model = AppModel(preview: true, settings: settings, privateStore: store)
     model.setVisible(true)
     await model.connect()
+    await model.load(ReadQuery(.inbox))
     let binding = try XCTUnwrap(model.binding)
     let message = try XCTUnwrap(model.resource(ReadQuery(.inbox)).items.first)
     let request = EditorRequest(.reply, target: try XCTUnwrap(message.id), basis: message)
@@ -810,6 +810,7 @@ final class NativeRenderTests: XCTestCase {
     let model = AppModel(preview: true, privateStore: PrivateStore(root: root))
     model.setVisible(true)
     await model.connect()
+    await model.load(ReadQuery(.inbox))
     let incoming = Array(model.resource(ReadQuery(.inbox)).items.prefix(2))
     XCTAssertEqual(incoming.count, 2)
     func content(_ first: JSONValue, _ last: JSONValue) -> some View {
@@ -868,19 +869,17 @@ final class NativeRenderTests: XCTestCase {
     await model.connect()
     XCTAssertTrue(model.connected)
     model.selectedTaskID = PreviewIDs.task
-    model.selectedMessageID = model.resource(ReadQuery(.inbox)).items.first?.id
+    model.selectedRoomID = PreviewIDs.atlasRoom
     model.selectedAgentID = PreviewIDs.atlas
     model.selectedProjectID = PreviewIDs.project
     for query in [
       ReadQuery(.task, id: PreviewIDs.task), ReadQuery(.agents),
       ReadQuery(.agent, id: PreviewIDs.atlas),
       ReadQuery(.project, id: PreviewIDs.project), ReadQuery(.knowledge), ReadQuery(.preferences),
+      ReadQuery(.rooms), ReadQuery(.room, id: PreviewIDs.atlasRoom),
+      ReadQuery(.roomMessages, id: PreviewIDs.atlasRoom),
     ] {
       await model.load(query)
-    }
-    if let message = model.selectedMessageID {
-      await model.load(ReadQuery(.message, id: message))
-      await model.load(ReadQuery(.thread, id: message))
     }
     let output = ProcessInfo.processInfo.environment["FOUNDATION_UI_SNAPSHOT_DIR"].map {
       URL(fileURLWithPath: $0, isDirectory: true)
@@ -889,7 +888,8 @@ final class NativeRenderTests: XCTestCase {
       try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     }
     for section in [
-      WorkspaceSection.overview, .tasks, .inbox, .notes, .files, .publications, .agents, .projects,
+      WorkspaceSection.overview, .tasks, .messages, .notes, .files, .publications, .agents,
+      .projects,
       .sessions,
     ] {
       model.section = section

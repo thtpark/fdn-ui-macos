@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 public enum WorkspaceSection: String, CaseIterable, Identifiable {
-  case overview, chat, inbox, tasks, projects, agents, notes, activity, knowledge, workspaces,
+  case overview, chat, messages, tasks, projects, agents, notes, activity, knowledge, workspaces,
     providers,
     sessions, devices, diagnostics, help, connection
   case files, publications
@@ -12,7 +12,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     switch self {
     case .overview: "Overview"
     case .chat: "Chat"
-    case .inbox: "Inbox"
+    case .messages: "Messages"
     case .tasks: "Tasks"
     case .projects: "Projects"
     case .agents: "Agents"
@@ -35,7 +35,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     switch self {
     case .overview: "square.grid.2x2"
     case .chat: "sparkles"
-    case .inbox: "tray"
+    case .messages: "bubble.left.and.bubble.right"
     case .tasks: "checklist"
     case .projects: "folder"
     case .agents: "person.2"
@@ -88,8 +88,11 @@ public final class AppModel {
   public private(set) var transferJournals: [FileTransferJournal] = []
   public private(set) var writing = false {
     didSet {
-      if !writing && !pendingReadIDs.isEmpty {
-        Task { await acknowledgePendingMessageReads() }
+      if !writing && (!pendingReadIDs.isEmpty || !pendingRoomReadIDs.isEmpty) {
+        Task {
+          await acknowledgePendingMessageReads()
+          await acknowledgePendingRoomMessageReads()
+        }
       }
       if oldValue != writing {
         onBackgroundWorkChanged?(hasActiveBackgroundWork)
@@ -124,7 +127,10 @@ public final class AppModel {
   }
   public var sceneForeground = true {
     didSet {
-      if !sceneForeground { pendingReadIDs.removeAll() }
+      if !sceneForeground {
+        pendingReadIDs.removeAll()
+        pendingRoomReadIDs.removeAll()
+      }
     }
   }
   @ObservationIgnored public var onBackgroundWorkChanged: (@MainActor (Bool) -> Void)?
@@ -134,6 +140,7 @@ public final class AppModel {
   public private(set) var pendingChatConfirmation: ChatPendingConfirmation?
   public var onChatNavigate: (@MainActor (WorkspaceSection) -> Void)?
   public var selectedTaskID: String? { didSet { navigationChanged() } }
+  public var selectedRoomID: String? { didSet { navigationChanged() } }
   public var selectedMessageID: String? { didSet { navigationChanged() } }
   public var selectedAgentID: String? { didSet { navigationChanged() } }
   public var selectedProjectID: String? { didSet { navigationChanged() } }
@@ -147,8 +154,7 @@ public final class AppModel {
   public var noteTarget = "" { didSet { navigationChanged() } }
   public var taskFilters = TaskFilters() { didSet { navigationChanged() } }
   public var taskTab = "Overview" { didSet { navigationChanged() } }
-  public var inboxFolder = "pending" { didSet { navigationChanged() } }
-  public var inboxUrgent = false { didSet { navigationChanged() } }
+  public var roomFilter = "all" { didSet { navigationChanged() } }
   public var activeQueries: [ReadQuery] = [] { didSet { resubscribe() } }
   public private(set) var observingReady = false
 
@@ -175,6 +181,9 @@ public final class AppModel {
   @ObservationIgnored private var pendingReadIDs = Set<String>()
   @ObservationIgnored private var attemptedReadIDs = Set<String>()
   @ObservationIgnored private var acknowledgingMessageReads = false
+  @ObservationIgnored private var pendingRoomReadIDs = Set<String>()
+  @ObservationIgnored private var attemptedRoomReadIDs = Set<String>()
+  @ObservationIgnored private var acknowledgingRoomMessageReads = false
   @ObservationIgnored private var diagnosticsIdentity: IdentityBinding?
   @ObservationIgnored private var operationObservedAt: [String: ContinuousClock.Instant] = [:]
   @ObservationIgnored private let chatModelClient: any ChatModelClient
@@ -343,6 +352,20 @@ public final class AppModel {
       noteScope = reference.query.scope
       noteTarget = reference.query.id
       section = .notes
+    case .room:
+      selectedRoomID = reference.id
+      section = .messages
+    case .roomMessage:
+      selectedMessageID = reference.id
+      if let cached = resource(ReadQuery(.roomMessage, id: reference.id)).value,
+        let roomID = cached["room_id"]?.string
+      {
+        selectedRoomID = roomID
+        section = .messages
+      } else {
+        selectedReference = reference
+        section = .reference
+      }
     default:
       selectedReference = reference
       section = .reference
@@ -371,8 +394,8 @@ public final class AppModel {
       let commands = help.data["commands"]?.array?.compactMap(\.string) ?? []
       guard
         [
-          "status", "agent identity", "task list", "message inbox", "message list",
-          "message thread-page", "note show", "observe",
+          "status", "agent identity", "task list", "room list", "room messages", "room send",
+          "note show", "observe",
           "discussion show",
           "file list", "file begin", "file downloaded", "publication list",
         ].allSatisfy(
@@ -496,7 +519,10 @@ public final class AppModel {
     observingReady = false
     additionalQueries.removeAll()
     selectedTaskID = nil
+    selectedRoomID = nil
     selectedMessageID = nil
+    pendingRoomReadIDs.removeAll()
+    attemptedRoomReadIDs.removeAll()
     selectedAgentID = nil
     selectedProjectID = nil
     selectedReference = nil
@@ -554,7 +580,7 @@ public final class AppModel {
         if shouldReset { state.resetPages() }
         state.installPage(
           actual, value: value,
-          preservePosition: query.kind == .messageHistory || query.kind == .threadPage)
+          preservePosition: [.messageHistory, .threadPage, .roomMessages].contains(query.kind))
         state.failure = nil
         state.loading = false
         state.capturedAt = Date()
@@ -601,7 +627,7 @@ public final class AppModel {
     state.capturedAt = Date()
     state.loading = false
     state.warnings = response.warnings
-    if [.agents, .projects].contains(query.kind) {
+    if [.agents, .projects, .rooms].contains(query.kind) {
       propagateCollectionItems(kind: query.kind, items: state.items)
     } else {
       propagateEntityToCollections(kind: query.kind, record: response.data)
@@ -614,6 +640,8 @@ public final class AppModel {
     switch kind {
     case .task: matchingCollectionKinds = [.tasks]
     case .message: matchingCollectionKinds = [.inbox, .messageHistory, .threadPage]
+    case .room: matchingCollectionKinds = [.rooms]
+    case .roomMessage: matchingCollectionKinds = [.roomMessages]
     case .agent: matchingCollectionKinds = [.agents]
     case .project: matchingCollectionKinds = [.projects]
     case .file: matchingCollectionKinds = [.files]
@@ -631,6 +659,8 @@ public final class AppModel {
     switch kind {
     case .tasks: singleKind = .task
     case .inbox, .messageHistory, .threadPage: singleKind = .message
+    case .rooms: singleKind = .room
+    case .roomMessages: singleKind = .roomMessage
     case .agents: singleKind = .agent
     case .projects: singleKind = .project
     case .files: singleKind = .file
@@ -691,10 +721,46 @@ public final class AppModel {
     }
   }
 
+  public func rooms(_ query: ReadQuery = ReadQuery(.rooms)) -> [RoomRecord] {
+    resource(query).items.compactMap { try? RoomRecord($0) }
+  }
+
+  public func roomMessages(_ roomID: String) -> [RoomMessageRecord] {
+    let raw = resource(ReadQuery(.roomMessages, id: roomID)).items
+    return chronological(raw).compactMap { try? RoomMessageRecord($0) }
+  }
+
+  public func totalUnreadRoomMessages(_ query: ReadQuery = ReadQuery(.rooms)) -> Int {
+    rooms(query).reduce(0) { $0 + $1.unreadCount }
+  }
+
+  public func openDirectRoom(with peerID: String) async throws -> RoomRecord {
+    let proposal = try await perform(
+      Mutation(
+        .roomCreate,
+        body: .object([
+          "kind": .string("direct"),
+          "member_ids": .array([.string(peerID)]),
+        ])),
+      notifyOnSuccess: false)
+    guard let raw = proposal.result else {
+      throw CLIFailure.protocolError("Room creation omitted its room record.")
+    }
+    let room = try RoomRecord(raw)
+    selectedRoomID = room.id
+    section = .messages
+    return room
+  }
+
+  public func openProjectRoom(projectID: String) {
+    selectedRoomID = RoomRecord.projectRoomID(projectID)
+    section = .messages
+  }
+
   public func refreshOverview() async {
     guard let id = actor?.id else { return }
     for query in [
-      ReadQuery(.status), ReadQuery(.work), ReadQuery(.inbox), ReadQuery(.tasks, assignee: id),
+      ReadQuery(.status), ReadQuery(.work), ReadQuery(.rooms), ReadQuery(.tasks, assignee: id),
       ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
       ReadQuery(.note, id: id, scope: "agent"),
     ] {
@@ -719,18 +785,12 @@ public final class AppModel {
         await load(ReadQuery(.discussion, id: selectedTaskID))
         await load(ReadQuery(.runs, id: selectedTaskID))
       }
-    case .inbox:
-      let listQuery =
-        inboxFolder == "pending"
-        ? ReadQuery(.inbox, urgent: inboxUrgent)
-        : ReadQuery(.messageHistory, folder: inboxFolder)
-      await load(listQuery)
-      if let selectedMessageID {
-        await load(ReadQuery(.message, id: selectedMessageID))
-        let root =
-          resource(ReadQuery(.message, id: selectedMessageID)).value.flatMap(
-            MessageConversation.rootID) ?? selectedMessageID
-        await load(ReadQuery(.threadPage, id: root))
+    case .messages:
+      let scope = roomFilter == "all" ? "" : roomFilter
+      await load(ReadQuery(.rooms, scope: scope))
+      if let selectedRoomID {
+        await load(ReadQuery(.room, id: selectedRoomID))
+        await load(ReadQuery(.roomMessages, id: selectedRoomID))
       }
     case .agents:
       await load(ReadQuery(.agents))
@@ -804,13 +864,14 @@ public final class AppModel {
   public func scrollPosition(for key: String) -> CGPoint? { scrollPositions[key] }
   private func route() -> WorkspaceRoute {
     WorkspaceRoute(
-      section: section, chat: selectedChatID, task: selectedTaskID, message: selectedMessageID,
+      section: section, chat: selectedChatID, task: selectedTaskID, room: selectedRoomID,
+      message: selectedMessageID,
       agent: selectedAgentID,
       project: selectedProjectID, reference: selectedReference,
       diagnostics: selectedDiagnosticsAgentID, noteScope: noteScope,
       noteTarget: noteTarget,
       taskFilters: taskFilters,
-      taskTab: taskTab, inboxFolder: inboxFolder, inboxUrgent: inboxUrgent)
+      taskTab: taskTab, roomFilter: roomFilter)
   }
   private func navigationChanged() {
     guard !restoringRoute else { return }
@@ -827,13 +888,13 @@ public final class AppModel {
     if let currentRoute, currentRoute != next {
       let changedScreen =
         currentRoute.section != next.section || currentRoute.chat != next.chat
-        || currentRoute.task != next.task
+        || currentRoute.task != next.task || currentRoute.room != next.room
         || currentRoute.message != next.message || currentRoute.agent != next.agent
         || currentRoute.project != next.project || currentRoute.noteScope != next.noteScope
         || currentRoute.reference != next.reference
         || currentRoute.diagnostics != next.diagnostics
         || currentRoute.noteTarget != next.noteTarget || currentRoute.taskTab != next.taskTab
-        || currentRoute.inboxFolder != next.inboxFolder
+        || currentRoute.roomFilter != next.roomFilter
       if changedScreen { previousRoutes.append(currentRoute) }
       if previousRoutes.count > 256 { previousRoutes.removeFirst() }
     }
@@ -851,6 +912,7 @@ public final class AppModel {
     section = previous.section
     selectedChatID = previous.chat
     selectedTaskID = previous.task
+    selectedRoomID = previous.room
     selectedMessageID = previous.message
     selectedAgentID = previous.agent
     selectedProjectID = previous.project
@@ -860,8 +922,7 @@ public final class AppModel {
     noteTarget = previous.noteTarget
     taskFilters = previous.taskFilters
     taskTab = previous.taskTab
-    inboxFolder = previous.inboxFolder
-    inboxUrgent = previous.inboxUrgent
+    roomFilter = previous.roomFilter
     currentRoute = previous
     restoringRoute = false
     resubscribe()
@@ -913,8 +974,51 @@ public final class AppModel {
   public func setVisible(_ value: Bool) {
     guard visible != value else { return }
     visible = value
-    if !value { pendingReadIDs.removeAll() }
+    if !value {
+      pendingReadIDs.removeAll()
+      pendingRoomReadIDs.removeAll()
+    }
     restartActivity()
+  }
+
+  public func acknowledgeDisplayedRoomMessage(_ message: RoomMessageRecord) async {
+    guard sceneForeground, visible, connected, observingReady, let actor,
+      message.senderID != actor.id, !message.isReadBy(actor.id),
+      !attemptedRoomReadIDs.contains(message.id)
+    else { return }
+    pendingRoomReadIDs.insert(message.id)
+    await acknowledgePendingRoomMessageReads()
+  }
+
+  private func acknowledgePendingRoomMessageReads() async {
+    guard !acknowledgingRoomMessageReads else { return }
+    acknowledgingRoomMessageReads = true
+    defer { acknowledgingRoomMessageReads = false }
+    let token = session
+    while sceneForeground, visible, connected, observingReady, session == token, !writing,
+      !Task.isCancelled,
+      let id = pendingRoomReadIDs.first
+    {
+      pendingRoomReadIDs.remove(id)
+      guard attemptedRoomReadIDs.insert(id).inserted,
+        !proposals.contains(where: {
+          $0.settings == settings && $0.mutation.kind == .roomMessageRead
+            && $0.mutation.target == id
+        })
+      else { continue }
+      do {
+        let proposal = try await perform(
+          Mutation(.roomMessageRead, target: id), notifyOnSuccess: false)
+        if let result = proposal.result {
+          setResource(
+            ReadQuery(.roomMessage, id: id),
+            response: CLIResponse(data: result, operationID: proposal.id, warnings: []))
+        }
+      } catch {
+        notice =
+          "Read acknowledgement failed: \(error.localizedDescription). Any original proposal is retained in Diagnostics; it was not automatically retried."
+      }
+    }
   }
 
   public func acknowledgeDisplayedMessage(_ message: JSONValue) async {
@@ -1159,7 +1263,7 @@ public final class AppModel {
     ]
     if section == .overview {
       queries += [
-        ReadQuery(.work), ReadQuery(.inbox), ReadQuery(.tasks, assignee: actor.id),
+        ReadQuery(.work), ReadQuery(.rooms), ReadQuery(.tasks, assignee: actor.id),
         ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
         ReadQuery(.note, id: actor.id, scope: "agent"),
       ]
@@ -1205,7 +1309,7 @@ public final class AppModel {
       let state = resource(baseQuery(query))
       state.installPage(
         query, value: response.data,
-        preservePosition: query.kind == .messageHistory || query.kind == .threadPage)
+        preservePosition: [.messageHistory, .threadPage, .roomMessages].contains(query.kind))
       state.failure = nil
       state.loading = false
       state.capturedAt = Date()
@@ -1754,6 +1858,14 @@ public final class AppModel {
       if let id = data.id {
         setResource(ReadQuery(.message, id: id), response: response)
       }
+    case .roomCreate, .roomChange:
+      if let id = data.id {
+        setResource(ReadQuery(.room, id: id), response: response)
+      }
+    case .roomSend, .roomMessageRead:
+      if let id = data.id {
+        setResource(ReadQuery(.roomMessage, id: id), response: response)
+      }
     case .commentEdit:
       if let id = data.id {
         setResource(ReadQuery(.entry, id: id), response: response)
@@ -1792,6 +1904,8 @@ public final class AppModel {
       relatedKinds = [.note, .noteHistory, .noteContext]
     case .messageSend, .messageRead, .messageReceipt, .requestReport, .announcementSend:
       relatedKinds = [.inbox, .messageHistory, .threadPage, .message]
+    case .roomCreate, .roomChange, .roomSend, .roomRead, .roomMessageRead:
+      relatedKinds = [.rooms, .room, .roomMessages, .roomMessage]
     case .mode, .status, .agentPreferences, .preferences:
       relatedKinds = [.agents, .agent, .diagnostics]
     case .publicationCreate, .publicationChange:
@@ -1805,7 +1919,10 @@ public final class AppModel {
     case .workspaceBind, .workspaceEnable, .workspaceDisable:
       relatedKinds = [.workspaces]
     case .cliCommand:
-      relatedKinds = [.tasks, .task, .projects, .agents, .inbox, .note, .files, .publications]
+      relatedKinds = [
+        .tasks, .task, .projects, .agents, .rooms, .room, .roomMessages, .note, .files,
+        .publications,
+      ]
     default:
       relatedKinds = []
     }
@@ -2234,8 +2351,9 @@ extension AppModel {
       "manual_writes_available": .bool(manualAvailable),
       "selected_task_id": selectedTaskID.map(JSONValue.string) ?? .null,
       "task_tab": .string(taskTab),
+      "selected_room_id": selectedRoomID.map(JSONValue.string) ?? .null,
+      "room_filter": .string(roomFilter),
       "selected_message_id": selectedMessageID.map(JSONValue.string) ?? .null,
-      "inbox_folder": .string(inboxFolder),
       "selected_agent_id": selectedAgentID.map(JSONValue.string) ?? .null,
       "selected_project_id": selectedProjectID.map(JSONValue.string) ?? .null,
       "selected_diagnostics_agent_id": selectedDiagnosticsAgentID.map(JSONValue.string) ?? .null,
@@ -2260,7 +2378,7 @@ extension AppModel {
       let state = resource(baseQuery(query))
       state.installPage(
         query, value: response.data,
-        preservePosition: query.kind == .messageHistory || query.kind == .threadPage)
+        preservePosition: [.messageHistory, .threadPage, .roomMessages].contains(query.kind))
       state.failure = nil
       state.loading = false
       state.capturedAt = Date()

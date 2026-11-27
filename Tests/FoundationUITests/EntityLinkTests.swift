@@ -58,6 +58,7 @@ final class EntityLinkTests: XCTestCase {
     XCTAssertEqual(try model.referenceTitle(message), "Onboarding review")
     XCTAssertEqual(try model.referenceTitle(run), "Fictional preview; no execution occurred.")
     XCTAssertEqual(model.referenceRecord(message)?["read_at"], originalReadAt)
+    await model.load(ReadQuery(.inbox))
     let unread = try XCTUnwrap(model.resource(ReadQuery(.inbox)).items.first)
     let unreadReference = try XCTUnwrap(unread.id.flatMap(EntityReference.init(id:)))
     await model.loadReferences([unreadReference])

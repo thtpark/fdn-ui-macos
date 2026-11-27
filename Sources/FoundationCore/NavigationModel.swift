@@ -45,6 +45,7 @@ struct WorkspaceRoute: Equatable {
   var section: WorkspaceSection?
   var chat: String?
   var task: String?
+  var room: String?
   var message: String?
   var agent: String?
   var project: String?
@@ -54,6 +55,5 @@ struct WorkspaceRoute: Equatable {
   var noteTarget: String
   var taskFilters: TaskFilters
   var taskTab: String
-  var inboxFolder: String
-  var inboxUrgent: Bool
+  var roomFilter: String
 }

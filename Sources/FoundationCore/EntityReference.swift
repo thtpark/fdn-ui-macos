@@ -2,13 +2,16 @@ import Foundation
 
 public struct EntityReference: Hashable, Sendable, Identifiable {
   public enum Kind: String, Codable, Sendable {
-    case agent, project, task, message, comment, worklog, entry, run, session, assistance, device,
+    case agent, project, task, message, room, comment, worklog, entry, run, session, assistance,
+      device,
       file, publication, note
+    case roomMessage = "room_message"
     case publicationVersion = "publication_version"
 
     public var title: String {
       switch self {
       case .publicationVersion: "Publication version"
+      case .roomMessage: "Room message"
       case .assistance: "Assistance approval"
       case .entry: "Discussion entry"
       default: rawValue.capitalized
@@ -21,13 +24,15 @@ public struct EntityReference: Hashable, Sendable, Identifiable {
   public let url: URL
 
   private static let idPattern =
-    #"(?:(?:publication_version|publication|agent|project|task|message|comment|worklog|entry|run|session|assistance|device|file)_[0-9a-f]{32}|project_adhoc|note_(?:company|project_adhoc|(?:agent|project)_[0-9a-f]{32}))"#
+    #"(?:(?:publication_version|publication|room_message|room|agent|project|task|message|comment|worklog|entry|run|session|assistance|device|file)_[0-9a-f]{32}|project_adhoc|note_(?:company|project_adhoc|(?:agent|project)_[0-9a-f]{32}))"#
 
   public init?(id: String) {
     guard id.range(of: "\\A\(Self.idPattern)\\z", options: .regularExpression) != nil,
       let kind = Kind(
         rawValue: id.hasPrefix("publication_version_")
-          ? "publication_version" : String(id.prefix(while: { $0 != "_" }))),
+          ? "publication_version"
+          : id.hasPrefix("room_message_")
+            ? "room_message" : String(id.prefix(while: { $0 != "_" }))),
       let url = URL(string: "foundation://entity/\(id)")
     else { return nil }
     self.id = id
@@ -52,6 +57,8 @@ public struct EntityReference: Hashable, Sendable, Identifiable {
     case .project: ReadQuery(.project, id: id)
     case .task: ReadQuery(.task, id: id)
     case .message: ReadQuery(.message, id: id)
+    case .room: ReadQuery(.room, id: id)
+    case .roomMessage: ReadQuery(.roomMessage, id: id)
     case .comment, .worklog, .entry: ReadQuery(.entry, id: id)
     case .run: ReadQuery(.run, id: id)
     case .session: ReadQuery(.session, id: id)

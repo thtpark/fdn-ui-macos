@@ -5,6 +5,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case version, help, status, identity, work, agents, agent, projects, project, tasks, task,
       taskHistory, runs, run
     case discussion, entry, inbox, message, messageHistory, thread, threadPage, messageDiagnostics,
+      rooms, room, roomMessages, roomMessage,
       mentions, note, noteHistory,
       noteContext
     case knowledge, knowledgeItem, knowledgeHistory, workspaces, inventory, inventoryRefresh,
@@ -63,7 +64,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
 
   public var isPaged: Bool {
     [
-      .tasks, .inbox, .messageHistory, .threadPage, .discussion, .mentions, .events, .files,
+      .tasks, .inbox, .messageHistory, .threadPage, .roomMessages, .discussion, .mentions, .events,
+      .files,
       .publications, .publicationVersions,
     ].contains(kind)
   }
@@ -160,6 +162,14 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .threadPage: args = try entity(["message", "thread-page"])
     case .thread: return try entity(["message", "thread"])
     case .messageDiagnostics: return try entity(["message", "diagnose"])
+    case .rooms:
+      args = ["room", "list"]
+      if !scope.isEmpty { args += ["--kind", scope] }
+      if !project.isEmpty { args += ["--project", project] }
+      return args
+    case .room: return try entity(["room", "show"])
+    case .roomMessages: args = try entity(["room", "messages"])
+    case .roomMessage: return try entity(["room", "message"])
     case .mentions: args = ["mention", "list"]
     case .note, .noteHistory:
       guard ["company", "project", "agent"].contains(scope) else {
@@ -285,7 +295,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       }
     }
     let arrayKinds: [Kind] = [
-      .agents, .projects, .taskHistory, .runs, .thread, .noteHistory, .noteContext, .knowledge,
+      .agents, .projects, .taskHistory, .runs, .thread, .rooms, .noteHistory, .noteContext,
+      .knowledge,
       .knowledgeHistory, .workspaces, .sessions, .grants, .screens, .devices,
       .sharingSessions,
     ]
@@ -351,6 +362,12 @@ public struct ReadQuery: Codable, Hashable, Sendable {
           throw CLIFailure.protocolError("Message body is missing.")
         }
       }
+      if [.rooms, .room].contains(kind) {
+        _ = try RoomRecord(record)
+      }
+      if [.roomMessages, .roomMessage].contains(kind) {
+        _ = try RoomMessageRecord(record)
+      }
       if [.agents, .agent].contains(kind) { _ = try AgentSnapshot(record) }
       if [.projects, .project].contains(kind) {
         _ = try record.requiredString("id")
@@ -384,7 +401,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
 public struct Mutation: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
     case taskCreate, taskChange, commentAdd, commentEdit, worklog, messageSend, messageRead,
-      messageReceipt
+      messageReceipt, roomCreate, roomChange, roomSend, roomRead, roomMessageRead
     case projectCreate, projectChange, noteSet, knowledgePut, status, mode, preferences,
       agentPreferences,
       mentionAcknowledge, requestReport
@@ -608,6 +625,20 @@ public struct Mutation: Codable, Hashable, Sendable {
     case .messageReceipt:
       prefix = ["message", "receipt"]
       needsTarget = true
+    case .roomCreate: prefix = ["room", "create"]
+    case .roomChange:
+      prefix = ["room", "change"]
+      needsTarget = true
+    case .roomSend:
+      prefix = ["room", "send"]
+      needsTarget = true
+    case .roomRead:
+      prefix = ["room", "read"]
+      needsTarget = true
+    case .roomMessageRead:
+      prefix = ["room", "message-read"]
+      needsTarget = true
+      input = false
     case .projectCreate: prefix = ["project", "create"]
     case .projectChange:
       prefix = ["project", "change"]
@@ -729,8 +760,9 @@ public struct Mutation: Codable, Hashable, Sendable {
           body["quantized"] == nil || body["quantized"]?.boolean != nil,
           body["set_preference"] == nil || body["set_preference"]?.boolean != nil,
           ["", "auto", "q4_K_M", "q4_k_m", "q4", "q8_0", "q8", "bf16", "none"].contains(quant),
-          !(quantized && (["bf16", "none"].contains(quant.lowercased())
-            || modelName == "qwen3.8:27b-bf16"))
+          !(quantized
+            && (["bf16", "none"].contains(quant.lowercased())
+              || modelName == "qwen3.8:27b-bf16"))
         else {
           throw CLIFailure.invalid(
             "Choose supported Qwen 3.8 27B weights and valid quantization options.")
@@ -819,6 +851,33 @@ public struct Mutation: Codable, Hashable, Sendable {
       else {
         throw CLIFailure.invalid(
           "Notes require explicit content, up to 65,536 UTF-8 bytes without NUL.")
+      }
+    }
+    if kind == .roomCreate {
+      let roomKind = body["kind"]?.string ?? ""
+      guard ["direct", "group", "project"].contains(roomKind) else {
+        throw CLIFailure.invalid("Choose direct, group or project room kind.")
+      }
+      if roomKind == "project" {
+        guard let project = body["project_id"]?.string, !project.isEmpty,
+          project != "project_adhoc"
+        else {
+          throw CLIFailure.invalid("Project rooms require an active non-Adhoc project.")
+        }
+      }
+    }
+    if kind == .roomSend {
+      let text = body["body"]?.string ?? ""
+      let attachments = body["attachment_ids"]?.array ?? []
+      guard
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty,
+        text.utf8.count <= 32768, !text.contains("\0")
+      else {
+        throw CLIFailure.invalid(
+          "Provide message text (up to 32,768 UTF-8 bytes) or an attachment.")
+      }
+      guard (body["origin"]?.string ?? "human") == "human" else {
+        throw CLIFailure.invalid("The human composer sends human-origin room messages.")
       }
     }
     if kind == .messageSend {

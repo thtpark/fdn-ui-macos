@@ -137,7 +137,7 @@ public struct WorkspaceView: View {
             sections: [.overview]
               + (model.actor?.founder == true ? [.chat] : [])
               + [
-                .inbox, .tasks, .projects, .agents, .notes, .files, .publications,
+                .messages, .tasks, .projects, .agents, .notes, .files, .publications,
                 .activity,
               ])
           sidebarGroup("This computer", sections: [.knowledge, .workspaces, .providers])
@@ -210,7 +210,7 @@ public struct WorkspaceView: View {
     case .overview: OverviewView(model: model)
     case .chat: ChatWorkspace(model: model)
     case .tasks: TaskWorkspace(model: model)
-    case .inbox: InboxWorkspace(model: model)
+    case .messages: MessagesWorkspace(model: model)
     case .notes: NotesWorkspace(model: model)
     case .files: SharedLibraryWorkspace(model: model, files: true)
     case .publications: SharedLibraryWorkspace(model: model, files: false)

@@ -263,6 +263,7 @@ public enum DirectCLICommand {
       "discussion list", "discussion show", "mention list",
       "message show", "message diagnose", "message inbox", "message list", "message thread",
       "message thread-page",
+      "room list", "room show", "room messages", "room message", "room deliveries",
       "session list", "session show", "assistance list", "assistance show", "assistance status",
       "knowledge list", "knowledge show", "knowledge history",
       "note show", "note history", "note context",
@@ -492,6 +493,8 @@ public struct ChatAction: Codable, Equatable, Sendable {
   public var entityID: String?
   public var taskID: String?
   public var taskTab: String?
+  public var roomID: String?
+  public var roomFilter: String?
   public var messageID: String?
   public var inboxFolder: String?
   public var inboxUrgent: Bool?
@@ -565,6 +568,8 @@ public struct ChatAction: Codable, Equatable, Sendable {
     case entityID = "entity_id"
     case taskID = "task_id"
     case taskTab = "task_tab"
+    case roomID = "room_id"
+    case roomFilter = "room_filter"
     case messageID = "message_id"
     case inboxFolder = "inbox_folder"
     case inboxUrgent = "inbox_urgent"
@@ -704,7 +709,9 @@ public struct ChatStepEnvelope: Codable, Equatable, Sendable {
       let leadingProse = String(text[..<braceStart]).trimmingCharacters(in: .whitespacesAndNewlines)
       if let braceEnd = matchingClosingBrace(in: text, from: braceStart) {
         let slice = String(text[braceStart...braceEnd])
-        if slice.contains("\"actions\"") || (slice.contains("\"reply\"") && slice.contains("\"done\"")) {
+        if slice.contains("\"actions\"")
+          || (slice.contains("\"reply\"") && slice.contains("\"done\""))
+        {
           if let rawObj = try? JSONDecoder().decode(JSONValue.self, from: Data(slice.utf8)),
             let fields = rawObj.object,
             fields["actions"] != nil || fields["reply"] != nil
@@ -1472,7 +1479,8 @@ public enum CopilotEventParser {
 
       let apiKey = resolveAntigravityAPIKey(home: home)
       if apiKey == nil {
-        let sharedAuthDir = home.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+        let sharedAuthDir = home.appendingPathComponent(
+          ".gemini/antigravity-cli", isDirectory: true)
         for name in [
           "antigravity-oauth-token", "installation_id", "jetski_state.pbtxt",
           "google_accounts.json", "oauth_creds.json",

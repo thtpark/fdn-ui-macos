@@ -12,6 +12,7 @@ public enum HumanWritePolicy {
     }
     guard
       actor.mode == "manual" || mutation.kind == .messageRead
+        || mutation.kind == .roomRead || mutation.kind == .roomMessageRead
         || (mutation.isAgentControl && actor.founder)
         || (mutation.kind == .signInRequest && actor.founder)
         || (mutation.isSharing && actor.founder)
@@ -65,6 +66,22 @@ public enum HumanWritePolicy {
     case .messageSend:
       guard mutation.body["recipient_id"]?.string != actor.id else {
         throw CLIFailure.invalid("Messages to yourself are not allowed. Choose another recipient.")
+      }
+    case .roomCreate:
+      let roomKind = mutation.body["kind"]?.string ?? ""
+      if roomKind == "direct" {
+        let peers = (mutation.body["member_ids"]?.array?.compactMap(\.string) ?? [])
+          .filter { $0 != actor.id }
+        guard peers.count == 1 else {
+          throw CLIFailure.invalid("Choose one other active agent for a 1:1 chat.")
+        }
+      } else if roomKind == "group" {
+        let peers = Set(
+          (mutation.body["member_ids"]?.array?.compactMap(\.string) ?? [])
+            .filter { $0 != actor.id })
+        guard !peers.isEmpty else {
+          throw CLIFailure.invalid("Choose at least one other agent for a group chat.")
+        }
       }
     case .sharingOpen, .sharingApprove, .sharingRevoke, .sharingSelect, .sharingInput,
       .sharingReleaseInput:

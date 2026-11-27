@@ -18,16 +18,17 @@ struct OverviewView: View {
               Label("AI Chat", systemImage: "sparkles")
             }
           }
-          ManualButton(
-            title: "Message", symbol: "square.and.pencil", model: model,
-            request: EditorRequest(.message)
-          )
+          Button {
+            model.section = .messages
+          } label: {
+            Label("Messages", systemImage: "bubble.left.and.bubble.right")
+          }
           .buttonStyle(.borderedProminent)
         }
         if let error = model.connectionError { ErrorNotice(message: error) }
         if let error = model.watchError { ErrorNotice(message: error) }
         HStack(alignment: .top, spacing: 18) {
-          metric("Pending messages", query: ReadQuery(.inbox), destination: .inbox)
+          messagesMetric
           metric("Assigned tasks", query: tasksQuery, destination: .tasks)
           metric("Pending mentions", query: ReadQuery(.mentions), destination: .activity)
         }
@@ -58,10 +59,6 @@ struct OverviewView: View {
           model.taskFilters.search = ""
           model.taskFilters.archived = false
           model.selectedTaskID = nil
-        } else if query.kind == .inbox {
-          model.inboxFolder = "pending"
-          model.inboxUrgent = false
-          model.selectedMessageID = nil
         }
         model.section = destination
       } label: {
@@ -137,29 +134,67 @@ struct OverviewView: View {
       }
     }
   }
+  private var messagesMetric: some View {
+    WorkspaceCard {
+      Button {
+        model.roomFilter = "all"
+        model.section = .messages
+      } label: {
+        HStack {
+          Text("Unread messages").font(.headline)
+          Spacer()
+          Image(systemName: "chevron.right").font(.caption)
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityLabel("Open unread messages")
+      ResourceContent(state: model.resource(ReadQuery(.rooms))) { _ in
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text("\(model.totalUnreadRoomMessages())").font(.system(size: 30, weight: .semibold))
+          Text("across \(model.rooms().count) rooms").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+    }
+  }
   private var recentMessages: some View {
     WorkspaceCard {
       HStack {
-        Text("Pending messages").font(.headline)
+        Text("Recent conversations").font(.headline)
         Spacer()
-        Button("Open inbox") { model.section = .inbox }
+        Button("Open Messages") { model.section = .messages }
       }
-      ResourceContent(state: model.resource(ReadQuery(.inbox))) { _ in
-        if model.resource(ReadQuery(.inbox)).items.isEmpty {
-          Text("No pending messages loaded.").foregroundStyle(.secondary)
+      ResourceContent(state: model.resource(ReadQuery(.rooms))) { _ in
+        let rooms = model.rooms()
+        if rooms.isEmpty {
+          Text("No conversations yet.").foregroundStyle(.secondary)
         }
-        ForEach(Array(model.resource(ReadQuery(.inbox)).items.prefix(3).enumerated()), id: \.offset)
-        { _, message in
+        ForEach(Array(rooms.prefix(3))) { room in
           Button {
-            model.selectedMessageID = message.id
-            model.section = .inbox
+            model.selectedRoomID = room.id
+            model.section = .messages
           } label: {
-            VStack(alignment: .leading, spacing: 7) {
-              Text(model.name(for: message["sender_id"]?.string)).font(.headline)
-              MarkdownPreview(message["body"]?.string ?? "Body not supplied").lineLimit(2)
-                .foregroundStyle(
-                  .secondary)
-              EntityTimestamp(seconds: message["created_at"]?.integer, label: "Sent")
+            HStack(alignment: .top) {
+              VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                  Image(systemName: room.symbol).foregroundStyle(Color.foundationAccent)
+                  Text(room.displayTitle(actorID: model.actor?.id, nameFor: model.name(for:)))
+                    .font(.headline)
+                }
+                Text(
+                  room.lastMessagePreview.isEmpty
+                    ? room.subtitle(actorID: model.actor?.id, nameFor: model.name(for:))
+                    : room.lastMessagePreview
+                )
+                .font(.callout)
+                .lineLimit(2)
+                .foregroundStyle(.secondary)
+              }
+              Spacer()
+              if room.unreadCount > 0 {
+                Text("\(room.unreadCount)")
+                  .font(.caption.bold())
+                  .foregroundStyle(.white)
+                  .padding(.horizontal, 7).padding(.vertical, 3)
+                  .background(Color.foundationAccent, in: Capsule())
+              }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7)
           }.buttonStyle(.plain)
           Divider()

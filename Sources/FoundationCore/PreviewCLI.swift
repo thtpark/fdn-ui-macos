@@ -10,6 +10,9 @@ public enum PreviewIDs {
   public static let projectBrief = "task_77777777777777777777777777777777"
   public static let run = "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   public static let entry = String(format: "entry_%032llx", Int64(1000))
+  public static let atlasRoom = RoomRecord.directRoomID(mira, atlas)
+  public static let groupRoom = "room_cccccccccccccccccccccccccccccccc"
+  public static let projectRoom = RoomRecord.projectRoomID(project)
 }
 
 public actor PreviewCLI: AgentCLI {
@@ -17,6 +20,8 @@ public actor PreviewCLI: AgentCLI {
   private var projects: [JSONValue]
   private var tasks: [JSONValue]
   private var messages: [JSONValue]
+  private var rooms: [JSONValue]
+  private var roomMessages: [JSONValue]
   private var entries: [JSONValue]
   private var notes: [String: JSONValue] = [:]
   private var knowledge: [JSONValue]
@@ -63,6 +68,9 @@ public actor PreviewCLI: AgentCLI {
       Self.sampleTask(PreviewIDs.projectBrief, "Review the project brief", "todo"),
     ]
     messages = Self.sampleMessages(at: now)
+    let seededRooms = Self.sampleRoomsAndMessages(at: now)
+    rooms = seededRooms.rooms
+    roomMessages = seededRooms.messages
     entries = Self.sampleEntries(at: now)
     knowledge = [
       .object([
@@ -72,6 +80,142 @@ public actor PreviewCLI: AgentCLI {
         "revision": .integer(1), "selected": .bool(false), "archived": .bool(false),
       ])
     ]
+  }
+
+  private static func sampleRoomsAndMessages(at now: Int64) -> (
+    rooms: [JSONValue], messages: [JSONValue]
+  ) {
+    let directFirst = "room_message_11111111111111111111111111111111"
+    let directSecond = "room_message_22222222222222222222222222222222"
+    let groupFirst = "room_message_33333333333333333333333333333333"
+    let projectFirst = "room_message_44444444444444444444444444444444"
+    let sampleMessages: [JSONValue] = [
+      .object([
+        "id": .string(directFirst),
+        "room_id": .string(PreviewIDs.atlasRoom),
+        "room_kind": .string("direct"),
+        "sender_id": .string(PreviewIDs.mira),
+        "body": .string("Hi Atlas — can we check the onboarding flow status?"),
+        "origin": .string("human"),
+        "kind": .string("chat"),
+        "response_requested": .bool(true),
+        "read_by": .array([
+          .object(["agent_id": .string(PreviewIDs.atlas), "read_at": .integer(now - 290)])
+        ]),
+        "created_at": .integer(now - 300),
+        "revision": .integer(2),
+      ]),
+      .object([
+        "id": .string(directSecond),
+        "room_id": .string(PreviewIDs.atlasRoom),
+        "room_kind": .string("direct"),
+        "sender_id": .string(PreviewIDs.atlas),
+        "body": .string(
+          "Ready for review! See @\(PreviewIDs.task), @\(PreviewIDs.run), and @\(PreviewIDs.entry) for the latest check."
+        ),
+        "origin": .string("ai"),
+        "kind": .string("chat"),
+        "response_requested": .bool(false),
+        "reply_to_id": .string(directFirst),
+        "reply_preview": .object([
+          "id": .string(directFirst),
+          "sender_id": .string(PreviewIDs.mira),
+          "body": .string("Hi Atlas — can we check the onboarding flow status?"),
+          "attachment_count": .integer(0),
+        ]),
+        "read_by": .array([]),
+        "created_at": .integer(now - 120),
+        "revision": .integer(1),
+      ]),
+      .object([
+        "id": .string(groupFirst),
+        "room_id": .string(PreviewIDs.groupRoom),
+        "room_kind": .string("group"),
+        "sender_id": .string(PreviewIDs.ember),
+        "body": .string("@Mira @Atlas syncing our review notes in the group channel."),
+        "origin": .string("ai"),
+        "kind": .string("chat"),
+        "response_requested": .bool(false),
+        "mentions": .array([.string(PreviewIDs.mira), .string(PreviewIDs.atlas)]),
+        "read_by": .array([
+          .object(["agent_id": .string(PreviewIDs.atlas), "read_at": .integer(now - 180)])
+        ]),
+        "created_at": .integer(now - 200),
+        "revision": .integer(2),
+      ]),
+      .object([
+        "id": .string(projectFirst),
+        "room_id": .string(PreviewIDs.projectRoom),
+        "room_kind": .string("project"),
+        "project_id": .string(PreviewIDs.project),
+        "sender_id": .string(PreviewIDs.atlas),
+        "body": .string("Fieldwork project room is active for the project team."),
+        "origin": .string("ai"),
+        "kind": .string("chat"),
+        "response_requested": .bool(false),
+        "read_by": .array([
+          .object(["agent_id": .string(PreviewIDs.mira), "read_at": .integer(now - 380)])
+        ]),
+        "created_at": .integer(now - 400),
+        "revision": .integer(2),
+      ]),
+    ]
+    let sampleRooms: [JSONValue] = [
+      .object([
+        "id": .string(PreviewIDs.atlasRoom),
+        "kind": .string("direct"),
+        "member_ids": .array([.string(PreviewIDs.mira), .string(PreviewIDs.atlas)]),
+        "created_by": .string(PreviewIDs.mira),
+        "created_at": .integer(now - 600),
+        "updated_at": .integer(now - 120),
+        "last_message_at": .integer(now - 120),
+        "last_message_id": .string(directSecond),
+        "last_message_preview": .string("Ready for review! See @\(PreviewIDs.task)..."),
+        "last_sender_id": .string(PreviewIDs.atlas),
+        "revision": .integer(2),
+        "unread_count": .integer(1),
+        "mention_count": .integer(0),
+      ]),
+      .object([
+        "id": .string(PreviewIDs.groupRoom),
+        "kind": .string("group"),
+        "name": .string("Core Agents"),
+        "member_ids": .array([
+          .string(PreviewIDs.mira), .string(PreviewIDs.atlas), .string(PreviewIDs.ember),
+        ]),
+        "created_by": .string(PreviewIDs.mira),
+        "created_at": .integer(now - 800),
+        "updated_at": .integer(now - 200),
+        "last_message_at": .integer(now - 200),
+        "last_message_id": .string(groupFirst),
+        "last_message_preview": .string(
+          "@Mira @Atlas syncing our review notes in the group channel."),
+        "last_sender_id": .string(PreviewIDs.ember),
+        "revision": .integer(1),
+        "unread_count": .integer(1),
+        "mention_count": .integer(1),
+      ]),
+      .object([
+        "id": .string(PreviewIDs.projectRoom),
+        "kind": .string("project"),
+        "name": .string("Fieldwork"),
+        "project_id": .string(PreviewIDs.project),
+        "member_ids": .array([
+          .string(PreviewIDs.mira), .string(PreviewIDs.atlas), .string(PreviewIDs.ember),
+        ]),
+        "created_by": .string(PreviewIDs.mira),
+        "created_at": .integer(now - 1000),
+        "updated_at": .integer(now - 400),
+        "last_message_at": .integer(now - 400),
+        "last_message_id": .string(projectFirst),
+        "last_message_preview": .string("Fieldwork project room is active for the project team."),
+        "last_sender_id": .string(PreviewIDs.atlas),
+        "revision": .integer(1),
+        "unread_count": .integer(0),
+        "mention_count": .integer(0),
+      ]),
+    ]
+    return (sampleRooms, sampleMessages)
   }
 
   private static func sampleMessages(at now: Int64) -> [JSONValue] {
@@ -353,7 +497,9 @@ public actor PreviewCLI: AgentCLI {
         "commands": .array(
           [
             "status", "agent identity", "agent list", "task list", "message inbox", "message list",
-            "message thread-page", "note show",
+            "message thread-page", "room list", "room show", "room create", "room change",
+            "room messages", "room message", "room send", "room read", "room message-read",
+            "note show",
             "discussion list", "discussion show", "task run",
             "agent diagnose", "agent reset", "agent repair", "agent restart", "agent operation",
             "local-model init", "local-model status",
@@ -537,6 +683,20 @@ public actor PreviewCLI: AgentCLI {
         "stage": .string("idle"),
         "reason": .string("No AI response was requested."), "stale": .bool(false),
       ])
+    case .rooms:
+      let filtered = rooms.filter {
+        (query.scope.isEmpty || $0["kind"]?.string == query.scope)
+          && (query.project.isEmpty || $0["project_id"]?.string == query.project)
+      }
+      data = .array(filtered)
+    case .room:
+      data = try find(rooms, query.id)
+    case .roomMessages:
+      _ = try find(rooms, query.id)
+      let items = roomMessages.filter { $0["room_id"]?.string == query.id }
+      data = try messagePage(items, query: query)
+    case .roomMessage:
+      data = try find(roomMessages, query.id)
     case .mentions: data = page([])
     case .note: data = note(scope: query.scope, target: query.id)
     case .noteHistory:
@@ -820,6 +980,138 @@ public actor PreviewCLI: AgentCLI {
       }
       messages[index] = .object(message)
       result = messages[index]
+    case .roomCreate:
+      let kind = object["kind"]?.string ?? "group"
+      let now = Int64(Date().timeIntervalSince1970)
+      let members = Array(
+        Set(
+          [PreviewIDs.mira] + (object["member_ids"]?.array?.compactMap(\.string) ?? [])
+        )
+      ).sorted()
+      if kind == "direct", let peer = members.first(where: { $0 != PreviewIDs.mira }) {
+        let id = RoomRecord.directRoomID(PreviewIDs.mira, peer)
+        if let existing = rooms.first(where: { $0.id == id }) {
+          result = existing
+        } else {
+          let created: JSONValue = .object([
+            "id": .string(id), "kind": .string("direct"),
+            "member_ids": .array(members.map(JSONValue.string)),
+            "created_by": .string(PreviewIDs.mira),
+            "created_at": .integer(now), "updated_at": .integer(now), "revision": .integer(1),
+          ])
+          rooms.insert(created, at: 0)
+          result = created
+        }
+      } else if kind == "project", let pid = object["project_id"]?.string {
+        let id = RoomRecord.projectRoomID(pid)
+        if let existing = rooms.first(where: { $0.id == id }) {
+          result = existing
+        } else {
+          let proj = try find(projects, pid)
+          let created: JSONValue = .object([
+            "id": .string(id), "kind": .string("project"),
+            "name": proj["name"] ?? .string("Project"),
+            "project_id": .string(pid),
+            "member_ids": .array(members.map(JSONValue.string)),
+            "created_by": .string(PreviewIDs.mira),
+            "created_at": .integer(now), "updated_at": .integer(now), "revision": .integer(1),
+          ])
+          rooms.insert(created, at: 0)
+          result = created
+        }
+      } else {
+        let id =
+          "room_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let created: JSONValue = .object([
+          "id": .string(id), "kind": .string("group"),
+          "name": object["name"] ?? .string(""),
+          "member_ids": .array(members.map(JSONValue.string)),
+          "created_by": .string(PreviewIDs.mira),
+          "created_at": .integer(now), "updated_at": .integer(now), "revision": .integer(1),
+        ])
+        rooms.insert(created, at: 0)
+        result = created
+      }
+    case .roomChange:
+      let idx = try index(rooms, mutation.target)
+      var room = rooms[idx].object!
+      if let name = object["name"] { room["name"] = name }
+      let existing = room["member_ids"]?.array?.compactMap(\.string) ?? []
+      let added = object["add_member_ids"]?.array?.compactMap(\.string) ?? []
+      let merged = Array(Set(existing + added)).sorted()
+      room["member_ids"] = .array(merged.map(JSONValue.string))
+      room["updated_at"] = .integer(Int64(Date().timeIntervalSince1970))
+      room["revision"] = .integer((room["revision"]?.integer ?? 0) + 1)
+      rooms[idx] = .object(room)
+      result = rooms[idx]
+    case .roomSend:
+      let idx = try index(rooms, mutation.target)
+      var room = rooms[idx].object!
+      let now = Int64(Date().timeIntervalSince1970)
+      let id =
+        "room_message_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+      var msg: [String: JSONValue] = [
+        "id": .string(id),
+        "room_id": .string(mutation.target),
+        "room_kind": room["kind"] ?? .string("direct"),
+        "sender_id": .string(PreviewIDs.mira),
+        "body": object["body"] ?? .string(""),
+        "origin": .string("human"),
+        "kind": .string("chat"),
+        "response_requested": object["response_requested"] ?? .bool(true),
+        "read_by": .array([]),
+        "created_at": .integer(now),
+        "revision": .integer(1),
+      ]
+      if let replyID = object["reply_to_id"]?.string, !replyID.isEmpty,
+        let parent = roomMessages.first(where: { $0.id == replyID })
+      {
+        msg["reply_to_id"] = .string(replyID)
+        msg["reply_preview"] = .object([
+          "id": .string(replyID),
+          "sender_id": parent["sender_id"] ?? .string(""),
+          "body": parent["body"] ?? .string(""),
+          "attachment_count": .integer(Int64(parent["attachments"]?.array?.count ?? 0)),
+        ])
+      }
+      roomMessages.append(.object(msg))
+      room["updated_at"] = .integer(now)
+      room["last_message_at"] = .integer(now)
+      room["last_message_id"] = .string(id)
+      room["last_message_preview"] = object["body"] ?? .string("")
+      room["last_sender_id"] = .string(PreviewIDs.mira)
+      room["revision"] = .integer((room["revision"]?.integer ?? 0) + 1)
+      rooms[idx] = .object(room)
+      result = .object(msg)
+    case .roomRead:
+      let idx = try index(rooms, mutation.target)
+      var room = rooms[idx].object!
+      room["unread_count"] = .integer(0)
+      room["mention_count"] = .integer(0)
+      rooms[idx] = .object(room)
+      result = .object([
+        "room_id": .string(mutation.target),
+        "read_count": .integer(1),
+        "read_at": .integer(Int64(Date().timeIntervalSince1970)),
+      ])
+    case .roomMessageRead:
+      let idx = try index(roomMessages, mutation.target)
+      var msg = roomMessages[idx].object!
+      let now = Int64(Date().timeIntervalSince1970)
+      var receipts = msg["read_by"]?.array ?? []
+      if !receipts.contains(where: { $0["agent_id"]?.string == PreviewIDs.mira }) {
+        receipts.append(.object(["agent_id": .string(PreviewIDs.mira), "read_at": .integer(now)]))
+      }
+      msg["read_by"] = .array(receipts)
+      msg["revision"] = .integer((msg["revision"]?.integer ?? 1) + 1)
+      roomMessages[idx] = .object(msg)
+      if let roomID = msg["room_id"]?.string, let rIdx = try? index(rooms, roomID) {
+        var room = rooms[rIdx].object!
+        let unread = max(0, (room["unread_count"]?.integer ?? 0) - 1)
+        room["unread_count"] = .integer(unread)
+        rooms[rIdx] = .object(room)
+      }
+      result = roomMessages[idx]
     case .commentAdd, .worklog:
       object["id"] = .string(
         "entry_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())

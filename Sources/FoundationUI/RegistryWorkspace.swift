@@ -101,7 +101,31 @@ struct RegistryWorkspace: View {
   }
   @ViewBuilder private func detail(_ value: JSONValue) -> some View {
     PageHeading(title: value["name"]?.string ?? "Name not supplied") {
-      if !agentRegistry {
+      if agentRegistry {
+        if let peerID = value.id, peerID != model.actor?.id, value["active"]?.boolean == true {
+          Button {
+            Task {
+              do {
+                _ = try await model.openDirectRoom(with: peerID)
+              } catch {
+                model.notice = error.localizedDescription
+              }
+            }
+          } label: {
+            Label("Message", systemImage: "bubble.left.and.bubble.right")
+          }
+          .disabled(!model.manualAvailable || model.writing)
+        }
+      } else {
+        if let projectID = value.id, projectID != "project_adhoc",
+          value["archived"]?.boolean != true
+        {
+          Button {
+            model.openProjectRoom(projectID: projectID)
+          } label: {
+            Label("Project room", systemImage: "bubble.left.and.bubble.right")
+          }
+        }
         ManualButton(
           title: "Edit project", symbol: "pencil", model: model,
           request: EditorRequest(.projectEdit, target: value.id ?? "", basis: value))

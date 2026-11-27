@@ -64,6 +64,7 @@ final class AppModelTests: XCTestCase {
   func testConnectionAndBackgroundFetchingDoNotMarkMessagesRead() async throws {
     let app = model()
     await app.connect()
+    await app.load(ReadQuery(.inbox))
     XCTAssertTrue(app.connected)
     XCTAssertTrue(app.manualAvailable)
     XCTAssertFalse(app.messageRecipients.contains { $0.id == app.actor?.id })
@@ -163,6 +164,7 @@ final class AppModelTests: XCTestCase {
   {
     let app = model(client: LostAcknowledgementCLI(loseNext: false))
     await app.connect()
+    await app.load(ReadQuery(.inbox))
     let message = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
     let id = try XCTUnwrap(message.id)
     await app.acknowledgeDisplayedMessage(message)
@@ -184,6 +186,7 @@ final class AppModelTests: XCTestCase {
   func testDisplayedMessagesQueueBehindOneWriterAndEachGetTheirOwnReceipt() async throws {
     let app = model()
     await app.connect()
+    await app.load(ReadQuery(.inbox))
     let messages = Array(app.resource(ReadQuery(.inbox)).items.prefix(3))
     XCTAssertEqual(messages.count, 3)
     await withTaskGroup(of: Void.self) { group in
@@ -206,6 +209,7 @@ final class AppModelTests: XCTestCase {
     let transport = PreviewCLI()
     let app = model(client: transport)
     await app.connect()
+    await app.load(ReadQuery(.inbox))
     let incoming = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
     let sentPage = try await transport.query(ReadQuery(.messageHistory, folder: "sent")).data
     let sent = try XCTUnwrap(sentPage["items"]?.array?.first)
@@ -229,6 +233,7 @@ final class AppModelTests: XCTestCase {
     let transport = PreviewCLI()
     let app = model(client: transport)
     await app.connect()
+    await app.load(ReadQuery(.inbox))
     let incoming = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
     _ = try await transport.mutate(
       Mutation(
@@ -252,6 +257,7 @@ final class AppModelTests: XCTestCase {
     let transport = LostAcknowledgementCLI()
     var app = model(client: transport)
     await app.connect()
+    await app.load(ReadQuery(.inbox))
     let incoming = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
     await app.acknowledgeDisplayedMessage(incoming)
     let proposal = try XCTUnwrap(app.unresolved.first)
@@ -282,6 +288,7 @@ final class AppModelTests: XCTestCase {
   {
     let app = model()
     await app.connect()
+    await app.load(ReadQuery(.inbox))
     var parent = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
     let recipient = try parent.requiredString("sender_id")
     let thread = MessageConversation.rootID(parent)
@@ -308,6 +315,7 @@ final class AppModelTests: XCTestCase {
   func testExplicitReadIsIndependentFromDisposition() async throws {
     let app = model()
     await app.connect()
+    await app.load(ReadQuery(.inbox))
     let message = try XCTUnwrap(app.resource(ReadQuery(.inbox)).items.first)
     let id = try XCTUnwrap(message.id)
     _ = try await app.perform(Mutation(.messageRead, target: id))
@@ -395,16 +403,16 @@ final class AppModelTests: XCTestCase {
   func testSubscriptionsRespectSelectedPrivateViewsAndHiddenWindows() async throws {
     let app = model()
     await app.connect()
-    app.section = .inbox
-    let inbox = ReadQuery(.inbox, urgent: true)
-    let message = ReadQuery(.message, id: "message_fixture")
-    let thread = ReadQuery(.threadPage, id: "message_fixture")
-    app.activeQueries = [inbox, message, thread]
+    app.section = .messages
+    let rooms = ReadQuery(.rooms, scope: "group")
+    let room = ReadQuery(.room, id: PreviewIDs.groupRoom)
+    let roomMsgs = ReadQuery(.roomMessages, id: PreviewIDs.groupRoom)
+    app.activeQueries = [rooms, room, roomMsgs]
     let selected = app.requestedSubscriptions()
-    XCTAssertTrue(selected.contains(inbox))
-    XCTAssertTrue(selected.contains(message))
-    XCTAssertTrue(selected.contains(thread))
-    XCTAssertFalse(selected.contains(ReadQuery(.inbox)))
+    XCTAssertTrue(selected.contains(rooms))
+    XCTAssertTrue(selected.contains(room))
+    XCTAssertTrue(selected.contains(roomMsgs))
+    XCTAssertFalse(selected.contains(ReadQuery(.rooms)))
     app.setVisible(false)
     XCTAssertTrue(app.requestedSubscriptions().isEmpty)
     await app.shutdown()
@@ -418,9 +426,9 @@ final class AppModelTests: XCTestCase {
     app.taskFilters.search = "onboarding"
     app.taskTab = "Comments"
     try await Task.sleep(for: .milliseconds(20))
-    app.section = .inbox
-    app.inboxFolder = "received"
-    app.selectedMessageID = app.resource(ReadQuery(.inbox)).items.first?.id
+    app.section = .messages
+    app.roomFilter = "group"
+    app.selectedRoomID = PreviewIDs.groupRoom
     try await Task.sleep(for: .milliseconds(20))
     XCTAssertTrue(app.canGoBack)
     app.goBack()
@@ -485,6 +493,7 @@ final class AppModelTests: XCTestCase {
     let app = model(client: preview)
     await app.connect()
     let inbox = ReadQuery(.inbox)
+    await app.load(inbox)
     XCTAssertEqual(app.resource(inbox).items.count, 50)
     XCTAssertNotNil(app.resource(inbox).nextCursor)
     await app.load(inbox, more: true)

@@ -120,7 +120,8 @@ final class AgentDiagnosticsTests: XCTestCase {
         "local_model": .object([
           "family": .string("qwen3.8:27b"), "model": .string("qwen3.8:27b-q8_0"),
           "quantization": .string("q8_0"), "runtime_version": .string("0.40.16"),
-          "memory_source": .string("nvidia-vram"), "available_memory_bytes": .integer(62_500_000_000),
+          "memory_source": .string("nvidia-vram"),
+          "available_memory_bytes": .integer(62_500_000_000),
           "catalog_published": .bool(true), "preference_applied": .bool(true),
         ]),
       ]),
