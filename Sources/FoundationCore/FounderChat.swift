@@ -1464,7 +1464,6 @@ public enum CopilotEventParser {
           code: "prerequisite",
           message: "Antigravity isolated invocation state must reside inside HOME.")
       }
-      let relative = String(geminiPath.dropFirst(homePath.count + 1))
       let agentDir = geminiDir.appendingPathComponent(
         "config/agents/\(agentName)", isDirectory: true)
       let settingsDir = geminiDir.appendingPathComponent("antigravity-cli", isDirectory: true)
@@ -1477,6 +1476,9 @@ public enum CopilotEventParser {
         name: \(agentName)
         description: Foundation Founder chat adapter.
         tools: []
+        excludeDefaultComponents: true
+        inheritMcp: false
+        inheritCustomizations: false
         mainAgent: true
         subagent: false
         model: inherit
@@ -1485,11 +1487,15 @@ public enum CopilotEventParser {
         skills: []
         plugins: []
         ---
-        Follow the supplied Foundation Founder chat contract and return the requested JSON object.
+
+        # Instructions
+
+        Follow the supplied Foundation Founder chat contract and return ONLY the requested JSON object. Native provider tools are disabled; emit any read, UI, CLI, or shell operations strictly as JSON objects inside the "actions" array.
         """
       try Data(agentDefinition.utf8).write(
         to: agentDir.appendingPathComponent("agent.md"), options: .atomic)
       let settings: JSONValue = .object([
+        "agentMode": .string(""),
         "toolPermission": .string("strict"),
         "disableSlashCommands": .bool(true),
         "permissions": .object([
@@ -1497,7 +1503,7 @@ public enum CopilotEventParser {
           "deny": .array(
             [
               "command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
-              "mcp(*)", "unsandboxed(*)",
+              "mcp(*)",
             ].map(JSONValue.string)),
         ]),
       ])
@@ -1528,7 +1534,7 @@ public enum CopilotEventParser {
 
       let args = [
         "acp", "--stdio", "--include-default-customizations=false", "--disable-telemetry",
-        "--gemini-dir", relative, "--agent", agentName,
+        "--gemini-dir", geminiPath, "--agent", agentName,
       ]
       let session = ACPSessionProcess(
         executable: executable, arguments: args, directory: invocationDir,
@@ -1793,7 +1799,14 @@ public enum CopilotEventParser {
 
       let newSession = try call(
         id: nextID, method: "session/new",
-        params: .object(["cwd": .string(directory.path), "mcpServers": .array([])]),
+        params: .object([
+          "cwd": .string(directory.path),
+          "mcpServers": .array([]),
+          "_meta": .object([
+            "disableBuiltInTools": .bool(true),
+            "disable_built_in_tools": .bool(true),
+          ]),
+        ]),
         reader: reader, writer: writer, onNotify: nil)
       nextID += 1
       guard let sessionID = newSession["sessionId"]?.string, !sessionID.isEmpty else {

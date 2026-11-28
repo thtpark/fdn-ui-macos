@@ -36,7 +36,7 @@ public enum FounderChatPrompt {
     )
     if shellSupported {
       lines.append(
-        "TOOL PERMISSIONS: You have full permission to run commands through the JSON \"actions\" array below, including local OS commands via {\"type\":\"shell\",\"command\":\"...\"} (such as git ls-remote, git status/log/diff, gh api ..., gh pr/repo/run view/list, curl, ls, rg, jq, etc.) and Foundation commands via read/mutate/cli. NEVER claim tool permission is unavailable."
+        "TOOL PERMISSIONS: You have full permission to run commands through the JSON \"actions\" array below, including local OS commands via {\"type\":\"shell\",\"command\":\"...\"} (such as git ls-remote, git status/log/diff, gh api ..., gh pr/repo/run view/list, curl, ls, rg, jq, etc.) and Foundation commands via read/mutate/cli. NEVER claim tool permission is unavailable. Never invoke native provider tool calls or function-calling APIs — emit all operations strictly inside the JSON \"actions\" array."
       )
     }
     lines.append(

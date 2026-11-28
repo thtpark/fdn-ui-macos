@@ -294,6 +294,8 @@ final class FounderChatTests: XCTestCase {
             if method == "initialize":
                 print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
             elif method == "session/new":
+                meta = req["params"].get("_meta") or {}
+                assert meta.get("disableBuiltInTools") is True and meta.get("disable_built_in_tools") is True
                 print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_1"}}), flush=True)
             elif method == "session/set_model":
                 assert req["params"]["modelId"] == "gemini-fixture"
@@ -650,6 +652,8 @@ final class FounderChatTests: XCTestCase {
                 authenticated = True
                 print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
             elif method == "session/new":
+                meta = req["params"].get("_meta") or {}
+                assert meta.get("disableBuiltInTools") is True and meta.get("disable_built_in_tools") is True
                 if not authenticated:
                     print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}}), flush=True)
                 else:
@@ -697,10 +701,17 @@ final class FounderChatTests: XCTestCase {
 
       let oauthAgyScript = """
         #!/usr/bin/env python3
-        import json, pathlib, sys
+        import json, os, pathlib, sys
         args = sys.argv[1:]
         assert "--gemini-dir" in args
-        gdir = pathlib.Path.cwd() / "antigravity-gemini" / "antigravity-cli"
+        gdir_arg = args[args.index("--gemini-dir") + 1]
+        assert os.path.isabs(gdir_arg)
+        gdir_root = pathlib.Path(gdir_arg)
+        agent_md = (gdir_root / "config/agents/fdn-founder-chat/agent.md").read_text()
+        assert "excludeDefaultComponents: true" in agent_md and "# Instructions" in agent_md
+        settings_text = (gdir_root / "antigravity-cli/settings.json").read_text()
+        assert "unsandboxed" not in settings_text
+        gdir = gdir_root / "antigravity-cli"
         token_file = gdir / "antigravity-oauth-token"
         assert token_file.is_symlink() and token_file.read_text() == "initial-oauth-token"
         token_file.unlink()
@@ -715,6 +726,8 @@ final class FounderChatTests: XCTestCase {
             if method == "initialize":
                 print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
             elif method == "session/new":
+                meta = req["params"].get("_meta") or {}
+                assert meta.get("disableBuiltInTools") is True and meta.get("disable_built_in_tools") is True
                 print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_oauth"}}), flush=True)
             elif method == "session/prompt":
                 print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_oauth", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "{\\"reply\\":\\"OAuth synced\\",\\"actions\\":[]}"}}}}), flush=True)
