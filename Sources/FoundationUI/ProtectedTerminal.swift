@@ -235,10 +235,38 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
   }
 }
 
+@MainActor
+final class ProtectedTerminalViewport: NSView {
+  let terminal: HumanTerminalView
+
+  init(terminal: HumanTerminalView) {
+    self.terminal = terminal
+    super.init(frame: terminal.frame)
+    addSubview(terminal)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  override func layout() {
+    super.layout()
+    // A transient ScrollView measurement can give tmux a collapsed grid,
+    // moving the sign-in prompt off its visible screen even after expansion.
+    guard bounds.width >= 480, bounds.height >= 240 else { return }
+    if terminal.frame != bounds { terminal.frame = bounds }
+  }
+
+  override func setFrameSize(_ newSize: NSSize) {
+    super.setFrameSize(newSize)
+    needsLayout = true
+  }
+}
+
 struct ProtectedTerminal: NSViewRepresentable {
   let session: ProtectedTerminalSession
-  func makeNSView(context: Context) -> HumanTerminalView { session.terminal }
-  func updateNSView(_ nsView: HumanTerminalView, context: Context) {}
+  func makeNSView(context: Context) -> ProtectedTerminalViewport {
+    ProtectedTerminalViewport(terminal: session.terminal)
+  }
+  func updateNSView(_ nsView: ProtectedTerminalViewport, context: Context) {}
 }
 
 struct ProtectedBrowser: NSViewRepresentable {
@@ -334,7 +362,7 @@ struct ProtectedSessionContent: View {
         ProtectedBrowser(url: url, loopbackOnly: false, failed: session.browserFailed)
           .id(url).frame(minHeight: 420)
       }
-      ProtectedTerminal(session: session).frame(minHeight: 260)
+      ProtectedTerminal(session: session).frame(maxWidth: .infinity).frame(height: 320)
         .accessibilityLabel("Protected interactive terminal")
     }
   }

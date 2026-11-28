@@ -98,6 +98,35 @@ final class AdministrationViewTests: XCTestCase {
       separator: " ")
   }
 
+  func testProtectedTerminalKeepsAlternateScreenPromptThroughCollapsedLayout() {
+    let session = ProtectedTerminalSession()
+    let viewport = ProtectedTerminalViewport(terminal: session.terminal)
+    viewport.setFrameSize(NSSize(width: 720, height: 320))
+    viewport.layoutSubtreeIfNeeded()
+    let emulator = session.terminal.getTerminal()
+    let originalCols = emulator.cols
+    let originalRows = emulator.rows
+    session.terminal.dataReceived(
+      slice: Array("\u{1B}[?1049h\u{1B}[H1) Key\r\n2) OAuth\r\n3) Clear\r\nSelect an option: ".utf8)[...])
+
+    for size in [NSSize(width: 20, height: 20), NSSize(width: 720, height: 72)] {
+      viewport.setFrameSize(size)
+      viewport.layoutSubtreeIfNeeded()
+      XCTAssertEqual(emulator.cols, originalCols)
+      XCTAssertEqual(emulator.rows, originalRows)
+    }
+
+    viewport.setFrameSize(NSSize(width: 800, height: 320))
+    viewport.layoutSubtreeIfNeeded()
+    XCTAssertGreaterThan(emulator.cols, originalCols)
+    XCTAssertEqual(emulator.rows, originalRows)
+    let options = ["1) Key", "2) OAuth", "3) Clear", "Select an option: "]
+    for (row, option) in options.enumerated() {
+      let text = String((0..<option.count).compactMap { emulator.getCharacter(col: $0, row: row) })
+      XCTAssertEqual(text, option)
+    }
+  }
+
   func testProtectedCLIActuallyRunsWithPTYWithoutSavingTranscript() async throws {
     let executable = directory.appendingPathComponent("fixture-cli")
     let script = """
