@@ -1420,6 +1420,12 @@ public final class AppModel {
         }
       }
     }
+    if mutation.kind == .agentAdd {
+      for existing in unresolved where existing.mutation == mutation {
+        await reconcilePreInstallAdditionIfProvenUnmodified(
+          existing, client: client, binding: originalBinding)
+      }
+    }
     guard
       !unresolved.contains(where: {
         $0.mutation == mutation || (draftKey != nil && $0.draftKey == draftKey)
@@ -1545,8 +1551,67 @@ public final class AppModel {
       proposal.failure = nil
       try await privateStore.save(proposal)
       proposals = try await privateStore.proposals(binding: binding)
+    } else if original.mutation.kind == .agentAdd,
+      Self.isVerifiedPreInstallAdditionStop(response.data)
+    {
+      var proposal = original
+      proposal.state = .rejected
+      proposal.result = response.data
+      if proposal.failure == nil || proposal.failure?.outcomeMayBeUnknown == true {
+        proposal.failure = CLIFailure(
+          code: "prerequisite",
+          message:
+            "Verified pre-installation stop at stage 'created'; no changes were made on the target computer."
+        )
+      }
+      try await privateStore.save(proposal)
+      proposals = try await privateStore.proposals(binding: binding)
     }
     return response.data
+  }
+
+  private static func isVerifiedPreInstallAdditionStop(_ data: JSONValue) -> Bool {
+    data["stage"]?.string == "created"
+      && data["installed"]?.boolean == false
+      && data["enrolled"]?.boolean == false
+      && data["connected"]?.boolean == false
+      && (data["uncertain_native_stage"]?.string ?? "").isEmpty
+  }
+
+  private func reconcilePreInstallAdditionIfProvenUnmodified(
+    _ existing: Proposal, client: any AgentCLI, binding: IdentityBinding
+  ) async {
+    guard existing.binding == binding, existing.settings == settings,
+      existing.mutation.kind == .agentAdd
+    else { return }
+    do {
+      let query = ReadQuery(.additionStatus, id: existing.id)
+      let response = try await client.query(query)
+      try query.validate(response.data)
+      guard Self.isVerifiedPreInstallAdditionStop(response.data) else { return }
+      var settled = existing
+      settled.state = .rejected
+      settled.result = response.data
+      settled.failure = CLIFailure(
+        code: "prerequisite",
+        message:
+          "Verified pre-installation stop at stage 'created'; no changes were made on the target computer."
+      )
+      try await privateStore.save(settled)
+      proposals = try await privateStore.proposals(binding: binding)
+    } catch let fault as CLIFailure where fault.code == "not-found" {
+      var settled = existing
+      settled.state = .rejected
+      settled.failure = CLIFailure(
+        code: "prerequisite",
+        message: "Original addition operation never created a target record.")
+      try? await privateStore.save(settled)
+      if let updated = try? await privateStore.proposals(binding: binding) {
+        proposals = updated
+      }
+    } catch {
+      // Preserve unresolved state on transport/unknown inspection errors.
+    }
   }
 
   private func revalidate(client: any AgentCLI, original: IdentityBinding) async throws

@@ -271,6 +271,14 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     }
   }
 
+  static func normalizeExitStatus(_ status: Int32?) -> Int32? {
+    guard let status else { return nil }
+    if status >= 256 && (status & 0x7f) == 0 {
+      return status >> 8
+    }
+    return status
+  }
+
   private func finish(_ status: Int32?) {
     running = false
     stopping?.cancel()
@@ -279,7 +287,7 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     bootstrap = ViewerBootstrap()
     let continuation = completion
     completion = nil
-    continuation?.resume(returning: status)
+    continuation?.resume(returning: Self.normalizeExitStatus(status))
   }
 
   func processTerminated(source: TerminalView, exitCode: Int32?) { finish(exitCode) }

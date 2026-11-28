@@ -215,6 +215,98 @@ final class AdministrationTests: XCTestCase {
     await model.shutdown()
   }
 
+  func testPreInstallStageCreatedAdditionReconcilesCleanlyWhilePartialInstallStaysFenced()
+    async throws
+  {
+    actor PreInstallAdditionCLI: AgentCLI {
+      let preview = PreviewCLI()
+      var stage = "created"
+      var installed = false
+      func query(_ query: ReadQuery) async throws -> CLIResponse {
+        if query.kind == .additionStatus {
+          return CLIResponse(
+            data: .object([
+              "operation_id": .string(query.id),
+              "stage": .string(stage),
+              "installed": .bool(installed),
+              "enrolled": .bool(false),
+              "connected": .bool(false),
+              "uncertain_native_stage": .string(""),
+            ]), operationID: nil, warnings: [])
+        }
+        return try await preview.query(query)
+      }
+      func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+        try await preview.mutate(mutation, operationID: operationID)
+      }
+      func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+        await preview.watch(since: since)
+      }
+      func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+        await preview.observations()
+      }
+      func setSubscriptions(_ queries: [ReadQuery]) async throws {
+        try await preview.setSubscriptions(queries)
+      }
+      func close() async { await preview.close() }
+      func markInstalled() {
+        stage = "installed"
+        installed = true
+      }
+    }
+
+    let cli = PreInstallAdditionCLI()
+    let binding = try IdentityBinding(try await cli.query(ReadQuery(.identity)).data)
+    let settings = ConnectionSettings(executable: "/preview-only")
+    let store = PrivateStore(root: directory.appendingPathComponent("preinstall-reconcile"))
+    var draft = AgentAdditionDraft()
+    draft.name = "MacAgent"
+    draft.host = "192.168.86.37"
+    draft.user = "macagent"
+    let mutation = try draft.mutation()
+
+    // 1. Uncertain proposal at stage="created" (installed=false) auto-reconciles to .rejected on next perform!
+    var stale = Proposal(binding: binding, settings: settings, mutation: mutation)
+    stale.state = .uncertain
+    try await store.save(stale)
+
+    let model = AppModel(preview: false, settings: settings, privateStore: store, client: cli)
+    model.setVisible(true)
+    await model.connect()
+    XCTAssertEqual(model.unresolved.count, 1)
+
+    let freshAttempt = try await model.perform(mutation) { opID in
+      CLIResponse(
+        data: .object([
+          "operation_id": .string(opID), "stage": .string("connected"),
+          "installed": .bool(true), "enrolled": .bool(true), "connected": .bool(true),
+        ]), operationID: opID, warnings: [])
+    }
+    XCTAssertEqual(freshAttempt.state, .accepted)
+    XCTAssertEqual(
+      model.proposals.first(where: { $0.id == stale.id })?.state, .rejected,
+      "Verified stage=created no-op proposal must reconcile to .rejected.")
+
+    // 2. Partial installation (installed=true, connected=false) MUST remain fenced and block replacement!
+    await cli.markInstalled()
+    var partial = Proposal(binding: binding, settings: settings, mutation: mutation)
+    partial.state = .uncertain
+    try await store.save(partial)
+    model.disconnect()
+    await model.connect()
+    XCTAssertEqual(model.unresolved.count, 1)
+
+    do {
+      _ = try await model.perform(mutation) { opID in
+        CLIResponse(data: .object([:]), operationID: opID, warnings: [])
+      }
+      XCTFail("Partial installation must not be replaced by a new addition attempt.")
+    } catch {
+      XCTAssertEqual((error as? CLIFailure)?.code, "prerequisite")
+    }
+    await model.shutdown()
+  }
+
   func testAssistanceGrantCanBeExplicitlyRevokedWithoutOpeningLogin() async throws {
     let model = AppModel(
       preview: true, settings: .init(executable: "/preview-only"),

@@ -162,4 +162,44 @@ final class AdministrationViewTests: XCTestCase {
     XCTAssertEqual(
       try FileManager.default.contentsOfDirectory(atPath: directory.path), ["fixture-cli"])
   }
+
+  func testProtectedCLINormalizesWaitpidExitStatusOnPreInstallFailure() async throws {
+    XCTAssertNil(ProtectedTerminalSession.normalizeExitStatus(nil))
+    XCTAssertEqual(ProtectedTerminalSession.normalizeExitStatus(0), 0)
+    XCTAssertEqual(ProtectedTerminalSession.normalizeExitStatus(6), 6)
+    XCTAssertEqual(ProtectedTerminalSession.normalizeExitStatus(1536), 6)
+    XCTAssertEqual(ProtectedTerminalSession.normalizeExitStatus(15), 15)
+
+    let executable = directory.appendingPathComponent("fixture-cli-fail")
+    let script = """
+      #!/bin/sh
+      case "$*" in
+        *"agent add-status"*)
+          printf '%s\\n' '{"ok":true,"data":{"operation_id":"op_pty_preinstall","stage":"created","installed":false,"enrolled":false,"connected":false},"warnings":[]}'
+          ;;
+        *)
+          exit 6
+          ;;
+      esac
+      """
+    try Data(script.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    var draft = AgentAdditionDraft()
+    draft.name = "Fixture"
+    draft.host = "192.0.2.10"
+    draft.user = "worker"
+    let session = ProtectedTerminalSession()
+    let invocation = try ProtectedInvocation(
+      settings: .init(executable: executable.path), mutation: draft.mutation(),
+      operationID: "op_pty_preinstall")
+    do {
+      _ = try await session.run(invocation)
+      XCTFail("Expected prerequisite failure")
+    } catch let error as CLIFailure {
+      XCTAssertEqual(error.code, "prerequisite")
+      XCTAssertTrue(
+        error.message.contains("exit status 6)"),
+        "Expected normalized exit status 6 in message, got: \(error.message)")
+    }
+  }
 }
