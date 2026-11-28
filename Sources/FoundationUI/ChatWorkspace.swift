@@ -8,6 +8,8 @@ struct ChatWorkspace: View {
   @State private var search = ""
   @State private var promptText = ""
   @State private var pendingDeleteID: String?
+  @State private var showingProviderBrowser = false
+  @State private var providerTerminalRequest: LocalProviderTerminalRequest?
   @State private var composerFocused = false
   @AppStorage("foundation.chat.composerHeight") private var customComposerHeight: Double = 0
   @State private var currentRenderedComposerHeight: CGFloat = 28
@@ -98,6 +100,12 @@ struct ChatWorkspace: View {
           Text(
             "Removes this local conversation from this Mac. Any dispatched server proposals and receipts remain in Diagnostics."
           )
+        }
+        .sheet(isPresented: $showingProviderBrowser) {
+          LocalProviderBrowserSheet(model: model)
+        }
+        .sheet(item: $providerTerminalRequest) { req in
+          LocalProviderTerminalSheet(model: model, request: req)
         }
       }
     }
@@ -227,16 +235,62 @@ struct ChatWorkspace: View {
         VStack(alignment: .leading, spacing: 10) {
           ErrorNotice(
             message:
-              "No authenticated AI provider is ready on this Mac. Install or sign in to Copilot, Codex, or Antigravity CLI to start chatting."
+              "No authenticated AI provider is ready on this Mac. Install or sign in to Antigravity CLI, Copilot, or Codex right here to start chatting."
           )
           HStack(spacing: 12) {
+            Button("Sign in / Manage providers...") {
+              showingProviderBrowser = true
+            }
+            .buttonStyle(.borderedProminent)
             Button("Providers & preferences") {
               model.section = .providers
             }
-            Button("Sessions & assistance") {
-              model.section = .sessions
-            }
             Button("Recheck providers") {
+              Task { await model.refreshChatProviders() }
+            }
+          }
+        }.padding(.horizontal, 24).padding(.top, 14)
+      } else if !model.chatLoadingProviders,
+        let selected = activeProvider, !selected.ready
+      {
+        VStack(alignment: .leading, spacing: 10) {
+          ErrorNotice(
+            message:
+              "\(selected.displayName) is not ready (\(selected.statusLabel)). Complete installation or sign-in below, or choose an authenticated provider in the toolbar."
+          )
+          HStack(spacing: 10) {
+            if selected.path.isEmpty && ["antigravity", "copilot", "codex"].contains(selected.id) {
+              Button("Install \(selected.displayName)...") {
+                providerTerminalRequest = LocalProviderTerminalRequest(
+                  kind: .installOrUpdate(provider: selected.id))
+              }
+              .buttonStyle(.borderedProminent)
+            } else if selected.id == "antigravity" {
+              Button("Configure GEMINI_API_KEY...") {
+                providerTerminalRequest = LocalProviderTerminalRequest(
+                  kind: .login(provider: "antigravity", flag: "--gemini-api-key"))
+              }
+              .buttonStyle(.borderedProminent)
+              Button("Google OAuth...") {
+                providerTerminalRequest = LocalProviderTerminalRequest(
+                  kind: .login(provider: "antigravity", flag: "--oauth"))
+              }
+            } else if selected.id == "copilot" || selected.id == "codex" {
+              Button("Sign in to \(selected.displayName)...") {
+                providerTerminalRequest = LocalProviderTerminalRequest(
+                  kind: .login(provider: selected.id, flag: nil))
+              }
+              .buttonStyle(.borderedProminent)
+            } else if selected.id == "local" {
+              Button("Initialize Qwen 3.8 27B...") {
+                providerTerminalRequest = LocalProviderTerminalRequest(kind: .localModelInit)
+              }
+              .buttonStyle(.borderedProminent)
+            }
+            Button("Manage providers...") {
+              showingProviderBrowser = true
+            }
+            Button("Recheck") {
               Task { await model.refreshChatProviders() }
             }
           }
@@ -383,6 +437,15 @@ struct ChatWorkspace: View {
     .frame(minWidth: 160, maxWidth: 260)
     .disabled(model.chatBusy || activeProvider?.ready != true)
     .accessibilityIdentifier("chat-model-picker")
+
+    Button {
+      showingProviderBrowser = true
+    } label: {
+      Label("Sign in / Manage providers", systemImage: "key").labelStyle(.iconOnly)
+    }
+    .disabled(model.chatBusy)
+    .help("Install or sign in to Antigravity CLI, Copilot, Codex, or Local on this Mac")
+    .accessibilityIdentifier("chat-manage-providers")
 
     Button {
       Task { await model.refreshChatProviders() }

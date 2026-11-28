@@ -590,7 +590,7 @@ struct EditorView: View {
         }
       }
       Text(
-        "Only authenticated models reported by the selected agent computer are offered. Task preferences take priority; new defaults do not change running calls."
+        "Only authenticated models reported by the selected agent computer are offered. If a provider is not listed yet, sign in first via Providers & preferences (for this Mac) or Request sign-in / Sharing & protected help (for worker computers), then click Refresh authenticated options. Task preferences take priority; new defaults do not change running calls."
       ).font(.callout).foregroundStyle(.secondary)
     }
     .task(id: modelTarget) { await loadModelOptions() }

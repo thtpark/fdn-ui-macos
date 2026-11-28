@@ -116,8 +116,11 @@ public final class AppModel {
   public var selectedChatID: String? { didSet { navigationChanged() } }
   public private(set) var chats: [ChatConversation] = []
   public private(set) var chatProviders: [ChatProviderOption] = []
+  public private(set) var localProviders: [ChatProviderOption] = []
+  public private(set) var loadingLocalProviders = false
   public var selectedChatProvider = "copilot"
   public var selectedChatModel = ""
+  @ObservationIgnored private var userPinnedChatProvider = false
   public private(set) var chatBusy = false {
     didSet {
       if oldValue != chatBusy {
@@ -510,6 +513,7 @@ public final class AppModel {
     agentAddition = nil
     chats = []
     chatProviders = []
+    userPinnedChatProvider = false
     chatError = nil
     selectedChatID = nil
     resources.removeAll()
@@ -2089,6 +2093,7 @@ extension AppModel {
   }
 
   public func selectChatProvider(_ id: String) {
+    userPinnedChatProvider = true
     guard selectedChatProvider != id else { return }
     selectedChatProvider = id
     let available = chatProviders.first(where: { $0.id == id })?.models ?? []
@@ -2119,13 +2124,20 @@ extension AppModel {
     let discovered = await chatModelClient.discoverProviders(cli: client, settings: settings)
     guard session == attempt, founderChatAvailable else { return }
     chatProviders = discovered
-    if let current = discovered.first(where: { $0.id == selectedChatProvider }), current.ready {
-      if !selectedChatModel.isEmpty && !current.models.isEmpty
-        && !current.models.contains(selectedChatModel)
-      {
-        selectedChatModel = ""
+    localProviders = discovered
+    if let current = discovered.first(where: { $0.id == selectedChatProvider }) {
+      if current.ready {
+        if !selectedChatModel.isEmpty && !current.models.isEmpty
+          && !current.models.contains(selectedChatModel)
+        {
+          selectedChatModel = ""
+        }
+        return
       }
-      return
+      if userPinnedChatProvider {
+        selectedChatModel = ""
+        return
+      }
     }
     if let ready = discovered.first(where: \.ready) {
       selectedChatProvider = ready.id
@@ -2134,6 +2146,60 @@ extension AppModel {
       }
     }
   }
+
+  #if os(macOS)
+    public func refreshLocalProviders() async {
+      guard !loadingLocalProviders else { return }
+      loadingLocalProviders = true
+      defer { loadingLocalProviders = false }
+      let probeCLI: any AgentCLI
+      if let client {
+        probeCLI = client
+      } else if preview {
+        probeCLI = PreviewCLI(founder: true)
+      } else {
+        probeCLI = LocalCLI(settings: settings)
+      }
+      let discovered = await chatModelClient.discoverProviders(cli: probeCLI, settings: settings)
+      localProviders = discovered
+      if founderChatAvailable {
+        chatProviders = discovered
+        if let current = discovered.first(where: { $0.id == selectedChatProvider }), current.ready {
+          if !selectedChatModel.isEmpty && !current.models.isEmpty
+            && !current.models.contains(selectedChatModel)
+          {
+            selectedChatModel = ""
+          }
+        } else if !userPinnedChatProvider, let ready = discovered.first(where: \.ready) {
+          selectedChatProvider = ready.id
+          if !ready.models.contains(selectedChatModel) {
+            selectedChatModel = ready.models.first ?? ""
+          }
+        }
+      }
+    }
+
+    public func publishLocalModelOptionsBestEffort() async {
+      guard connected, !preview, availableCommands.contains("agent model-options-report") else {
+        return
+      }
+      let opID =
+        "ui_catalog_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+      do {
+        let inv = try Invocation(
+          settings: settings, command: ["agent", "model-options-report"], timeout: 30,
+          operationID: opID)
+        let output = try await NativeProcessRunner().run(inv, onLine: nil)
+        _ = try CLIResponse.decode(output.stdout, exitStatus: output.exitStatus)
+        await load(ReadQuery(.preferences))
+        if let actorID = actor?.id {
+          await load(ReadQuery(.agent, id: actorID))
+        }
+      } catch {
+        // Best-effort catalog sync; local provider status remains authoritative.
+      }
+    }
+  #endif
 
   @discardableResult
   public func createChat() async -> ChatConversation? {
@@ -2215,6 +2281,19 @@ extension AppModel {
       return
     }
     if chatProviders.isEmpty { await refreshChatProviders() }
+    if userPinnedChatProvider,
+      let explicit = chatProviders.first(where: { $0.id == selectedChatProvider }),
+      !explicit.ready
+    {
+      #if os(iOS)
+        chatError =
+          "\(explicit.displayName) is not ready (\(explicit.statusLabel)). Tap Provider settings to configure its API key, or switch to an authenticated provider."
+      #else
+        chatError =
+          "\(explicit.displayName) is not ready (\(explicit.statusLabel)). Sign in or install it from Manage providers or Providers & preferences, or switch to an authenticated provider."
+      #endif
+      return
+    }
     guard
       let provider = chatProviders.first(where: { $0.id == selectedChatProvider && $0.ready })
         ?? chatProviders.first(where: \.ready)

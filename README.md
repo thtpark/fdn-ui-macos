@@ -15,7 +15,13 @@ platform-gated; the native macOS app still uses its installed local CLI.
 
 Founder can open **Chat** from the Workspace sidebar to interact directly with
 an authenticated local AI model (`Copilot`, `Codex`, standalone `Antigravity CLI`
-or managed `Local` Ollama) reported on this Mac. The model operates in a bounded
+or managed `Local` Ollama) reported on this Mac. In **Providers & preferences**
+(or from the **Sign in / Manage providers** key button in **Chat**), Founder can
+install/update standalone provider CLIs and complete protected human sign-in
+(`GEMINI_API_KEY` or Google OAuth for Antigravity CLI, and device-code login for
+Copilot/Codex) directly in the app's native PTY without copying credentials into
+JSON or transcripts, then automatically publish authenticated `model-options` for
+this Mac. The model operates in a bounded
 multi-step action loop: it can run local shell commands, read Foundation
 resources, navigate screens, update task filters, open prefilled native review
 sheets, execute typed mutations and run direct `agent-cli` commands when no

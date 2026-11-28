@@ -30,6 +30,9 @@ struct InformationWorkspace: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         PageHeading(title: section.title) {}
+        if section == .providers {
+          LocalProviderManagementCard(model: model)
+        }
         if section == .diagnostics {
           AgentDiagnosticsBrowser(model: model)
         }

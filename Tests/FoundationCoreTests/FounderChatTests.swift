@@ -609,4 +609,132 @@ final class FounderChatTests: XCTestCase {
       maxPromptBytes: 300 * 1024)
     XCTAssertLessThanOrEqual(fittedPrompt.utf8.count, 300 * 1024)
   }
+
+  #if os(macOS)
+    func testAntigravityResolvesCustomStateDirAPIKeyExecutableFallbackAndOAuthTokenRefresh()
+      async throws
+    {
+      let fakeHome = directory.appendingPathComponent("real-home", isDirectory: true)
+      let localHome = fakeHome.appendingPathComponent("workspace/fdn/.local", isDirectory: true)
+      let customState = localHome.appendingPathComponent(".foundation/state", isDirectory: true)
+      let keyDir = customState.appendingPathComponent("providers/antigravity", isDirectory: true)
+      let versionDir = keyDir.appendingPathComponent("versions/1.5.8", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: versionDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+
+      // Save GEMINI_API_KEY with 0600 permissions inside custom state_dir (not ~/.foundation/state)
+      let keyPath = keyDir.appendingPathComponent("gemini-api-key")
+      let keyBytes = Array("AIzaSyCustomStateDirVerifiedKey12345\n".utf8)
+      let keyFD = Darwin.open(keyPath.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+      XCTAssertGreaterThanOrEqual(keyFD, 0)
+      _ = keyBytes.withUnsafeBytes { Darwin.write(keyFD, $0.baseAddress!, $0.count) }
+      Darwin.close(keyFD)
+
+      let managedAgy = versionDir.appendingPathComponent("antigravity")
+      let apiKeyAgyScript = """
+        #!/usr/bin/env python3
+        import json, os, sys
+        authenticated = False
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            req = json.loads(raw)
+            mid = req["id"]
+            method = req["method"]
+            if method == "initialize":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+            elif method == "authenticate":
+                assert req["params"]["methodId"] == "gemini-api-key"
+                assert os.environ.get("GEMINI_API_KEY") == "AIzaSyCustomStateDirVerifiedKey12345"
+                authenticated = True
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+            elif method == "session/new":
+                if not authenticated:
+                    print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Authentication required"}}), flush=True)
+                else:
+                    print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_key"}}), flush=True)
+            elif method == "session/prompt":
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_key", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "{\\"reply\\":\\"Authenticated via custom state_dir\\",\\"actions\\":[]}"}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+            elif method == "session/close":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+                break
+        """
+      try Data(apiKeyAgyScript.utf8).write(to: managedAgy)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: managedAgy.path)
+
+      // 1. Explicit stateDir resolves GEMINI_API_KEY and calls ACP authenticate.
+      let inv1 = fakeHome.appendingPathComponent("inv_state_explicit", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: inv1, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let reply1 = try await AntigravityACPClient.complete(
+        executable: managedAgy.path, prompt: "Test custom stateDir", model: "",
+        home: fakeHome, invocationDir: inv1, stateDir: customState.path, timeout: 15)
+      XCTAssertEqual(try ChatStepEnvelope.parse(reply1).reply, "Authenticated via custom state_dir")
+
+      // 2. Empty stateDir still infers customState from the managed executable path!
+      let inv2 = fakeHome.appendingPathComponent("inv_state_inferred", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: inv2, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let reply2 = try await AntigravityACPClient.complete(
+        executable: managedAgy.path, prompt: "Test inferred stateDir", model: "",
+        home: fakeHome, invocationDir: inv2, stateDir: "", timeout: 15)
+      XCTAssertEqual(try ChatStepEnvelope.parse(reply2).reply, "Authenticated via custom state_dir")
+
+      // 3. Remove API key and verify stateHome/.gemini/antigravity-cli OAuth symlinks + token refresh sync-back.
+      try FileManager.default.removeItem(at: keyPath)
+      let oauthDir = localHome.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: oauthDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let tokenPath = oauthDir.appendingPathComponent("antigravity-oauth-token")
+      let tokenBytes = Array("initial-oauth-token".utf8)
+      let tokenFD = Darwin.open(tokenPath.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+      XCTAssertGreaterThanOrEqual(tokenFD, 0)
+      _ = tokenBytes.withUnsafeBytes { Darwin.write(tokenFD, $0.baseAddress!, $0.count) }
+      Darwin.close(tokenFD)
+
+      let oauthAgyScript = """
+        #!/usr/bin/env python3
+        import json, pathlib, sys
+        args = sys.argv[1:]
+        assert "--gemini-dir" in args
+        gdir = pathlib.Path.cwd() / "antigravity-gemini" / "antigravity-cli"
+        token_file = gdir / "antigravity-oauth-token"
+        assert token_file.is_symlink() and token_file.read_text() == "initial-oauth-token"
+        token_file.unlink()
+        token_file.write_text("refreshed-oauth-token-v2")
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            req = json.loads(raw)
+            mid = req["id"]
+            method = req["method"]
+            if method == "initialize":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+            elif method == "session/new":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_oauth"}}), flush=True)
+            elif method == "session/prompt":
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_oauth", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "{\\"reply\\":\\"OAuth synced\\",\\"actions\\":[]}"}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+            elif method == "session/close":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+                break
+        """
+      try Data(oauthAgyScript.utf8).write(to: managedAgy)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: managedAgy.path)
+
+      let inv3 = fakeHome.appendingPathComponent("inv_oauth_sync", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: inv3, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let reply3 = try await AntigravityACPClient.complete(
+        executable: managedAgy.path, prompt: "Test OAuth sync", model: "",
+        home: fakeHome, invocationDir: inv3, stateDir: customState.path, timeout: 15)
+      XCTAssertEqual(try ChatStepEnvelope.parse(reply3).reply, "OAuth synced")
+      XCTAssertEqual(try String(contentsOf: tokenPath, encoding: .utf8), "refreshed-oauth-token-v2")
+    }
+  #endif
 }

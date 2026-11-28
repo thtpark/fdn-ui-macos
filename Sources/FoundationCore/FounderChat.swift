@@ -10,10 +10,12 @@ public struct ChatProviderOption: Codable, Hashable, Identifiable, Sendable {
   public let models: [String]
   public let catalogError: String?
   public let problem: String?
+  public let stateDir: String
 
   public init(
     id: String, version: String = "", path: String = "", authentication: String = "unknown",
-    models: [String] = [], catalogError: String? = nil, problem: String? = nil
+    models: [String] = [], catalogError: String? = nil, problem: String? = nil,
+    stateDir: String = ""
   ) {
     self.id = id
     self.version = version
@@ -22,6 +24,24 @@ public struct ChatProviderOption: Codable, Hashable, Identifiable, Sendable {
     self.models = models
     self.catalogError = catalogError
     self.problem = problem
+    self.stateDir = stateDir
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, version, path, authentication, models, catalogError, problem, stateDir
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(String.self, forKey: .id)
+    version = try container.decodeIfPresent(String.self, forKey: .version) ?? ""
+    path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+    authentication =
+      try container.decodeIfPresent(String.self, forKey: .authentication) ?? "unknown"
+    models = try container.decodeIfPresent([String].self, forKey: .models) ?? []
+    catalogError = try container.decodeIfPresent(String.self, forKey: .catalogError)
+    problem = try container.decodeIfPresent(String.self, forKey: .problem)
+    stateDir = try container.decodeIfPresent(String.self, forKey: .stateDir) ?? ""
   }
 
   public var displayName: String {
@@ -1011,13 +1031,15 @@ public enum CopilotEventParser {
               path: resolvedPath,
               authentication: data["authentication"]?.string ?? "unknown",
               models: models,
-              catalogError: data["model_catalog_error"]?.string))
+              catalogError: data["model_catalog_error"]?.string,
+              stateDir: stateDir))
         } catch {
           let fault = error as? CLIFailure
           options.append(
             ChatProviderOption(
               id: name,
-              problem: fault?.message ?? error.localizedDescription))
+              problem: fault?.message ?? error.localizedDescription,
+              stateDir: stateDir))
         }
       }
       return options
@@ -1180,7 +1202,8 @@ public enum CopilotEventParser {
       case "antigravity":
         return try await AntigravityACPClient.complete(
           executable: provider.path, prompt: prompt, model: model,
-          home: home, invocationDir: invocationDir, timeout: timeout)
+          home: home, invocationDir: invocationDir, stateDir: provider.stateDir,
+          timeout: timeout)
 
       default:
         throw CLIFailure.invalid("Unsupported chat provider '\(provider.id)'.")
@@ -1424,10 +1447,14 @@ public enum CopilotEventParser {
 
   public enum AntigravityACPClient {
     private static let agentName = "fdn-founder-chat"
+    private static let sharedAuthFiles = [
+      "antigravity-oauth-token", "installation_id", "jetski_state.pbtxt",
+      "google_accounts.json", "oauth_creds.json",
+    ]
 
     public static func complete(
       executable: String, prompt: String, model: String, home: URL, invocationDir: URL,
-      timeout: Int
+      stateDir: String = "", timeout: Int
     ) async throws -> String {
       let geminiDir = invocationDir.appendingPathComponent("antigravity-gemini", isDirectory: true)
       let homePath = home.standardizedFileURL.path
@@ -1477,14 +1504,13 @@ public enum CopilotEventParser {
       try settings.encoded().write(
         to: settingsDir.appendingPathComponent("settings.json"), options: .atomic)
 
-      let apiKey = resolveAntigravityAPIKey(home: home)
+      let resolvedStateDir = effectiveStateDir(stateDir: stateDir, executable: executable)
+      let apiKey = resolveAntigravityAPIKey(home: home, stateDir: resolvedStateDir)
+      var oauthSourceDir: URL?
       if apiKey == nil {
-        let sharedAuthDir = home.appendingPathComponent(
-          ".gemini/antigravity-cli", isDirectory: true)
-        for name in [
-          "antigravity-oauth-token", "installation_id", "jetski_state.pbtxt",
-          "google_accounts.json", "oauth_creds.json",
-        ] {
+        let sharedAuthDir = resolveAntigravityOAuthDir(home: home, stateDir: resolvedStateDir)
+        oauthSourceDir = sharedAuthDir
+        for name in sharedAuthFiles {
           let src = sharedAuthDir.appendingPathComponent(name)
           let dst = settingsDir.appendingPathComponent(name)
           if FileManager.default.fileExists(atPath: src.path),
@@ -1492,6 +1518,11 @@ public enum CopilotEventParser {
           {
             try? FileManager.default.createSymbolicLink(at: dst, withDestinationURL: src)
           }
+        }
+      }
+      defer {
+        if let oauthSourceDir {
+          syncRefreshedOAuthToken(from: settingsDir, to: oauthSourceDir)
         }
       }
 
@@ -1511,28 +1542,148 @@ public enum CopilotEventParser {
       }
     }
 
-    private static func resolveAntigravityAPIKey(home: URL) -> String? {
-      let candidates = [
-        home.appendingPathComponent(".foundation/state/providers/antigravity/gemini-api-key"),
-        home.appendingPathComponent(".gemini/antigravity-cli/gemini-api-key"),
-      ]
-      for url in candidates {
-        if let raw = try? String(contentsOf: url, encoding: .utf8) {
-          let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-          if !trimmed.isEmpty, trimmed.count <= 512,
-            !trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value >= 0x7f })
-          {
-            return trimmed
+    static func effectiveStateDir(stateDir: String, executable: String) -> URL? {
+      let trimmed = stateDir.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty, trimmed.hasPrefix("/") {
+        return URL(fileURLWithPath: trimmed, isDirectory: true).standardizedFileURL
+      }
+      guard executable.hasPrefix("/") else { return nil }
+      let execURL = URL(fileURLWithPath: executable).standardizedFileURL
+      let versionDir = execURL.deletingLastPathComponent()
+      let versionsDir = versionDir.deletingLastPathComponent()
+      let antigravityDir = versionsDir.deletingLastPathComponent()
+      let providersDir = antigravityDir.deletingLastPathComponent()
+      if execURL.lastPathComponent == "antigravity",
+        versionsDir.lastPathComponent == "versions",
+        antigravityDir.lastPathComponent == "antigravity",
+        providersDir.lastPathComponent == "providers"
+      {
+        return providersDir.deletingLastPathComponent()
+      }
+      return nil
+    }
+
+    private static func candidateHomeDirs(home: URL, stateDir: URL?) -> [URL] {
+      var dirs: [URL] = []
+      if let stateDir {
+        let foundationDir = stateDir.deletingLastPathComponent()
+        if foundationDir.lastPathComponent == ".foundation" {
+          let stateHome = foundationDir.deletingLastPathComponent().standardizedFileURL
+          if isOwnedRealDirectory(stateHome) {
+            dirs.append(stateHome)
           }
         }
       }
-      if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]?
-        .trimmingCharacters(in: .whitespacesAndNewlines),
-        !envKey.isEmpty, envKey.count <= 512
+      let canonicalHome = home.standardizedFileURL
+      if !dirs.contains(canonicalHome) {
+        dirs.append(canonicalHome)
+      }
+      return dirs
+    }
+
+    private static func isOwnedRealDirectory(_ url: URL) -> Bool {
+      var st = stat()
+      guard Darwin.lstat(url.path, &st) == 0 else { return false }
+      return (st.st_mode & S_IFMT) == S_IFDIR && st.st_uid == Darwin.geteuid()
+    }
+
+    private static func readOwnedPrivateKeyFile(_ url: URL) -> String? {
+      let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
+      guard fd >= 0 else { return nil }
+      defer { Darwin.close(fd) }
+      var st = stat()
+      guard Darwin.fstat(fd, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG,
+        (st.st_mode & 0o077) == 0,
+        st.st_uid == Darwin.geteuid(),
+        st.st_size > 0, st.st_size <= 1024
+      else { return nil }
+      var buffer = [UInt8](repeating: 0, count: Int(st.st_size))
+      let n = buffer.withUnsafeMutableBytes { raw -> Int in
+        guard let base = raw.baseAddress else { return -1 }
+        return Darwin.read(fd, base, raw.count)
+      }
+      guard n == Int(st.st_size),
+        let text = String(bytes: buffer[..<n], encoding: .utf8)
+      else { return nil }
+      return validateGeminiAPIKey(text)
+    }
+
+    private static func validateGeminiAPIKey(_ raw: String) -> String? {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty, trimmed.count <= 512,
+        !trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value >= 0x7f })
+      else { return nil }
+      return trimmed
+    }
+
+    static func resolveAntigravityAPIKey(home: URL, stateDir: URL?) -> String? {
+      if let stateDir,
+        let key = readOwnedPrivateKeyFile(
+          stateDir.appendingPathComponent("providers/antigravity/gemini-api-key"))
       {
-        return envKey
+        return key
+      }
+      if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"],
+        let valid = validateGeminiAPIKey(envKey)
+      {
+        return valid
+      }
+      let defaultStateKey = home.standardizedFileURL.appendingPathComponent(
+        ".foundation/state/providers/antigravity/gemini-api-key")
+      if let key = readOwnedPrivateKeyFile(defaultStateKey) {
+        return key
+      }
+      for dir in candidateHomeDirs(home: home, stateDir: stateDir) {
+        if let key = readOwnedPrivateKeyFile(
+          dir.appendingPathComponent(".gemini/antigravity-cli/gemini-api-key"))
+        {
+          return key
+        }
       }
       return nil
+    }
+
+    private static func resolveAntigravityOAuthDir(home: URL, stateDir: URL?) -> URL {
+      for dir in candidateHomeDirs(home: home, stateDir: stateDir) {
+        let candidate = dir.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+        guard isOwnedRealDirectory(candidate) else { continue }
+        if sharedAuthFiles.contains(where: {
+          FileManager.default.fileExists(atPath: candidate.appendingPathComponent($0).path)
+        }) {
+          return candidate
+        }
+      }
+      return home.standardizedFileURL.appendingPathComponent(
+        ".gemini/antigravity-cli", isDirectory: true)
+    }
+
+    private static func syncRefreshedOAuthToken(from settingsDir: URL, to sourceDir: URL) {
+      let dstToken = settingsDir.appendingPathComponent("antigravity-oauth-token")
+      var st = stat()
+      guard Darwin.lstat(dstToken.path, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG,
+        st.st_uid == Darwin.geteuid(),
+        st.st_size > 0, st.st_size <= 64 * 1024,
+        let refreshed = try? Data(contentsOf: dstToken), !refreshed.isEmpty
+      else { return }
+      try? FileManager.default.createDirectory(
+        at: sourceDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      guard isOwnedRealDirectory(sourceDir) else { return }
+      let tmp = sourceDir.appendingPathComponent(".oauth-sync-\(UUID().uuidString)")
+      let fd = Darwin.open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+      guard fd >= 0 else { return }
+      let written = refreshed.withUnsafeBytes { raw -> Int in
+        guard let base = raw.baseAddress else { return -1 }
+        return Darwin.write(fd, base, raw.count)
+      }
+      _ = Darwin.fsync(fd)
+      Darwin.close(fd)
+      if written == refreshed.count {
+        _ = Darwin.rename(tmp.path, sourceDir.appendingPathComponent("antigravity-oauth-token").path)
+      } else {
+        try? FileManager.default.removeItem(at: tmp)
+      }
     }
   }
 
@@ -1762,6 +1913,15 @@ public enum CopilotEventParser {
         }
         if let error = frame["error"], error != .null {
           let message = error["message"]?.string ?? "Antigravity ACP error"
+          if error["code"]?.integer == -32000,
+            message.localizedCaseInsensitiveContains("authentication required")
+          {
+            throw CLIFailure(
+              code: "prerequisite",
+              message:
+                "Antigravity CLI authentication is required. Open 'Sign in / Manage providers' in Chat or Providers & preferences to configure GEMINI_API_KEY or Google OAuth."
+            )
+          }
           throw CLIFailure(code: "provider-failed", message: message)
         }
         guard let result = frame["result"], result != .null else {

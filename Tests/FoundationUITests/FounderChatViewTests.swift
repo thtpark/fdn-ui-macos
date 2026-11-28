@@ -659,6 +659,69 @@ final class FounderChatViewTests: XCTestCase {
     await app.shutdown()
   }
 
+  func testExplicitUnreadyAntigravitySelectionDoesNotSilentlyFallbackAndAllowlistsLocalPTYCommands()
+    async throws
+  {
+    XCTAssertTrue(
+      ProtectedTerminalSession.isAllowedLocalProviderCommand([
+        "provider", "update", "--provider", "antigravity",
+      ]))
+    XCTAssertTrue(
+      ProtectedTerminalSession.isAllowedLocalProviderCommand([
+        "provider", "login", "--provider", "antigravity", "--gemini-api-key",
+      ]))
+    XCTAssertTrue(
+      ProtectedTerminalSession.isAllowedLocalProviderCommand([
+        "provider", "login", "--provider", "antigravity", "--oauth",
+      ]))
+    XCTAssertFalse(
+      ProtectedTerminalSession.isAllowedLocalProviderCommand([
+        "provider", "exec", "--provider", "antigravity", "--", "sh",
+      ]))
+    XCTAssertFalse(
+      ProtectedTerminalSession.isAllowedLocalProviderCommand(["work", "run"]))
+
+    let scripted = ScriptedChatModelClient(
+      outputs: [#"{"reply":"Should not silently execute Copilot","actions":[]}"#],
+      providers: [
+        ChatProviderOption(
+          id: "copilot", version: "1.2.0", path: "/fixture/copilot",
+          authentication: "authenticated", models: ["claude-fixture"]),
+        ChatProviderOption(
+          id: "antigravity", version: "1.5.8", path: "/fixture/agy",
+          authentication: "login-required", models: []),
+      ])
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("pinned-provider-chat")),
+      client: PreviewCLI(founder: true), chatModelClient: scripted)
+    app.setVisible(true)
+    await app.connect()
+    await app.refreshChatProviders()
+    XCTAssertEqual(app.selectedChatProvider, "copilot")
+
+    // Explicitly selecting unready Antigravity must remain pinned and refuse silent Copilot fallback.
+    app.selectChatProvider("antigravity")
+    await app.refreshChatProviders()
+    XCTAssertEqual(app.selectedChatProvider, "antigravity")
+    await app.sendChatPrompt("Run with Antigravity")
+    XCTAssertTrue(app.chats.isEmpty)
+    XCTAssertEqual(app.selectedChatProvider, "antigravity")
+    XCTAssertTrue(
+      app.chatError?.contains("Antigravity CLI is not ready") == true,
+      "Unexpected chatError: \(String(describing: app.chatError))")
+    let prompts = await scripted.prompts
+    XCTAssertTrue(prompts.isEmpty)
+
+    app.section = .providers
+    let providersRendered = try await renderView(
+      InformationWorkspace(model: app, section: .providers), width: 1200, height: 860)
+    XCTAssertTrue(providersRendered.contains("providers on this Mac"), providersRendered)
+    XCTAssertTrue(providersRendered.contains("Configure GEMINI_API_KEY"), providersRendered)
+
+    await app.shutdown()
+  }
+
   private func findResizeBar(in root: NSView) -> ComposerResizeBarNSView? {
     if let match = root as? ComposerResizeBarNSView { return match }
     for child in root.subviews {

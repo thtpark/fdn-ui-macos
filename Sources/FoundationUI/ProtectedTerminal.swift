@@ -165,6 +165,63 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     return CLIResponse(data: result.data, operationID: invocation.operationID, warnings: [])
   }
 
+  static func isAllowedLocalProviderCommand(_ command: [String]) -> Bool {
+    switch command {
+    case ["provider", "update", "--provider", "codex"],
+      ["provider", "update", "--provider", "copilot"],
+      ["provider", "update", "--provider", "antigravity"],
+      ["provider", "login", "--provider", "codex"],
+      ["provider", "login", "--provider", "copilot"],
+      ["provider", "login", "--provider", "antigravity"],
+      ["provider", "login", "--provider", "antigravity", "--gemini-api-key"],
+      ["provider", "login", "--provider", "antigravity", "--oauth"],
+      ["provider", "login", "--provider", "antigravity", "--clear-api-key"],
+      ["local-model", "init", "--quantized"]:
+      return true
+    default:
+      return false
+    }
+  }
+
+  func runLocalProviderCommand(settings: ConnectionSettings, command: [String]) async throws
+    -> Int32
+  {
+    guard !running, completion == nil else {
+      throw CLIFailure.invalid("A protected terminal is already running.")
+    }
+    try settings.validate()
+    guard FileManager.default.isExecutableFile(atPath: settings.executable) else {
+      throw CLIFailure.invalid("The selected agent-cli is not executable.")
+    }
+    guard Self.isAllowedLocalProviderCommand(command) else {
+      throw CLIFailure.invalid("Unsupported local provider terminal command.")
+    }
+    let prefix = settings.configuration.isEmpty ? [] : ["--config", settings.configuration]
+    let arguments = prefix + command
+    vnc = false
+    operationID = nil
+    bootstrapURL = nil
+    bootstrap = ViewerBootstrap()
+    browserFailure = nil
+    controlFailure = nil
+    running = true
+    let status = await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        completion = continuation
+        var environment = ProcessInfo.processInfo.environment
+        environment["TERM"] = "xterm-256color"
+        terminal.startProcess(
+          executable: settings.executable, args: arguments,
+          environment: environment.map { "\($0.key)=\($0.value)" })
+        if !terminal.process.running { finish(nil) }
+      }
+    } onCancel: {
+      Task { @MainActor in self.cancel() }
+    }
+    try Task.checkCancellation()
+    return status ?? -1
+  }
+
   func disconnect() {
     humanURL = nil
     if vnc {
