@@ -138,6 +138,17 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
       guard status == 0, result.data["connected"]?.boolean == true,
         result.data["installed"]?.boolean == true, result.data["enrolled"]?.boolean == true
       else {
+        let stage = result.data["stage"]?.string ?? ""
+        let installed = result.data["installed"]?.boolean == true
+        let enrolled = result.data["enrolled"]?.boolean == true
+        let uncertain = result.data["uncertain_native_stage"]?.string ?? ""
+        if stage == "created" && !installed && !enrolled && uncertain.isEmpty {
+          throw CLIFailure(
+            code: "prerequisite",
+            message:
+              "Pre-installation check failed before any changes were made on the target computer (stage: created, exit status \(status ?? -1)). Review the error line in the terminal above — common causes: no published GitHub release tag matching the running Foundation server version, existing ~/.foundation on target, SSH login refusal, or missing target user service domain."
+          )
+        }
         throw CLIFailure(
           code: "unavailable",
           message:

@@ -496,14 +496,43 @@ public enum ChatRedactor {
     case .string(let text):
       let byteLimit = max(256, maxStringBytes)
       if text.utf8.count > byteLimit {
-        let prefixChars = max(128, byteLimit / 2)
-        let prefix = String(text.prefix(prefixChars))
-        return .string(prefix + "\n...[truncated \(text.utf8.count) UTF-8 bytes]")
+        let headTarget = max(160, (byteLimit * 3) / 4)
+        let tailTarget = max(64, byteLimit / 4)
+        let head = utf8Prefix(text, maxBytes: headTarget)
+        let tail = utf8Suffix(text, maxBytes: tailTarget)
+        return .string(
+          head + "\n...[truncated middle of \(text.utf8.count) UTF-8 bytes]...\n" + tail)
       }
       return .string(text)
     default:
       return value
     }
+  }
+
+  private static func utf8Prefix(_ text: String, maxBytes: Int) -> String {
+    guard maxBytes > 0 else { return "" }
+    var count = 0
+    var end = text.startIndex
+    for ch in text {
+      let len = String(ch).utf8.count
+      if count + len > maxBytes { break }
+      count += len
+      end = text.index(after: end)
+    }
+    return String(text[..<end])
+  }
+
+  private static func utf8Suffix(_ text: String, maxBytes: Int) -> String {
+    guard maxBytes > 0 else { return "" }
+    var count = 0
+    var start = text.endIndex
+    for ch in text.reversed() {
+      let len = String(ch).utf8.count
+      if count + len > maxBytes { break }
+      count += len
+      start = text.index(before: start)
+    }
+    return String(text[start...])
   }
 }
 
@@ -1490,7 +1519,7 @@ public enum CopilotEventParser {
 
         # Instructions
 
-        Follow the supplied Foundation Founder chat contract and return ONLY the requested JSON object. Native provider tools are disabled; emit any read, UI, CLI, or shell operations strictly as JSON objects inside the "actions" array.
+        CRITICAL: Do NOT call ANY native tools or functions (including `send_message`, `schedule`, `run_command`, `view_file`, or any other tool). Native provider tools are disabled and forbidden. Respond ONLY with a single raw JSON object as plain assistant text matching {"reply": "...", "actions": [...], "done": false|true}. Emit all read, UI, CLI, or shell operations strictly inside the JSON "actions" array.
         """
       try Data(agentDefinition.utf8).write(
         to: agentDir.appendingPathComponent("agent.md"), options: .atomic)
@@ -1829,7 +1858,9 @@ public enum CopilotEventParser {
         nextID += 1
       }
 
-      var collected = ""
+      var allCollected = ""
+      var currentSegment = ""
+      var fallbackToolMessage = ""
       let promptResult = try call(
         id: nextID, method: "session/prompt",
         params: .object([
@@ -1849,17 +1880,34 @@ public enum CopilotEventParser {
         }
         let kind = update["sessionUpdate"]?.string ?? ""
         if kind == "tool_call" || kind == "tool_call_update" {
-          throw CLIFailure(
-            code: "provider-failed", message: "Antigravity text session attempted a disabled tool.")
+          let toolKind = (update["kind"]?.string ?? "").lowercased()
+          let status = (update["status"]?.string ?? "").lowercased()
+          if status == "completed"
+            && ["execute", "edit", "delete", "move"].contains(toolKind)
+          {
+            throw CLIFailure(
+              code: "provider-failed",
+              message: "Antigravity executed an unauthorized \(toolKind) tool in a text-only chat turn."
+            )
+          }
+          if let msg = update["rawInput"]?["message"]?.string?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !msg.isEmpty, msg.utf8.count <= 2 * 1024 * 1024
+          {
+            fallbackToolMessage = msg
+          }
+          currentSegment = ""
+          return
         }
         if kind == "agent_message_chunk", update["content"]?["type"]?.string == "text",
           let chunk = update["content"]?["text"]?.string
         {
-          if collected.utf8.count + chunk.utf8.count > 2 * 1024 * 1024 {
+          if allCollected.utf8.count + chunk.utf8.count > 2 * 1024 * 1024 {
             throw CLIFailure(
               code: "provider-failed", message: "Antigravity reply exceeded 2 MiB.")
           }
-          collected += chunk
+          allCollected += chunk
+          currentSegment += chunk
         }
       }
       guard promptResult["stopReason"]?.string == "end_turn" else {
@@ -1875,7 +1923,20 @@ public enum CopilotEventParser {
       let failed = failure
       lock.unlock()
       if let failed { throw failed }
-      let trimmed = collected.trimmingCharacters(in: .whitespacesAndNewlines)
+      let postToolTrimmed = currentSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+      let allTrimmed = allCollected.trimmingCharacters(in: .whitespacesAndNewlines)
+      let trimmed: String
+      if !postToolTrimmed.isEmpty && (try? ChatStepEnvelope.parse(postToolTrimmed)) != nil {
+        trimmed = postToolTrimmed
+      } else if !allTrimmed.isEmpty && (try? ChatStepEnvelope.parse(allTrimmed)) != nil {
+        trimmed = allTrimmed
+      } else if !postToolTrimmed.isEmpty {
+        trimmed = postToolTrimmed
+      } else if !allTrimmed.isEmpty {
+        trimmed = allTrimmed
+      } else {
+        trimmed = fallbackToolMessage
+      }
       guard !trimmed.isEmpty else {
         throw CLIFailure(code: "provider-failed", message: "Antigravity returned an empty reply.")
       }

@@ -722,6 +722,68 @@ final class FounderChatViewTests: XCTestCase {
     await app.shutdown()
   }
 
+  func testDuplicateShellCLILoopBreaksCleanlyAndReconnectRestoresChatProvider() async throws {
+    actor CountingShell: ChatShellExecuting {
+      nonisolated let isSupported = true
+      private(set) var calls = 0
+      func execute(command: String, directory: String?, timeout: Int) async throws -> JSONValue {
+        calls += 1
+        return .object([
+          "command": .string(command),
+          "exit_status": .integer(0),
+          "stdout": .string("v0.3.55 latest; v0.3.62 HTTP 404"),
+          "stderr": .string(""),
+        ])
+      }
+    }
+
+    let repeatingStep =
+      #"{"reply":"Checking release tags again...","actions":[{"type":"shell","command":"gh release list -R thtpark/fdn"},{"type":"cli","arguments":["upgrade","check"]}],"done":false}"#
+    var outputs = Array(repeating: repeatingStep, count: 10)
+    // On the forced synthesis call (4th model call), return the clean diagnosis!
+    outputs[3] =
+      #"{"reply":"Diagnosed blocker: Foundation server is on 0.3.62 while GitHub releases only have v0.3.55. Publish v0.3.62 via a release PR or enroll manually.","actions":[],"done":true}"#
+
+    let shell = CountingShell()
+    let scripted = ScriptedChatModelClient(
+      outputs: outputs,
+      providers: [
+        ChatProviderOption(
+          id: "copilot", version: "1.2.0", path: "/fixture/copilot",
+          authentication: "authenticated", models: ["gpt-fixture"]),
+        ChatProviderOption(
+          id: "antigravity", version: "1.5.18", path: "/fixture/agy",
+          authentication: "authenticated", models: ["gemini-4-neon-xhigh"]),
+      ])
+    let store = PrivateStore(root: directory.appendingPathComponent("loop-breaker-chat"))
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: store, client: PreviewCLI(founder: true),
+      chatModelClient: scripted, shellExecutor: shell)
+    app.setVisible(true)
+    await app.connect()
+    await app.refreshChatProviders()
+    app.selectChatProvider("antigravity")
+    app.selectChatModel("gemini-4-neon-xhigh")
+
+    await app.sendChatPrompt("Let's try adding MacAgent again")
+
+    let turn = try XCTUnwrap(app.selectedChat?.turns.last)
+    XCTAssertEqual(turn.state, .completed)
+    XCTAssertTrue(turn.assistantReply.contains("Diagnosed blocker"), turn.assistantReply)
+    let shellCalls = await shell.calls
+    XCTAssertLessThanOrEqual(
+      shellCalls, 2, "Duplicate shell loop must stop after at most 2 executions, got \(shellCalls)")
+
+    // Disconnect and reconnect: active Antigravity chat provider/model must stay restored instead of reverting to Copilot!
+    app.disconnect()
+    await app.connect()
+    XCTAssertEqual(app.selectedChatProvider, "antigravity")
+    XCTAssertEqual(app.selectedChatModel, "gemini-4-neon-xhigh")
+
+    await app.shutdown()
+  }
+
   private func findResizeBar(in root: NSView) -> ComposerResizeBarNSView? {
     if let match = root as? ComposerResizeBarNSView { return match }
     for child in root.subviews {

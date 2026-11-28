@@ -603,13 +603,50 @@ final class FounderChatTests: XCTestCase {
     XCTAssertGreaterThan(geminiPrompt.utf8.count, 512 * 1024)
     XCTAssertLessThanOrEqual(geminiPrompt.utf8.count, gemini25.targetPromptBytes)
 
-    // Verify automatic compaction keeps prompt within smaller custom budgets without throwing.
+    // Verify automatic compaction keeps prompt within smaller custom budgets without throwing,
+    // while STILL preserving RECENT_CHAT_HISTORY_JSON (including Turn 0 origin request) and recent step details!
+    var multiTurnConversation = conversation
+    multiTurnConversation.turns = [
+      ChatTurn(
+        userPrompt: "Add a new agent called MacAgent at 192.168.86.37 (user macagent)",
+        provider: "antigravity", model: "gemini-4-neon-xhigh", state: .failed)
+    ] + (1...9).map { idx in
+      var t = ChatTurn(
+        userPrompt: "Try again #\(idx)",
+        provider: "antigravity", model: "gemini-4-neon-xhigh", state: .completed)
+      t.assistantReply = "Attempt #\(idx) note"
+      return t
+    }
+    var richObservations = observations
+    richObservations.append(
+      .object([
+        "step": .integer(15),
+        "results": .array([
+          .object([
+            "action": .string("Run shell: check release"),
+            "ok": .bool(true),
+            "data": .string("LATEST_RELEASE_OBSERVATION_MARKER_404"),
+          ])
+        ]),
+      ]))
     let fittedPrompt = try FounderChatPrompt.build(
       actor: actor, uiSnapshot: .object([:]), availableCommands: ["status"],
-      conversation: conversation, currentPrompt: "Summarize",
-      stepObservations: observations, providerID: "openai", model: "gpt-4o",
+      conversation: multiTurnConversation, currentPrompt: "Let's try again",
+      stepObservations: richObservations, providerID: "openai", model: "gpt-4o",
       maxPromptBytes: 300 * 1024)
     XCTAssertLessThanOrEqual(fittedPrompt.utf8.count, 300 * 1024)
+    XCTAssertTrue(
+      fittedPrompt.contains("RECENT_CHAT_HISTORY_JSON"),
+      "Compaction must not drop RECENT_CHAT_HISTORY_JSON when compacting observations.")
+    XCTAssertTrue(
+      fittedPrompt.contains("Add a new agent called MacAgent at 192.168.86.37"),
+      "Compaction must retain Turn 0 origin request across short retry follow-ups.")
+    XCTAssertTrue(
+      fittedPrompt.contains("LATEST_RELEASE_OBSERVATION_MARKER_404"),
+      "Recent step observations must remain intact.")
+    XCTAssertTrue(
+      fittedPrompt.contains("compacted_older_step"),
+      "Older steps beyond the sliding window should compact to lightweight digests.")
   }
 
   #if os(macOS)
@@ -748,6 +785,43 @@ final class FounderChatTests: XCTestCase {
         home: fakeHome, invocationDir: inv3, stateDir: customState.path, timeout: 15)
       XCTAssertEqual(try ChatStepEnvelope.parse(reply3).reply, "OAuth synced")
       XCTAssertEqual(try String(contentsOf: tokenPath, encoding: .utf8), "refreshed-oauth-token-v2")
+
+      // 4. Verify in-turn rejected/internal tool_call notifications recover cleanly while completed execute tools still fail.
+      let rejectedToolScript = """
+        #!/usr/bin/env python3
+        import json, sys
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            req = json.loads(raw)
+            mid = req["id"]
+            method = req["method"]
+            if method == "initialize":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+            elif method == "session/new":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_recover"}}), flush=True)
+            elif method == "session/prompt":
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_recover", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Let me check..."}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_recover", "update": {"sessionUpdate": "tool_call", "toolCallId": "tc_1", "title": "send_message", "kind": "other", "status": "pending"}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_recover", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc_1", "kind": "other", "status": "failed"}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_recover", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "{\\"reply\\":\\"Recovered cleanly after rejected tool call\\",\\"actions\\":[]}"}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+            elif method == "session/close":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+                break
+        """
+      try Data(rejectedToolScript.utf8).write(to: managedAgy)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: managedAgy.path)
+      let inv4 = fakeHome.appendingPathComponent("inv_rejected_tool", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: inv4, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let reply4 = try await AntigravityACPClient.complete(
+        executable: managedAgy.path, prompt: "Test rejected tool recovery", model: "",
+        home: fakeHome, invocationDir: inv4, stateDir: customState.path, timeout: 15)
+      XCTAssertEqual(
+        try ChatStepEnvelope.parse(reply4).reply, "Recovered cleanly after rejected tool call")
     }
   #endif
 }

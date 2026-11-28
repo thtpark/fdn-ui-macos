@@ -54,6 +54,15 @@ struct AgentAdditionView: View {
             .disabled(model.writing)
           if started {
             Button("Inspect retained result") { Task { await inspect() } }.disabled(model.writing)
+            if canResetPreInstallAttempt {
+              Button("Edit form & retry") {
+                terminal.erase()
+                result = nil
+                failure = nil
+                started = false
+              }
+              .disabled(model.writing)
+            }
           }
           Spacer()
           if !started {
@@ -151,7 +160,22 @@ struct AgentAdditionView: View {
     } catch {
       started = terminal.operationID != nil
       failure = error.localizedDescription
+      if let id = terminal.operationID,
+        let proposal = model.proposals.first(where: { $0.id == id }),
+        let inspected = try? await model.inspectProtected(proposal)
+      {
+        result = inspected
+      }
     }
+  }
+
+  private var canResetPreInstallAttempt: Bool {
+    guard let result else { return false }
+    let stage = result["stage"]?.string ?? ""
+    let installed = result["installed"]?.boolean == true
+    let enrolled = result["enrolled"]?.boolean == true
+    let uncertain = result["uncertain_native_stage"]?.string ?? ""
+    return stage == "created" && !installed && !enrolled && uncertain.isEmpty
   }
 
   private func inspect() async {

@@ -434,7 +434,15 @@ public final class AppModel {
       if newActor.founder {
         chats = (try? await privateStore.chats(binding: newBinding, settings: settings)) ?? []
         if selectedChatID == nil { selectedChatID = chats.first?.id }
-        if let preferred = newActor.raw["preferences"]?["provider"]?.string,
+        if let activeChat = chats.first(where: { $0.id == selectedChatID }),
+          ["copilot", "codex", "antigravity", "local", "openai", "anthropic", "gemini",
+            "openai-compatible"
+          ].contains(activeChat.provider)
+        {
+          selectedChatProvider = activeChat.provider
+          selectedChatModel = activeChat.model
+          userPinnedChatProvider = true
+        } else if let preferred = newActor.raw["preferences"]?["provider"]?.string,
           ["copilot", "codex", "antigravity", "local"].contains(preferred)
         {
           selectedChatProvider = preferred

@@ -32,7 +32,7 @@ public enum FounderChatPrompt {
       "When you need data or need to execute UI / agent-cli\(shellSupported ? " / local shell" : "") operations, include 1-12 items in \"actions\", set \"done\": false, and put a brief progress note in \"reply\". You will receive exact JSON observations in the next step."
     )
     lines.append(
-      "COMPLETE EVERY TASK TO THE END: Execute Founder's entire request across as many steps as needed until every requested part is genuinely completed and verified. NEVER stop mid-task after merely inspecting, planning, or announcing what you will do next when you can emit those actions now. Return \"actions\": [] with \"done\": true ONLY when all requested work and checks are completely finished (or genuinely blocked on an external/human-only boundary)."
+      "COMPLETE EVERY TASK TO THE END WITHOUT LOOPING: Execute Founder's request across as many distinct steps as needed until completed or genuinely blocked on an external/human-only prerequisite. NEVER repeat the exact same read, CLI, or shell inspection command across multiple steps. Once you open an interactive human-only sheet (add_agent, sharing, human_help) or confirm a concrete external prerequisite blocker (for example, `agent add` requires a published GitHub release tag matching the running Foundation server version, or manual enrollment via `agent-identity prepare` + `agent-cli agent register`), STOP IMMEDIATELY by returning \"actions\": [] with \"done\": true and a clear, actionable explanation."
     )
     if shellSupported {
       lines.append(
@@ -49,7 +49,7 @@ public enum FounderChatPrompt {
       "Prefer typed UI actions (ui_navigate, ui_task_filters, ui_open_sheet, read, mutate, transfer) when available so app state and sheets update live. Use 'cli' directly for any agent-cli capability without a dedicated UI action (such as improvement, repository, software, build, release, upgrade, project delegate/authorize, device, doctor, guide, etc.)."
     )
     lines.append(
-      "Protected human-only interactive flows (agent add, assistance open, share open, provider login) never run through captured JSON; use ui_open_sheet ('add_agent', 'sharing', 'human_help') or navigate to 'sessions' so credentials stay in the human terminal."
+      "Protected human-only interactive flows (agent add, assistance open, share open, provider login) NEVER run through 'cli' or 'shell' (calling {\"type\":\"cli\",\"arguments\":[\"agent\",\"add\",...]} fails with a prerequisite error, and passwords must NEVER be passed in shell commands). To add an SSH worker agent, emit {\"type\":\"ui_open_sheet\",\"sheet\":\"add_agent\",\"name\":\"...\",\"host\":\"...\",\"user\":\"...\",\"port\":\"22\"} so Founder enters the SSH password and host-key confirmation directly in the app's protected human terminal. For assistance/sharing, use ui_open_sheet ('sharing' or 'human_help') or navigate to 'sessions'."
     )
     lines.append(
       "In human-facing Markdown inside 'reply', prefix complete Foundation entity IDs with @ (e.g. @task_..., @agent_..., @project_..., @message_..., @run_..., @entry_...) outside code blocks so the UI renders named links."
@@ -92,40 +92,70 @@ public enum FounderChatPrompt {
       (4, 1_500, 2_500, 4),
       (0, 0, 0, 0),
     ]
-    let observationProfiles: [(items: Int, stringBytes: Int)] = [
-      (250, 65_536),
-      (120, 24_576),
-      (60, 8_192),
-      (30, 3_072),
-      (15, 1_024),
-    ]
+    let observationProfiles:
+      [(recentItems: Int, recentBytes: Int, midItems: Int, midBytes: Int)] = [
+        (250, 65_536, 120, 24_576),
+        (160, 32_768, 80, 12_288),
+        (100, 16_384, 50, 6_144),
+        (60, 8_192, 30, 3_072),
+        (30, 4_096, 15, 1_536),
+      ]
+
+    func compactOldStep(_ item: JSONValue) -> JSONValue {
+      guard let obj = item.object else {
+        return ChatRedactor.sanitize(item, maxArrayItems: 10, maxStringBytes: 512)
+      }
+      guard let results = obj["results"]?.array else {
+        var sanitized =
+          ChatRedactor.sanitize(item, maxArrayItems: 10, maxStringBytes: 512).object ?? [:]
+        sanitized["compacted_older_step"] = .bool(true)
+        return .object(sanitized)
+      }
+      let digests: [JSONValue] = results.prefix(16).map { res in
+        var fields: [String: JSONValue] = [:]
+        if let action = res["action"] { fields["action"] = action }
+        if let ok = res["ok"] { fields["ok"] = ok }
+        if let err = res["error"] {
+          fields["error"] = ChatRedactor.sanitize(err, maxArrayItems: 4, maxStringBytes: 384)
+        }
+        return .object(fields)
+      }
+      return .object([
+        "step": obj["step"] ?? .integer(0),
+        "compacted_older_step": .bool(true),
+        "results": .array(digests),
+      ])
+    }
 
     func assemble(
       historyTier: (turns: Int, userChars: Int, assistantChars: Int, actions: Int),
-      obsTier: (items: Int, stringBytes: Int)?
+      obsTier: (recentItems: Int, recentBytes: Int, midItems: Int, midBytes: Int)?
     ) throws -> String {
       var sections = lines
-      if historyTier.turns > 0 {
-        let priorTurns = completedTurns.suffix(historyTier.turns)
-        if !priorTurns.isEmpty {
-          sections.append("\nRECENT_CHAT_HISTORY_JSON")
-          let history: [JSONValue] = priorTurns.map { turn in
-            .object([
-              "user": .string(String(turn.userPrompt.prefix(historyTier.userChars))),
-              "assistant": .string(String(turn.assistantReply.prefix(historyTier.assistantChars))),
-              "state": .string(turn.state.rawValue),
-              "actions": .array(
-                turn.actions.suffix(historyTier.actions).map {
-                  .object([
-                    "category": .string($0.category),
-                    "summary": .string($0.summary),
-                    "state": .string($0.state),
-                  ])
-                }),
-            ])
-          }
-          sections.append(String(decoding: try JSONValue.array(history).encoded(), as: UTF8.self))
+      if historyTier.turns > 0 && !completedTurns.isEmpty {
+        var selectedTurns = Array(completedTurns.suffix(historyTier.turns))
+        if completedTurns.count > historyTier.turns, let originTurn = completedTurns.first,
+          !selectedTurns.contains(where: { $0.id == originTurn.id })
+        {
+          selectedTurns.insert(originTurn, at: 0)
         }
+        sections.append("\nRECENT_CHAT_HISTORY_JSON")
+        let history: [JSONValue] = selectedTurns.map { turn in
+          .object([
+            "user": .string(String(turn.userPrompt.prefix(historyTier.userChars))),
+            "assistant": .string(String(turn.assistantReply.prefix(historyTier.assistantChars))),
+            "state": .string(turn.state.rawValue),
+            "actions": .array(
+              turn.actions.suffix(historyTier.actions).map {
+                .object([
+                  "category": .string($0.category),
+                  "summary": .string($0.summary),
+                  "state": .string($0.state),
+                ])
+              }),
+          ])
+        }
+        sections.append(String(decoding: try JSONValue.array(history).encoded(), as: UTF8.self))
       }
 
       sections.append("\nCURRENT_FOUNDER_REQUEST")
@@ -133,13 +163,19 @@ public enum FounderChatPrompt {
 
       if !stepObservations.isEmpty {
         sections.append("\nEXECUTED_STEP_OBSERVATIONS_JSON")
+        let count = stepObservations.count
         let adjustedObservations: [JSONValue]
         if let obsTier {
           adjustedObservations = stepObservations.enumerated().map { idx, item in
-            let isLatest = idx == stepObservations.count - 1
-            let itemCap = isLatest ? max(obsTier.items, 40) : obsTier.items
-            let strCap = isLatest ? max(obsTier.stringBytes, 4_096) : obsTier.stringBytes
-            return ChatRedactor.sanitize(item, maxArrayItems: itemCap, maxStringBytes: strCap)
+            if idx >= count - 3 {
+              return ChatRedactor.sanitize(
+                item, maxArrayItems: obsTier.recentItems, maxStringBytes: obsTier.recentBytes)
+            } else if idx >= count - 8 {
+              return ChatRedactor.sanitize(
+                item, maxArrayItems: obsTier.midItems, maxStringBytes: obsTier.midBytes)
+            } else {
+              return compactOldStep(item)
+            }
           }
         } else {
           adjustedObservations = stepObservations
@@ -160,21 +196,28 @@ public enum FounderChatPrompt {
       return sections.joined(separator: "\n")
     }
 
-    for historyTier in historyConfigs {
+    for historyTier in historyConfigs where historyTier.turns > 0 {
       let candidate = try assemble(historyTier: historyTier, obsTier: nil)
       if candidate.utf8.count <= budgetBytes {
         return candidate
       }
     }
-    let minimalHistory = historyConfigs.last ?? (0, 0, 0, 0)
+    let preservedHistory = (turns: 6, userChars: 3_000, assistantChars: 4_500, actions: 6)
     for obsTier in observationProfiles {
-      let candidate = try assemble(historyTier: minimalHistory, obsTier: obsTier)
+      let candidate = try assemble(historyTier: preservedHistory, obsTier: obsTier)
       if candidate.utf8.count <= budgetBytes {
         return candidate
       }
     }
-    return try assemble(
-      historyTier: minimalHistory, obsTier: observationProfiles.last ?? (15, 1_024))
+    let compactHistory = (turns: 2, userChars: 1_500, assistantChars: 2_500, actions: 4)
+    if let tightestObs = observationProfiles.last {
+      let candidate = try assemble(historyTier: compactHistory, obsTier: tightestObs)
+      if candidate.utf8.count <= budgetBytes {
+        return candidate
+      }
+      return try assemble(historyTier: (0, 0, 0, 0), obsTier: tightestObs)
+    }
+    return try assemble(historyTier: compactHistory, obsTier: nil)
   }
 }
 
@@ -229,6 +272,9 @@ enum FounderChatEngine {
       var consecutiveRepairs = 0
       var continuationReminder: String?
       var continuationNudges = 0
+      var previousStepSignature: String?
+      var consecutiveDuplicateSteps = 0
+      var seenReadOnlyCommands: Set<String> = []
       var step = 1
 
       while step <= maxSteps {
@@ -306,6 +352,68 @@ enum FounderChatEngine {
           onUpdate(turn)
         }
 
+        let currentStepSig = Self.stepSignature(envelope.actions)
+        let hasShellOrCLI = envelope.actions.contains {
+          ["shell", "command", "bash", "cli"].contains(normalize($0.type))
+        }
+        let allRepeatedShellOrCLI =
+          hasShellOrCLI
+          && envelope.actions.allSatisfy { action in
+            guard let sig = Self.idempotentShellOrCLISignature(action) else { return false }
+            return seenReadOnlyCommands.contains(sig)
+          }
+
+        if currentStepSig == previousStepSignature && hasShellOrCLI {
+          consecutiveDuplicateSteps += 1
+        } else if allRepeatedShellOrCLI {
+          consecutiveDuplicateSteps += 1
+        } else {
+          consecutiveDuplicateSteps = 0
+        }
+        previousStepSignature = currentStepSig
+
+        if consecutiveDuplicateSteps >= 2 {
+          if consecutiveDuplicateSteps == 2 && step < maxSteps {
+            continuationReminder =
+              "LOOP DETECTED: Your proposed step repeats shell/CLI inspection commands that were already executed in earlier steps with no state changes. Do NOT repeat commands you already ran. Return \"actions\": [] with \"done\": true and present your complete diagnosis, result, and actionable next steps now (or emit only a genuinely new action if required)."
+            stepObservations.append(
+              .object([
+                "step": .integer(Int64(step)),
+                "loop_prevented": .bool(true),
+                "message": .string(
+                  "Skipped re-running duplicate shell/CLI inspection commands that already ran earlier in this turn."
+                ),
+              ]))
+            step += 1
+            continue
+          } else {
+            // Break out cleanly with a final synthesis request instead of looping to 64 steps.
+            let finalPrompt = try FounderChatPrompt.build(
+              actor: currentActor,
+              uiSnapshot: model.chatUISnapshot(),
+              availableCommands: model.availableCommands,
+              conversation: conversation,
+              currentPrompt: prompt,
+              stepObservations: stepObservations,
+              shellSupported: model.chatShellSupported,
+              continuationReminder:
+                "FINAL RESPONSE REQUIRED: Stop all inspection loops now. Return \"actions\": [] and \"done\": true with a clear, complete summary of what you found, why any prerequisite blocked progress, and the exact next step for Founder.",
+              providerID: provider.id,
+              model: selectedModel)
+            if let finalRaw = try? await modelClient.complete(
+              prompt: finalPrompt, provider: provider, model: selectedModel, timeout: 180),
+              let finalEnv = try? ChatStepEnvelope.parse(finalRaw),
+              !finalEnv.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+              turn.assistantReply = finalEnv.reply
+            }
+            turn.state = .completed
+            turn.completedAt = Int64(Date().timeIntervalSince1970)
+            onUpdate(turn)
+            return turn
+          }
+        }
+
         var stepResults: [JSONValue] = []
         for action in envelope.actions {
           try Task.checkCancellation()
@@ -323,6 +431,14 @@ enum FounderChatEngine {
           turn.actions[recordIndex] = executed.record
           onUpdate(turn)
           stepResults.append(executed.observation)
+
+          if let sig = Self.idempotentShellOrCLISignature(action) {
+            if executed.record.state == "succeeded" {
+              seenReadOnlyCommands.insert(sig)
+            }
+          } else if Self.mayMutateState(action) {
+            seenReadOnlyCommands.removeAll()
+          }
         }
         stepObservations.append(
           .object([
@@ -419,6 +535,63 @@ enum FounderChatEngine {
       return "Run shell: \(preview)"
     default:
       return "Action \(action.type)"
+    }
+  }
+
+  private static func stepSignature(_ actions: [ChatAction]) -> String {
+    actions.map { action in
+      let kind = normalize(action.type)
+      let cmd = (action.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let dir = (action.directory ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let args = (action.arguments ?? []).joined(separator: "\u{1f}")
+      let qk = action.queryKind ?? ""
+      let qid = action.id ?? action.target ?? ""
+      return "\(kind)|\(qk)|\(qid)|\(args)|\(dir)|\(cmd)"
+    }.joined(separator: "\n")
+  }
+
+  private static func idempotentShellOrCLISignature(_ action: ChatAction) -> String? {
+    let kind = normalize(action.type)
+    switch kind {
+    case "cli":
+      guard let args = action.arguments,
+        (try? DirectCLICommand.classify(arguments: args)) == .read
+      else { return nil }
+      return "cli|" + args.joined(separator: "\u{1f}")
+    case "shell", "command", "bash":
+      let cmd = (action.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !cmd.isEmpty, isLikelyReadOnlyShell(cmd) else { return nil }
+      let dir = (action.directory ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      return "shell|\(dir)|\(cmd)"
+    default:
+      return nil
+    }
+  }
+
+  private static func isLikelyReadOnlyShell(_ command: String) -> Bool {
+    let mutatingTokens = [
+      "git commit", "git push", "git add", "git checkout", "git switch", "git merge",
+      "git rebase", "git reset", "git clean", "git stash", "gh pr create", "gh pr merge",
+      "gh pr edit", "gh pr close", "gh issue create", "mkdir ", "mv ", "cp ", "rm ",
+      "touch ", "chmod ", "chown ", "install ", "swift build", "xcodebuild", "go build",
+      "npm ", " > ", " >> ", "tee ",
+    ]
+    let lower = command.lowercased()
+    return !mutatingTokens.contains { lower.contains($0) }
+  }
+
+  private static func mayMutateState(_ action: ChatAction) -> Bool {
+    switch normalize(action.type) {
+    case "mutate", "transfer":
+      return true
+    case "cli":
+      guard let args = action.arguments else { return false }
+      return (try? DirectCLICommand.classify(arguments: args)) != .read
+    case "shell", "command", "bash":
+      let cmd = (action.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      return !isLikelyReadOnlyShell(cmd)
+    default:
+      return false
     }
   }
 
@@ -701,7 +874,13 @@ enum FounderChatEngine {
       if let identityFile = action.identityFile { draft.identityFile = identityFile }
       if let viaFoundation = action.viaFoundation { draft.viaFoundation = viaFoundation }
       model.agentAddition = AgentAdditionRequest(draft: draft)
-      return .object(["opened_sheet": .string("add_agent")])
+      return .object([
+        "opened_sheet": .string("add_agent"),
+        "awaiting_human_input": .bool(true),
+        "note": .string(
+          "The Add Agent sheet is now open with the prefilled fields. Finish this chat turn (actions=[], done=true) so Founder can authorize and enter SSH credentials in the protected terminal."
+        ),
+      ])
 
     case "sharing":
       let target = cleanEntityID(action.target ?? action.agentID ?? "")
