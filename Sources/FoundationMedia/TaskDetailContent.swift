@@ -191,6 +191,13 @@ private struct TaskMetadataInspector: View {
       if let parent = task["parent_id"]?.string, !parent.isEmpty {
         TaskMetadataField(title: "Parent", value: parent, referenceID: parent)
       }
+      if let related = task["related_task_id"]?.string, !related.isEmpty {
+        TaskMetadataField(
+          title: "Related task", value: model.name(for: related), referenceID: related)
+      }
+      if let incident = task["incident_id"]?.string, !incident.isEmpty {
+        TaskMetadataField(title: "Health incident", value: incident)
+      }
       if task["repetitive"]?.boolean == true {
         Label("Repetitive parent", systemImage: "repeat").font(.caption).foregroundStyle(.secondary)
       }

@@ -21,7 +21,7 @@ struct ChatWorkspace: View {
     "Summarize unread Messages rooms and tasks awaiting verification.",
     "Inspect all agents and highlight any stale or offline diagnostics.",
     "List projects, delegates, and my assigned tasks.",
-    "Check the Foundation improvement policy and repositories with agent-cli.",
+    "List tasks in the Foundation project and check hosted repositories.",
   ]
 
   private var filteredChats: [ChatConversation] {

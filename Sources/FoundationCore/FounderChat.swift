@@ -255,6 +255,11 @@ public enum DirectCLICommand {
     let second = arguments.count > 1 && !arguments[1].hasPrefix("-") ? arguments[1] : ""
     let pair = second.isEmpty ? first : "\(first) \(second)"
 
+    if first == "improvement" {
+      return .unsupported(
+        "'improvement' commands were retired; create and manage tasks directly with taskCreate and taskChange in project_foundation or the tool's owning project."
+      )
+    }
     if [
       "observe", "serve", "gateway", "upgrade-helper", "restart-helper", "request-worker",
       "software-helper", "software-worker", "software-recover", "upgrade-lease",
@@ -296,7 +301,6 @@ public enum DirectCLICommand {
     }
 
     let readPairs: Set<String> = [
-      "improvement policy", "improvement list", "improvement show", "improvement usage",
       "repository list", "repository show",
       "software list", "software show", "software inventory", "software consumers",
       "software control", "software status", "software deployment", "software maintenance",

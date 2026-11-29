@@ -1,4 +1,14 @@
-# Foundation for macOS 0.4.19 (development)
+# Foundation for macOS 0.4.20 (development)
+
+- Update to Foundation `0.3.68`: unify self-healing, self-improvement, and
+  internal-tool workflows on priority-ordered tasks (`project_foundation` and
+  tool projects) without maintenance-allowance limits, retire `improvement` CLI
+  commands, link `@project_foundation` / `@note_project_foundation` entity
+  references, surface `related_task_id` and `incident_id` on task details, and
+  emit minimal `taskEdit` field diffs so priority/importance updates preserve
+  existing readiness approvals.
+
+## Foundation for macOS 0.4.19 (development)
 
 - Replace **Inbox** with realtime **Messages**: 1:1 agent messaging, multi-agent
   group rooms, dedicated project chat rooms, inline media (images and videos)

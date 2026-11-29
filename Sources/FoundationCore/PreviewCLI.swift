@@ -60,7 +60,14 @@ public actor PreviewCLI: AgentCLI {
         "description": .string("A fictional project for safely exploring the interface."),
         "owner_id": .string(PreviewIDs.mira), "delegates": .array([.string(PreviewIDs.atlas)]),
         "revision": .integer(3), "epoch": .integer(2), "archived": .bool(false),
-      ])
+      ]),
+      .object([
+        "id": .string("project_foundation"), "name": .string("Foundation"),
+        "description": .string(
+          "Foundation platform features, self-healing, self-improvement and internal delivery."),
+        "owner_id": .string(PreviewIDs.mira), "delegates": .array([.string(PreviewIDs.atlas)]),
+        "revision": .integer(1), "epoch": .integer(1), "archived": .bool(false),
+      ]),
     ]
     tasks = [
       Self.sampleTask(PreviewIDs.task, "Polish the onboarding flow", "completed"),
@@ -1284,11 +1291,7 @@ public actor PreviewCLI: AgentCLI {
     case ("guide", "list"): return try await query(ReadQuery(.guides))
     case ("guide", "show") where arguments.count > 2:
       return try await query(ReadQuery(.guide, id: arguments[2]))
-    case ("improvement", "policy"):
-      return CLIResponse(
-        data: .object(["enabled": .bool(false), "revision": .integer(0)]), operationID: nil,
-        warnings: [])
-    case ("improvement", "list"), ("repository", "list"), ("software", "list"):
+    case ("repository", "list"), ("software", "list"):
       return CLIResponse(data: page([]), operationID: nil, warnings: [])
     default:
       return CLIResponse(

@@ -490,6 +490,11 @@ struct EditorView: View {
       multiline("Instructions", text: $draft.description)
       multiline("Acceptance criteria", text: $draft.criteria)
       if request.kind == .taskCreate {
+        field(
+          "Related task ID (optional)",
+          text: Binding(
+            get: { draft.relatedTaskID ?? "" },
+            set: { draft.relatedTaskID = $0.isEmpty ? nil : $0 }))
         DisclosureGroup("Preferred provider & model (optional)") { providerFields }
       }
       HStack {
@@ -502,7 +507,7 @@ struct EditorView: View {
       }
       if request.kind == .taskEdit {
         Text(
-          "Execution-affecting edits invalidate prior approval."
+          "Specification edits invalidate prior approval; priority and importance updates preserve readiness."
         )
         .font(.callout).foregroundStyle(.orange)
       }

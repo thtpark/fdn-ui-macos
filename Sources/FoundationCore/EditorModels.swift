@@ -130,12 +130,14 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var publicationTarget: String?
   public var allowProjectEdits: Bool?
   public var catalogBinding: JSONValue?
+  public var relatedTaskID: String?
 
   public init(request: EditorRequest, actorID: String) {
     let basis = request.basis
     title = basis?["title"]?.string ?? basis?["name"]?.string ?? ""
     description = basis?["description"]?.string ?? ""
     criteria = basis?["acceptance_criteria"]?.string ?? ""
+    relatedTaskID = basis?["related_task_id"]?.string
     body =
       basis?["content"]?.string
       ?? ([.commentEdit, .publicationEdit].contains(request.kind)
@@ -240,25 +242,60 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         body: .object(["state": .string(choice), "reason": .string(reason)]), revision: revision)
     case .taskCreate, .taskEdit:
       try text(title, "Title", maximum: 512)
-      try text(description, "Instructions", maximum: 65_536, required: false)
-      try text(criteria, "Acceptance criteria", maximum: 32_768, required: false)
-      var fields: [String: JSONValue] = [
-        "title": .string(title), "description": .string(description),
-        "acceptance_criteria": .string(criteria), "priority": .integer(Int64(priority)),
-        "importance": .integer(Int64(importance)),
-        "attachment_ids": .array((attachmentIDs ?? []).map(JSONValue.string)),
-      ]
+      let requiresSpec =
+        ["project_foundation", "project_adhoc"].contains(
+          request.kind == .taskCreate ? project : (request.basis?["project_id"]?.string ?? ""))
+      try text(description, "Instructions", maximum: 65_536, required: requiresSpec)
+      try text(criteria, "Acceptance criteria", maximum: 32_768, required: requiresSpec)
       if request.kind == .taskCreate {
         try text(project, "Project", maximum: 128)
-        fields["project_id"] = .string(project)
+        var fields: [String: JSONValue] = [
+          "project_id": .string(project),
+          "title": .string(title), "description": .string(description),
+          "acceptance_criteria": .string(criteria), "priority": .integer(Int64(priority)),
+          "importance": .integer(Int64(importance)),
+          "attachment_ids": .array((attachmentIDs ?? []).map(JSONValue.string)),
+        ]
+        if let related = relatedTaskID?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !related.isEmpty
+        {
+          try text(related, "Related task ID", maximum: 128)
+          fields["related_task_id"] = .string(related)
+        }
         if !provider.isEmpty || !model.isEmpty {
           fields["provider"] = .string(provider)
           fields["model"] = .string(model)
         }
         result = Mutation(.taskCreate, body: .object(fields))
       } else {
-        if (attachmentIDs ?? []) == (request.basis?["attachments"]?.array?.compactMap(\.id) ?? []) {
-          fields.removeValue(forKey: "attachment_ids")
+        try text(reason, "Reason", maximum: 8192)
+        var fields: [String: JSONValue] = [:]
+        if let basis = request.basis {
+          if title != (basis["title"]?.string ?? "") { fields["title"] = .string(title) }
+          if description != (basis["description"]?.string ?? "") {
+            fields["description"] = .string(description)
+          }
+          if criteria != (basis["acceptance_criteria"]?.string ?? "") {
+            fields["acceptance_criteria"] = .string(criteria)
+          }
+          if priority != Int(basis["priority"]?.integer ?? 2) {
+            fields["priority"] = .integer(Int64(priority))
+          }
+          if importance != Int(basis["importance"]?.integer ?? 2) {
+            fields["importance"] = .integer(Int64(importance))
+          }
+          if (attachmentIDs ?? []) != (basis["attachments"]?.array?.compactMap(\.id) ?? []) {
+            fields["attachment_ids"] = .array((attachmentIDs ?? []).map(JSONValue.string))
+          }
+        } else {
+          fields["title"] = .string(title)
+          fields["description"] = .string(description)
+          fields["acceptance_criteria"] = .string(criteria)
+          fields["priority"] = .integer(Int64(priority))
+          fields["importance"] = .integer(Int64(importance))
+        }
+        guard !fields.isEmpty else {
+          throw CLIFailure.invalid("Change at least one task field before saving.")
         }
         fields["kind"] = .string("edit")
         fields["reason"] = .string(reason)

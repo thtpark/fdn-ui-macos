@@ -27,9 +27,8 @@ final class FounderChatTests: XCTestCase {
       ["doctor"],
       ["--version"],
       ["help"],
-      ["improvement", "policy"],
-      ["improvement", "list", "--project", "project_foundation"],
       ["repository", "list"],
+      ["repository", "list", "--project", "project_foundation"],
       ["repository", "upstream", "repo_fixture"],
       ["agent", "diagnose", PreviewIDs.atlas],
       ["watch", "--once", "--limit", "10"],
@@ -45,8 +44,8 @@ final class FounderChatTests: XCTestCase {
     }
 
     let writeCases: [([String], Bool, Bool)] = [
-      (["improvement", "create"], true, true),
-      (["improvement", "decide", "imp_1"], true, true),
+      (["task", "create"], true, true),
+      (["task", "change", PreviewIDs.task], true, true),
       (["repository", "sync", "repo_1"], true, true),
       (["repository", "upstream", "repo_1"], true, false),
       (["agent", "diagnose", PreviewIDs.atlas, "--refresh"], false, true),
@@ -87,6 +86,8 @@ final class FounderChatTests: XCTestCase {
       ["watch"],
       ["provider", "exec", "--provider", "copilot", "--", "--version"],
       ["repository", "remote"],
+      ["improvement", "policy"],
+      ["improvement", "create"],
     ] {
       guard case .unsupported = try DirectCLICommand.classify(arguments: unsupportedArgs) else {
         XCTFail("Expected unsupported for \(unsupportedArgs)")

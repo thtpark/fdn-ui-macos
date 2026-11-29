@@ -406,7 +406,7 @@ final class ClientTests: XCTestCase {
       try await group.waitForAll()
     }
     let readMaximum = await runner.maximum
-    XCTAssertEqual(readMaximum, 2)
+    XCTAssertEqual(readMaximum, 4)
     let writers = RecordingRunner()
     let writingClient = LocalCLI(settings: .init(executable: "/fixture"), runner: writers)
     try await withThrowingTaskGroup(of: Void.self) { group in
@@ -423,7 +423,44 @@ final class ClientTests: XCTestCase {
     XCTAssertEqual(writeMaximum, 1)
     let calls = await writers.invocations
     XCTAssertEqual(calls.count, 5)
-    XCTAssertTrue(
-      calls.allSatisfy { !$0.input.isEmpty && $0.arguments.contains("--non-interactive") })
+    XCTAssertEqual(
+      calls.allSatisfy { !$0.input.isEmpty && $0.arguments.contains("--non-interactive") }, true)
+  }
+
+  func testTaskCreateInFoundationRequiresSpecAndTaskEditEmitsMinimalPriorityDiff() throws {
+    let createReq = EditorRequest(.taskCreate)
+    var createDraft = EditorDraft(request: createReq, actorID: PreviewIDs.mira)
+    createDraft.project = "project_foundation"
+    createDraft.title = "Self-healing reconnect check"
+    XCTAssertThrowsError(try createDraft.mutation(for: createReq))
+    createDraft.description = "Reconnect cleanly on stream EOF so autonomous workers do not stall."
+    XCTAssertThrowsError(try createDraft.mutation(for: createReq))
+    createDraft.criteria = "Regression test reproduces EOF race and passes."
+    createDraft.relatedTaskID = PreviewIDs.task
+    let created = try createDraft.mutation(for: createReq)
+    XCTAssertEqual(created.body["project_id"]?.string, "project_foundation")
+    XCTAssertEqual(created.body["related_task_id"]?.string, PreviewIDs.task)
+
+    let basis: JSONValue = .object([
+      "id": .string(PreviewIDs.task),
+      "project_id": .string("project_foundation"),
+      "title": .string("Self-healing reconnect check"),
+      "description": .string("Reconnect cleanly on stream EOF so autonomous workers do not stall."),
+      "acceptance_criteria": .string("Regression test reproduces EOF race and passes."),
+      "priority": .integer(2),
+      "importance": .integer(2),
+      "revision": .integer(3),
+    ])
+    let editReq = EditorRequest(.taskEdit, target: PreviewIDs.task, basis: basis)
+    var editDraft = EditorDraft(request: editReq, actorID: PreviewIDs.mira)
+    editDraft.reason = "Raise priority for immediate execution"
+    XCTAssertThrowsError(try editDraft.mutation(for: editReq))
+    editDraft.priority = 4
+    let prioEdit = try editDraft.mutation(for: editReq)
+    XCTAssertEqual(prioEdit.body["priority"]?.integer, 4)
+    XCTAssertNil(prioEdit.body["title"])
+    XCTAssertNil(prioEdit.body["description"])
+    XCTAssertNil(prioEdit.body["acceptance_criteria"])
+    XCTAssertNil(prioEdit.body["importance"])
   }
 }

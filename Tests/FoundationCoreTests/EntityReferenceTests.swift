@@ -22,6 +22,7 @@ final class EntityReferenceTests: XCTestCase {
     for (id, scope, target) in [
       ("note_company", "company", ""),
       ("note_project_adhoc", "project", "project_adhoc"),
+      ("note_project_foundation", "project", "project_foundation"),
       ("note_project_\(suffix)", "project", "project_\(suffix)"),
       ("note_agent_\(suffix)", "agent", "agent_\(suffix)"),
     ] {
@@ -29,6 +30,9 @@ final class EntityReferenceTests: XCTestCase {
       XCTAssertEqual(reference.query, ReadQuery(.note, id: target, scope: scope))
       XCTAssertEqual(EntityReference(url: reference.url), reference)
     }
+    let foundationProjectRef = try XCTUnwrap(EntityReference(id: "project_foundation"))
+    XCTAssertEqual(foundationProjectRef.query, ReadQuery(.project, id: "project_foundation"))
+    XCTAssertEqual(EntityReference(url: foundationProjectRef.url), foundationProjectRef)
     XCTAssertEqual(
       try ReadQuery(.run, id: "run_\(suffix)").arguments(), ["task", "run", "run_\(suffix)"])
   }

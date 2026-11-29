@@ -24,7 +24,7 @@ public struct EntityReference: Hashable, Sendable, Identifiable {
   public let url: URL
 
   private static let idPattern =
-    #"(?:(?:publication_version|publication|room_message|room|agent|project|task|message|comment|worklog|entry|run|session|assistance|device|file)_[0-9a-f]{32}|project_adhoc|note_(?:company|project_adhoc|(?:agent|project)_[0-9a-f]{32}))"#
+    #"(?:(?:publication_version|publication|room_message|room|agent|project|task|message|comment|worklog|entry|run|session|assistance|device|file)_[0-9a-f]{32}|project_adhoc|project_foundation|note_(?:company|project_adhoc|project_foundation|(?:agent|project)_[0-9a-f]{32}))"#
 
   public init?(id: String) {
     guard id.range(of: "\\A\(Self.idPattern)\\z", options: .regularExpression) != nil,

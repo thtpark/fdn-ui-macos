@@ -68,20 +68,20 @@ final class FounderChatViewTests: XCTestCase {
   {
     let step1 = """
       {
-        "reply": "Checking tasks, creating the requested task, and submitting an improvement via agent-cli...",
+        "reply": "Checking tasks, creating the requested task, and checking repositories via agent-cli...",
         "actions": [
           {"type": "read", "query_kind": "tasks", "project": "\(PreviewIDs.project)"},
           {"type": "ui_task_filters", "project": "\(PreviewIDs.project)", "mine": false, "status": "completed", "save_filter_as": "Ready to verify"},
           {"type": "mutate", "mutation_kind": "taskCreate", "body": {"project_id": "\(PreviewIDs.project)", "title": "Chat-created onboarding audit", "description": "Created from Founder Chat.", "acceptance_criteria": "Independent review.", "priority": 1, "importance": 2, "attachment_ids": []}},
-          {"type": "cli", "arguments": ["improvement", "policy"]},
-          {"type": "cli", "arguments": ["improvement", "create"], "input": {"project_id": "project_foundation", "kind": "enhancement", "title": "Add export shortcut", "description": "Requested from Chat.", "acceptance_criteria": "Shortcut works."}},
+          {"type": "cli", "arguments": ["repository", "list", "--project", "project_foundation"]},
+          {"type": "cli", "arguments": ["task", "create"], "input": {"project_id": "project_foundation", "title": "Add export shortcut", "description": "Implement keyboard shortcut for export so reviews run faster.", "acceptance_criteria": "Shortcut works."}},
           {"type": "ui_open_sheet", "sheet": "add_agent", "name": "WorkerTwo", "host": "192.0.2.55", "user": "worker", "via_foundation": true}
         ]
       }
       """
     let step2 = """
       {
-        "reply": "Created the new task, saved the filter, submitted the improvement request, and opened the Add agent form for review. Also see @\(PreviewIDs.task).",
+        "reply": "Created the new tasks, saved the filter, checked repositories, and opened the Add agent form for review. Also see @\(PreviewIDs.task).",
         "actions": [
           {"type": "ui_navigate", "section": "tasks", "task_id": "\(PreviewIDs.task)", "task_tab": "Comments"}
         ]
@@ -109,7 +109,7 @@ final class FounderChatViewTests: XCTestCase {
     app.selectChatModel("claude-fixture")
 
     await app.sendChatPrompt(
-      "Create an onboarding audit task, submit an improvement via agent-cli, prepare WorkerTwo SSH onboarding, and open tasks."
+      "Create an onboarding audit task, create a Foundation task via agent-cli, prepare WorkerTwo SSH onboarding, and open tasks."
     )
 
     XCTAssertFalse(app.chatBusy)
@@ -154,10 +154,10 @@ final class FounderChatViewTests: XCTestCase {
         "reply": "Testing reads, navigation, and write gates while in AI mode...",
         "actions": [
           {"type": "read", "query_kind": "projects"},
-          {"type": "cli", "arguments": ["improvement", "list"]},
+          {"type": "cli", "arguments": ["repository", "list"]},
           {"type": "ui_navigate", "section": "projects", "project_id": "\(PreviewIDs.project)"},
           {"type": "mutate", "mutation_kind": "taskCreate", "body": {"project_id": "\(PreviewIDs.project)", "title": "Should be blocked in AI mode"}},
-          {"type": "cli", "arguments": ["improvement", "create"], "input": {"project_id": "project_foundation", "kind": "enhancement", "title": "Blocked CLI write"}}
+          {"type": "cli", "arguments": ["task", "create"], "input": {"project_id": "project_foundation", "title": "Blocked CLI write", "description": "Why and what", "acceptance_criteria": "Checks"}}
         ]
       }
       """
