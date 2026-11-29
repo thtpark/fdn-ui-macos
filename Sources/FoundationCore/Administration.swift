@@ -19,6 +19,19 @@ public struct AgentAdditionDraft: Equatable, Sendable {
 
   public init() {}
 
+  public static func from(mutation: Mutation) -> AgentAdditionDraft {
+    var draft = AgentAdditionDraft()
+    draft.name = mutation.body["name"]?.string ?? ""
+    draft.host = mutation.body["host"]?.string ?? ""
+    draft.user = mutation.body["user"]?.string ?? ""
+    if let port = mutation.body["port"]?.integer {
+      draft.port = String(port)
+    }
+    draft.identityFile = mutation.body["identity_file"]?.string ?? ""
+    draft.viaFoundation = mutation.body["via_foundation"]?.boolean == true
+    return draft
+  }
+
   public func mutation() throws -> Mutation {
     guard let port = Int(port), (1...65535).contains(port),
       name.range(of: "^[A-Za-z][A-Za-z0-9 _.-]{0,63}$", options: .regularExpression) != nil,

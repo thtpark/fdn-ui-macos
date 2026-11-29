@@ -1,15 +1,54 @@
 import AppKit
 import FoundationCore
 import FoundationUI
+import ObjectiveC
 import SwiftUI
+
+enum MacOSAppKitStability {
+  @MainActor private static var installed = false
+  @MainActor private static var insideCampoGeometryChange = false
+
+  /// Guards against a macOS 27 AppKit infinite recursion in
+  /// `-[NSCampoLightweightUIController parentWindowGeometryDidChange:]` where
+  /// repositioning the Writing Tools child affordance window near screen edges
+  /// synchronously re-posts parent window move notifications until stack overflow.
+  @MainActor static func installIfNeeded() {
+    guard !installed else { return }
+    installed = true
+    guard let cls = NSClassFromString("NSCampoLightweightUIController") else { return }
+    let selector = NSSelectorFromString("parentWindowGeometryDidChange:")
+    guard let method = class_getInstanceMethod(cls, selector) else { return }
+    let originalIMP = method_getImplementation(method)
+    typealias OriginalFn = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+    let original = unsafeBitCast(originalIMP, to: OriginalFn.self)
+    let block: @convention(block) (AnyObject, AnyObject?) -> Void = { receiver, notification in
+      MainActor.assumeIsolated {
+        guard !insideCampoGeometryChange else { return }
+        insideCampoGeometryChange = true
+        defer { insideCampoGeometryChange = false }
+        original(receiver, selector, notification)
+      }
+    }
+    method_setImplementation(method, imp_implementationWithBlock(block))
+  }
+}
 
 @main
 struct FoundationDesktopApp: App {
   @State private var model = AppModel(preview: CommandLine.arguments.contains("--preview"))
 
+  init() {
+    MacOSAppKitStability.installIfNeeded()
+  }
+
   var body: some Scene {
     Window("Foundation", id: "main") {
-      WorkspaceView(model: model)
+      if #available(macOS 15.0, *) {
+        WorkspaceView(model: model)
+          .writingToolsBehavior(.disabled)
+      } else {
+        WorkspaceView(model: model)
+      }
     }
     .defaultSize(width: 1440, height: 940)
     .commands {

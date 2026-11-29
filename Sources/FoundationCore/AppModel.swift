@@ -104,6 +104,10 @@ public final class AppModel {
     get { feedback?.message }
     set { feedback = newValue.map { .error($0) } }
   }
+  public func showSuccess(_ message: String) {
+    feedback = .success(message)
+  }
+  public var pendingAssistanceProvider: String?
   public var connectionError: String?
   public var watchError: String?
   public var editor: EditorRequest?
@@ -1538,25 +1542,44 @@ public final class AppModel {
         }
       }
     }
-    let finished =
+    var resolvedData = response.data
+    var finished =
       original.mutation.kind == .agentAdd
-      ? response.data["connected"]?.boolean == true && response.data["installed"]?.boolean == true
-        && response.data["enrolled"]?.boolean == true
+      ? resolvedData["connected"]?.boolean == true && resolvedData["installed"]?.boolean == true
+        && resolvedData["enrolled"]?.boolean == true
       : ["closed", "expired", "denied", "revoked", "failed"].contains(
-        response.data["state"]?.string ?? "")
+        resolvedData["state"]?.string ?? "")
+    if !finished, original.mutation.kind == .agentAdd,
+      resolvedData["installed"]?.boolean == true,
+      resolvedData["enrolled"]?.boolean == true,
+      let agentID = resolvedData["identity"]?["agent_id"]?.string, !agentID.isEmpty,
+      let agentResponse = try? await client.query(ReadQuery(.agent, id: agentID)),
+      agentResponse.data["active"]?.boolean == true,
+      (agentResponse.data["last_seen"]?.integer ?? 0) > 0,
+      var obj = resolvedData.object
+    {
+      obj["connected"] = .bool(true)
+      obj["stage"] = .string("connected")
+      if let mode = agentResponse.data["mode"] {
+        obj["mode"] = mode
+      }
+      obj.removeValue(forKey: "uncertain_native_stage")
+      resolvedData = .object(obj)
+      finished = true
+    }
     if finished {
       var proposal = original
       proposal.state = .accepted
-      proposal.result = response.data
+      proposal.result = resolvedData
       proposal.failure = nil
       try await privateStore.save(proposal)
       proposals = try await privateStore.proposals(binding: binding)
     } else if original.mutation.kind == .agentAdd,
-      Self.isVerifiedPreInstallAdditionStop(response.data)
+      Self.isVerifiedPreInstallAdditionStop(resolvedData)
     {
       var proposal = original
       proposal.state = .rejected
-      proposal.result = response.data
+      proposal.result = resolvedData
       if proposal.failure == nil || proposal.failure?.outcomeMayBeUnknown == true {
         proposal.failure = CLIFailure(
           code: "prerequisite",
@@ -1567,15 +1590,54 @@ public final class AppModel {
       try await privateStore.save(proposal)
       proposals = try await privateStore.proposals(binding: binding)
     }
-    return response.data
+    return resolvedData
   }
 
-  private static func isVerifiedPreInstallAdditionStop(_ data: JSONValue) -> Bool {
-    data["stage"]?.string == "created"
+  public static func isVerifiedPreInstallAdditionStop(_ data: JSONValue) -> Bool {
+    ["created", "inspected"].contains(data["stage"]?.string ?? "")
       && data["installed"]?.boolean == false
       && data["enrolled"]?.boolean == false
       && data["connected"]?.boolean == false
       && (data["uncertain_native_stage"]?.string ?? "").isEmpty
+  }
+
+  public static func isUnenrolledAdditionAttempt(_ data: JSONValue) -> Bool {
+    data["enrolled"]?.boolean == false
+      && data["connected"]?.boolean == false
+      && !["registered", "activated", "connected"].contains(data["stage"]?.string ?? "")
+      && data["uncertain_native_stage"]?.string != "activated"
+  }
+
+  public func retireUnenrolledAdditionProposal(_ original: Proposal, reason: String) async throws {
+    guard !writing, connected, let client, let binding, original.binding == binding,
+      original.settings == settings, original.mutation.kind == .agentAdd
+    else {
+      throw CLIFailure.invalid(
+        "Connect with the original Founder identity to retire this unenrolled addition proposal.")
+    }
+    writing = true
+    defer { writing = false }
+    let fresh = try await revalidate(client: client, original: binding)
+    guard fresh.founder else {
+      throw CLIFailure(
+        code: "permission-denied", message: "Only Founder may reconcile an agent addition proposal.")
+    }
+    let query = ReadQuery(.additionStatus, id: original.id)
+    let response = try await client.query(query)
+    try query.validate(response.data)
+    guard Self.isUnenrolledAdditionAttempt(response.data) else {
+      throw CLIFailure(
+        code: "conflict",
+        message:
+          "This addition operation already registered an identity; inspect the enrolled agent rather than dismissing it."
+      )
+    }
+    var settled = original
+    settled.state = .rejected
+    settled.result = response.data
+    settled.failure = CLIFailure(code: "prerequisite", message: reason)
+    try await privateStore.save(settled)
+    proposals = try await privateStore.proposals(binding: binding)
   }
 
   private func reconcilePreInstallAdditionIfProvenUnmodified(

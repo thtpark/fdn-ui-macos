@@ -243,13 +243,34 @@ struct InformationWorkspace: View {
           }
           if [.prepared, .sending, .uncertain].contains(proposal.state) {
             if proposal.mutation.requiresProtectedTerminal {
-              Button("Inspect retained operation (no retry)") {
-                Task {
-                  do { protectedResult = try await model.inspectProtected(proposal) } catch {
-                    model.notice = error.localizedDescription
+              HStack(spacing: 12) {
+                Button("Inspect retained operation (no retry)") {
+                  Task {
+                    do { protectedResult = try await model.inspectProtected(proposal) } catch {
+                      model.notice = error.localizedDescription
+                    }
                   }
+                }.disabled(model.writing)
+
+                if proposal.mutation.kind == .agentAdd,
+                  let observed = protectedResult ?? proposal.result,
+                  AppModel.isUnenrolledAdditionAttempt(observed)
+                {
+                  Button("Dismiss unenrolled addition (after removing target ~/.foundation)") {
+                    Task {
+                      do {
+                        try await model.retireUnenrolledAdditionProposal(
+                          proposal,
+                          reason:
+                            "Founder retired unenrolled addition \(proposal.id) after verifying target cleanup."
+                        )
+                      } catch {
+                        model.notice = error.localizedDescription
+                      }
+                    }
+                  }.disabled(model.writing)
                 }
-              }.disabled(model.writing)
+              }
               Text(
                 "A verified finished installation or retired session reconciles this local proposal. Uncertain native stages remain blocked for operator inspection; this never reruns SSH, login or a viewer."
               )

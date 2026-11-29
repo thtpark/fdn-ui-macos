@@ -36,6 +36,38 @@ struct ViewerBootstrap: Sendable {
   }
 }
 
+struct SafeAdditionDiagnosticMatcher: Sendable {
+  private var pending: [UInt8] = []
+  private(set) var lastReason: String?
+
+  private static let allowedPrefixes = [
+    "Error: ",
+    "ssh: connect to host ",
+    "Permission denied (",
+    "Received disconnect from ",
+    "Host key verification failed.",
+  ]
+
+  mutating func receive(_ bytes: ArraySlice<UInt8>) {
+    for byte in bytes {
+      if byte == 10 || byte == 13 {
+        defer { pending.removeAll(keepingCapacity: true) }
+        guard !pending.isEmpty else { continue }
+        let line = String(decoding: pending, as: UTF8.self).trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        let matchesPrefix = Self.allowedPrefixes.contains(where: { line.hasPrefix($0) })
+        let matchesPermissionDenied = line.contains(": Permission denied (")
+        if (matchesPrefix || matchesPermissionDenied), line.count <= 320 {
+          lastReason = line
+        }
+      } else {
+        if pending.count >= 512 { pending.removeFirst() }
+        pending.append(byte)
+      }
+    }
+  }
+}
+
 @MainActor
 private final class HumanTerminalDelegate: NSObject, @preconcurrency TerminalViewDelegate {
   weak var terminal: HumanTerminalView?
@@ -80,6 +112,8 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
   private(set) var controlFailure: String?
   @ObservationIgnored private let humanDelegate = HumanTerminalDelegate()
   @ObservationIgnored private var bootstrap = ViewerBootstrap()
+  @ObservationIgnored private var additionDiagnostic = SafeAdditionDiagnosticMatcher()
+  @ObservationIgnored private var trackAdditionDiagnostics = false
   @ObservationIgnored private var completion: CheckedContinuation<Int32?, Never>?
   @ObservationIgnored private var vnc = false
   @ObservationIgnored private var stopping: Task<Void, Never>?
@@ -93,9 +127,32 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     terminal.terminalDelegate = humanDelegate
     terminal.setHostLogging(directory: nil)
     terminal.protectedOutput = { [weak self] bytes in
-      guard let self, self.vnc, self.bootstrapURL == nil else { return }
-      if let url = self.bootstrap.receive(bytes) { self.bootstrapURL = url }
+      guard let self else { return }
+      if self.vnc, self.bootstrapURL == nil {
+        if let url = self.bootstrap.receive(bytes) { self.bootstrapURL = url }
+      } else if self.trackAdditionDiagnostics {
+        self.additionDiagnostic.receive(bytes)
+      }
     }
+  }
+
+  static func sanitizedEnvironment(
+    from base: [String: String] = ProcessInfo.processInfo.environment,
+    includeSSHAgent: Bool = true
+  ) -> [String] {
+    var filtered: [String: String] = [:]
+    for (key, value) in base {
+      let upper = key.uppercased()
+      if upper.contains("ASKPASS") || upper == "DISPLAY" || upper.hasPrefix("VSCODE_") {
+        continue
+      }
+      if !includeSSHAgent && upper == "SSH_AUTH_SOCK" {
+        continue
+      }
+      filtered[key] = value
+    }
+    filtered["TERM"] = "xterm-256color"
+    return filtered.map { "\($0.key)=\($0.value)" }
   }
 
   func run(_ invocation: ProtectedInvocation) async throws -> CLIResponse {
@@ -106,20 +163,22 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
       throw CLIFailure.invalid("The selected agent-cli is not executable.")
     }
     vnc = invocation.vnc
+    trackAdditionDiagnostics = invocation.kind == .agentAdd
+    additionDiagnostic = SafeAdditionDiagnosticMatcher()
     operationID = invocation.operationID
     bootstrapURL = nil
     bootstrap = ViewerBootstrap()
     browserFailure = nil
     controlFailure = nil
     running = true
+    let keepAgent =
+      invocation.kind != .agentAdd || invocation.arguments.contains("--identity-file")
     let status = await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
         completion = continuation
-        var environment = ProcessInfo.processInfo.environment
-        environment["TERM"] = "xterm-256color"
         terminal.startProcess(
           executable: invocation.settings.executable, args: invocation.arguments,
-          environment: environment.map { "\($0.key)=\($0.value)" })
+          environment: Self.sanitizedEnvironment(includeSSHAgent: keepAgent))
         if !terminal.process.running { finish(nil) }
       }
     } onCancel: {
@@ -142,11 +201,18 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
         let installed = result.data["installed"]?.boolean == true
         let enrolled = result.data["enrolled"]?.boolean == true
         let uncertain = result.data["uncertain_native_stage"]?.string ?? ""
-        if stage == "created" && !installed && !enrolled && uncertain.isEmpty {
+        if ["created", "inspected"].contains(stage) && !installed && !enrolled && uncertain.isEmpty {
+          if let reason = additionDiagnostic.lastReason {
+            throw CLIFailure(
+              code: "prerequisite",
+              message:
+                "\(reason) (pre-installation stopped at stage: \(stage), exit status \(status ?? -1); no changes were made on the target computer)."
+            )
+          }
           throw CLIFailure(
             code: "prerequisite",
             message:
-              "Pre-installation check failed before any changes were made on the target computer (stage: created, exit status \(status ?? -1)). Review the error line in the terminal above — common causes: no published GitHub release tag matching the running Foundation server version, existing ~/.foundation on target, SSH login refusal, or missing target user service domain."
+              "Pre-installation check failed before any changes were made on the target computer (stage: \(stage), exit status \(status ?? -1)). Review the error line in the terminal above — common causes: no published GitHub release tag matching the running Foundation server version, existing ~/.foundation on target, SSH login refusal, or missing target user service domain."
           )
         }
         throw CLIFailure(
@@ -219,11 +285,9 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     let status = await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
         completion = continuation
-        var environment = ProcessInfo.processInfo.environment
-        environment["TERM"] = "xterm-256color"
         terminal.startProcess(
           executable: settings.executable, args: arguments,
-          environment: environment.map { "\($0.key)=\($0.value)" })
+          environment: Self.sanitizedEnvironment())
         if !terminal.process.running { finish(nil) }
       }
     } onCancel: {
@@ -231,6 +295,412 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     }
     try Task.checkCancellation()
     return status ?? -1
+  }
+
+  private static func shellQuote(_ value: String) -> String {
+    "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+  }
+
+  func cleanUnenrolledAdditionTarget(
+    settings: ConnectionSettings, proposal: Proposal, statusData: JSONValue
+  ) async throws {
+    guard !running, completion == nil else {
+      throw CLIFailure.invalid("A protected terminal is already running.")
+    }
+    guard proposal.mutation.kind == .agentAdd,
+      AppModel.isUnenrolledAdditionAttempt(statusData)
+    else {
+      throw CLIFailure.invalid("Only an unenrolled agent addition can clean up ~/.foundation.")
+    }
+    let draft = AgentAdditionDraft.from(mutation: proposal.mutation)
+    _ = try draft.mutation()
+    guard let port = Int(draft.port), (1...65535).contains(port) else {
+      throw CLIFailure.invalid("Invalid SSH port.")
+    }
+    let evidenceDir = statusData["evidence_directory"]?.string ?? ""
+    let knownHosts = evidenceDir.isEmpty ? "/dev/null" : (evidenceDir as NSString).appendingPathComponent("known_hosts")
+    let hasPinnedHostKey =
+      !evidenceDir.isEmpty
+      && ((try? FileManager.default.attributesOfItem(atPath: knownHosts)[.size] as? NSNumber)?
+        .intValue ?? 0) > 0
+    let strictCheck = hasPinnedHostKey ? "yes" : "ask"
+
+    var sshArgs = [
+      "-F", "/dev/null", "-T", "-p", String(port), "-l", draft.user,
+      "-o", "StrictHostKeyChecking=\(strictCheck)",
+      "-o", "UserKnownHostsFile=\(hasPinnedHostKey ? knownHosts : "/dev/null")",
+      "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no",
+      "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
+      "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=15",
+      "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+    ]
+    if !draft.identityFile.isEmpty {
+      sshArgs.append(
+        contentsOf: ["-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", draft.identityFile])
+    } else {
+      sshArgs.append(
+        contentsOf: [
+          "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+          "-o", "PubkeyAuthentication=no",
+          "-o", "PreferredAuthentications=keyboard-interactive,password",
+        ])
+    }
+    if draft.viaFoundation {
+      try settings.validate()
+      let parts =
+        [settings.executable]
+        + (settings.configuration.isEmpty ? [] : ["--config", settings.configuration])
+        + ["--timeout", "60", "agent", "add-relay", proposal.id]
+      let proxy = parts.map { Self.shellQuote($0.replacingOccurrences(of: "%", with: "%%")) }
+        .joined(separator: " ")
+      sshArgs.insert(contentsOf: ["-o", "ProxyCommand=\(proxy)", "-o", "ProxyUseFdpass=no"], at: 0)
+    }
+    let opLiteral = Self.shellQuote(proposal.id)
+    let remoteScript = """
+      set -eu
+      if [ ! -e "$HOME/.foundation" ] && [ ! -L "$HOME/.foundation" ]; then
+        echo "==> Target $HOME/.foundation is already absent; ready to retry cleanly." >&2
+        exit 0
+      fi
+      if [ ! -f "$HOME/.foundation/addition-operation" ] || [ "$(cat "$HOME/.foundation/addition-operation")" != \(opLiteral) ]; then
+        echo "Error: $HOME/.foundation belongs to a different installation; refusing automatic removal." >&2
+        exit 6
+      fi
+      if [ -e "$HOME/.foundation/identity/connection.json" ]; then
+        echo "Error: $HOME/.foundation contains an enrolled identity connection; refusing automatic removal." >&2
+        exit 6
+      fi
+      rm -rf "$HOME/.foundation"
+      echo "==> Removed unenrolled $HOME/.foundation from aborted operation \(proposal.id)." >&2
+      """
+    sshArgs.append(draft.host)
+    sshArgs.append("/bin/sh -c " + Self.shellQuote(remoteScript))
+
+    vnc = false
+    operationID = proposal.id
+    bootstrapURL = nil
+    bootstrap = ViewerBootstrap()
+    browserFailure = nil
+    controlFailure = nil
+    running = true
+    let banner =
+      "==> Connecting to \(draft.user)@\(draft.host):\(port) (enter password once to remove unenrolled ~/.foundation from \(proposal.id))...\r\n"
+    terminal.dataReceived(slice: Array(banner.utf8)[...])
+    let status = await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        completion = continuation
+        terminal.startProcess(
+          executable: "/usr/bin/ssh", args: sshArgs,
+          environment: Self.sanitizedEnvironment(includeSSHAgent: !draft.identityFile.isEmpty))
+        if !terminal.process.running { finish(nil) }
+      }
+    } onCancel: {
+      Task { @MainActor in self.cancel() }
+    }
+    try Task.checkCancellation()
+    guard status == 0 else {
+      throw CLIFailure(
+        code: "unavailable",
+        message:
+          "Target ~/.foundation cleanup did not complete (exit status \(status ?? -1)). Review the terminal output above and try again."
+      )
+    }
+  }
+
+  private static func loadFounderConnectionProfile(settings: ConnectionSettings) throws -> [String:
+    JSONValue]
+  {
+    var candidates: [String] = []
+    if !settings.configuration.isEmpty {
+      let configDir = (settings.configuration as NSString).deletingLastPathComponent
+      let identityConfigPath = (configDir as NSString).appendingPathComponent("identity.json")
+      if let data = try? Data(contentsOf: URL(fileURLWithPath: identityConfigPath)),
+        let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+        let stateDir = parsed["state_dir"]?.string, !stateDir.isEmpty
+      {
+        candidates.append((stateDir as NSString).appendingPathComponent("connection.json"))
+      }
+      let parentRoot = (configDir as NSString).deletingLastPathComponent
+      candidates.append(
+        ((parentRoot as NSString).appendingPathComponent("identity") as NSString)
+          .appendingPathComponent("connection.json"))
+    }
+    candidates.append(
+      (NSHomeDirectory() as NSString).appendingPathComponent(".foundation/identity/connection.json")
+    )
+    for path in candidates {
+      if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+        let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+        let obj = parsed.object
+      {
+        return obj
+      }
+    }
+    throw CLIFailure(
+      code: "prerequisite",
+      message: "Could not locate Founder's public connection.json profile."
+    )
+  }
+
+  func completeRegisteredAdditionActivation(
+    settings: ConnectionSettings, proposal: Proposal, statusData: JSONValue
+  ) async throws {
+    guard !running, completion == nil else {
+      throw CLIFailure.invalid("A protected terminal is already running.")
+    }
+    guard proposal.mutation.kind == .agentAdd,
+      statusData["installed"]?.boolean == true,
+      statusData["enrolled"]?.boolean == true,
+      var targetIdentity = statusData["identity"]?.object
+    else {
+      throw CLIFailure.invalid(
+        "Only an installed, enrolled agent addition can complete service activation.")
+    }
+    let founderProfile = try Self.loadFounderConnectionProfile(settings: settings)
+    guard let sshHost = founderProfile["ssh_host"]?.string, !sshHost.isEmpty,
+      !["127.0.0.1", "localhost", "::1"].contains(sshHost),
+      let sshPort = founderProfile["ssh_port"]?.integer, (1...65535).contains(sshPort),
+      let ca = founderProfile["ca"]?.string, !ca.isEmpty,
+      let rawKnownHosts = founderProfile["known_hosts"]?.string
+    else {
+      throw CLIFailure(
+        code: "prerequisite",
+        message:
+          "Founder connection profile still points to a loopback tunnel instead of Foundation's reachable SSH address."
+      )
+    }
+    let trimmedKH = rawKnownHosts.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedKH.isEmpty else {
+      throw CLIFailure.invalid("Founder connection profile has empty SSH host pins.")
+    }
+    targetIdentity.removeValue(forKey: "owner_key")
+    targetIdentity.removeValue(forKey: "owner_generation")
+    let targetProfile: JSONValue = .object([
+      "url": founderProfile["url"] ?? .string("https://localhost"),
+      "ca": .string(ca),
+      "ssh_host": .string(sshHost),
+      "ssh_port": .integer(sshPort),
+      "known_hosts": .string(trimmedKH + "\n"),
+      "identity": .object(targetIdentity),
+    ])
+    let profileBytes = try JSONEncoder().encode(targetProfile)
+    guard let profileJSON = String(data: profileBytes, encoding: .utf8),
+      !profileJSON.contains("FDN_PROFILE_EOF"),
+      !trimmedKH.contains("FDN_KH_EOF")
+    else {
+      throw CLIFailure.invalid("Failed to serialize target public connection profile.")
+    }
+
+    let draft = AgentAdditionDraft.from(mutation: proposal.mutation)
+    _ = try draft.mutation()
+    guard let port = Int(draft.port), (1...65535).contains(port) else {
+      throw CLIFailure.invalid("Invalid SSH port.")
+    }
+    let evidenceDir = statusData["evidence_directory"]?.string ?? ""
+    let knownHosts =
+      evidenceDir.isEmpty
+      ? "/dev/null" : (evidenceDir as NSString).appendingPathComponent("known_hosts")
+    let hasPinnedHostKey =
+      !evidenceDir.isEmpty
+      && ((try? FileManager.default.attributesOfItem(atPath: knownHosts)[.size] as? NSNumber)?
+        .intValue ?? 0) > 0
+    let strictCheck = hasPinnedHostKey ? "yes" : "ask"
+
+    var sshArgs = [
+      "-F", "/dev/null", "-T", "-p", String(port), "-l", draft.user,
+      "-o", "StrictHostKeyChecking=\(strictCheck)",
+      "-o", "UserKnownHostsFile=\(hasPinnedHostKey ? knownHosts : "/dev/null")",
+      "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no",
+      "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
+      "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=15",
+      "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+    ]
+    if !draft.identityFile.isEmpty {
+      sshArgs.append(
+        contentsOf: ["-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", draft.identityFile]
+      )
+    } else {
+      sshArgs.append(
+        contentsOf: [
+          "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+          "-o", "PubkeyAuthentication=no",
+          "-o", "PreferredAuthentications=keyboard-interactive,password",
+        ])
+    }
+    if draft.viaFoundation {
+      try settings.validate()
+      let parts =
+        [settings.executable]
+        + (settings.configuration.isEmpty ? [] : ["--config", settings.configuration])
+        + ["--timeout", "60", "agent", "add-relay", proposal.id]
+      let proxy = parts.map { Self.shellQuote($0.replacingOccurrences(of: "%", with: "%%")) }
+        .joined(separator: " ")
+      sshArgs.insert(contentsOf: ["-o", "ProxyCommand=\(proxy)", "-o", "ProxyUseFdpass=no"], at: 0)
+    }
+    let opLiteral = Self.shellQuote(proposal.id)
+    let remoteScript = """
+      set -eu
+      umask 077
+      ROOT="$HOME/.foundation"
+      test -f "$ROOT/addition-operation" && test "$(cat "$ROOT/addition-operation")" = \(opLiteral)
+      cat > "$ROOT/public-profile.json.tmp" <<'FDN_PROFILE_EOF'
+      \(profileJSON)
+      FDN_PROFILE_EOF
+      mv "$ROOT/public-profile.json.tmp" "$ROOT/public-profile.json"
+      if [ -d "$ROOT/identity" ]; then
+        cp "$ROOT/public-profile.json" "$ROOT/identity/connection.json.tmp"
+        mv "$ROOT/identity/connection.json.tmp" "$ROOT/identity/connection.json"
+        cat > "$ROOT/identity/known_hosts.tmp" <<'FDN_KH_EOF'
+      \(trimmedKH)
+      FDN_KH_EOF
+        mv "$ROOT/identity/known_hosts.tmp" "$ROOT/identity/known_hosts"
+      fi
+      echo "==> Activating \(draft.name) against Foundation (\(sshHost):\(sshPort))..." >&2
+      "$ROOT/bin/agent-identity" --config "$ROOT/config/identity.json" connect --profile "$ROOT/public-profile.json" >&2
+      echo "==> Installing and starting native LaunchAgents/services..." >&2
+      "$ROOT/bin/agent-identity" service install --input "$ROOT/services.json" --apply >&2
+      echo "==> Verifying live tunnel to Foundation..." >&2
+      i=0
+      until "$ROOT/bin/agent-cli" --config "$ROOT/config/agent.json" --timeout 5 connect >&2; do
+        i=$((i + 1))
+        test "$i" -lt 15
+        sleep 1
+      done
+      "$ROOT/bin/agent-cli" --config "$ROOT/config/agent.json" doctor >&2
+      "$ROOT/bin/agent-identity" service status --input "$ROOT/services.json" >&2
+      echo "==> \(draft.name) is activated, running, and connected!" >&2
+      """
+    sshArgs.append(draft.host)
+    sshArgs.append("/bin/sh -c " + Self.shellQuote(remoteScript))
+
+    vnc = false
+    operationID = proposal.id
+    bootstrapURL = nil
+    bootstrap = ViewerBootstrap()
+    browserFailure = nil
+    controlFailure = nil
+    running = true
+    let banner =
+      "==> Connecting to \(draft.user)@\(draft.host):\(port) (enter password once to activate \(draft.name) against \(sshHost):\(sshPort))...\r\n"
+    terminal.dataReceived(slice: Array(banner.utf8)[...])
+    let status = await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        completion = continuation
+        terminal.startProcess(
+          executable: "/usr/bin/ssh", args: sshArgs,
+          environment: Self.sanitizedEnvironment(includeSSHAgent: !draft.identityFile.isEmpty))
+        if !terminal.process.running { finish(nil) }
+      }
+    } onCancel: {
+      Task { @MainActor in self.cancel() }
+    }
+    try Task.checkCancellation()
+    guard status == 0 else {
+      throw CLIFailure(
+        code: "unavailable",
+        message:
+          "Service activation did not complete (exit status \(status ?? -1)). Review the terminal output above and try again."
+      )
+    }
+  }
+
+  func runRemoteWorkerProviderLogin(
+    additionProposal: Proposal, provider: String
+  ) async throws {
+    guard !running, completion == nil else {
+      throw CLIFailure.invalid("A protected terminal is already running.")
+    }
+    guard ["antigravity", "copilot", "codex"].contains(provider) else {
+      throw CLIFailure.invalid("Unsupported remote provider: \(provider).")
+    }
+    let draft = AgentAdditionDraft.from(mutation: additionProposal.mutation)
+    _ = try draft.mutation()
+    guard !draft.viaFoundation else {
+      throw CLIFailure(
+        code: "prerequisite",
+        message: "Direct SSH is not configured for this worker; use Authorize & open sign-in terminal."
+      )
+    }
+    guard let port = Int(draft.port), (1...65535).contains(port) else {
+      throw CLIFailure.invalid("Invalid SSH port.")
+    }
+    let evidenceDir = additionProposal.result?["evidence_directory"]?.string ?? ""
+    let knownHosts =
+      evidenceDir.isEmpty
+      ? "/dev/null" : (evidenceDir as NSString).appendingPathComponent("known_hosts")
+    let hasPinnedHostKey =
+      !evidenceDir.isEmpty
+      && ((try? FileManager.default.attributesOfItem(atPath: knownHosts)[.size] as? NSNumber)?
+        .intValue ?? 0) > 0
+    let strictCheck = hasPinnedHostKey ? "yes" : "ask"
+
+    var sshArgs = [
+      "-F", "/dev/null", "-tt", "-p", String(port), "-l", draft.user,
+      "-o", "StrictHostKeyChecking=\(strictCheck)",
+      "-o", "UserKnownHostsFile=\(hasPinnedHostKey ? knownHosts : "/dev/null")",
+      "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no",
+      "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no",
+      "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=15",
+      "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
+    ]
+    if !draft.identityFile.isEmpty {
+      sshArgs.append(
+        contentsOf: ["-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", draft.identityFile]
+      )
+    } else {
+      sshArgs.append(
+        contentsOf: [
+          "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+          "-o", "PubkeyAuthentication=no",
+          "-o", "PreferredAuthentications=keyboard-interactive,password",
+        ])
+    }
+    let providerQuoted = Self.shellQuote(provider)
+    let remoteScript = """
+      set -eu
+      export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+      CLI="$HOME/.foundation/bin/agent-cli"
+      CFG="$HOME/.foundation/config/agent.json"
+      echo "==> [1/3] Installing / updating \(provider) on $(hostname)..."
+      "$CLI" --config "$CFG" provider update --provider \(providerQuoted)
+      echo "==> [2/3] Launching interactive \(provider) sign-in..."
+      "$CLI" --config "$CFG" provider login --provider \(providerQuoted)
+      echo "==> [3/3] Publishing authenticated model catalog to Foundation..."
+      "$CLI" --config "$CFG" agent model-options-report
+      echo "==> \(provider) is signed in and published!"
+      """
+    sshArgs.append(draft.host)
+    sshArgs.append("/bin/sh -c " + Self.shellQuote(remoteScript))
+
+    vnc = false
+    operationID = additionProposal.id
+    bootstrapURL = nil
+    bootstrap = ViewerBootstrap()
+    browserFailure = nil
+    controlFailure = nil
+    running = true
+    let banner =
+      "==> Connecting to \(draft.user)@\(draft.host):\(port) (enter SSH password once, then complete \(provider) sign-in)...\r\n"
+    terminal.dataReceived(slice: Array(banner.utf8)[...])
+    let status = await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        completion = continuation
+        terminal.startProcess(
+          executable: "/usr/bin/ssh", args: sshArgs,
+          environment: Self.sanitizedEnvironment(includeSSHAgent: !draft.identityFile.isEmpty))
+        if !terminal.process.running { finish(nil) }
+      }
+    } onCancel: {
+      Task { @MainActor in self.cancel() }
+    }
+    try Task.checkCancellation()
+    guard status == 0 else {
+      throw CLIFailure(
+        code: "unavailable",
+        message:
+          "Provider setup/sign-in exited with status \(status ?? -1). Review the terminal output above and try again."
+      )
+    }
   }
 
   func disconnect() {
@@ -308,12 +778,15 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     bootstrapURL = nil
     humanURL = nil
     bootstrap = ViewerBootstrap()
+    additionDiagnostic = SafeAdditionDiagnosticMatcher()
+    trackAdditionDiagnostics = false
   }
 }
 
 @MainActor
 final class ProtectedTerminalViewport: NSView {
   let terminal: HumanTerminalView
+  var lastFocusedRunState = false
 
   init(terminal: HumanTerminalView) {
     self.terminal = terminal
@@ -322,6 +795,27 @@ final class ProtectedTerminalViewport: NSView {
   }
 
   required init?(coder: NSCoder) { nil }
+
+  func focusTerminal() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, let window = self.window, window.firstResponder !== self.terminal else {
+        return
+      }
+      window.makeFirstResponder(self.terminal)
+    }
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window != nil {
+      focusTerminal()
+    }
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    window?.makeFirstResponder(terminal)
+    super.mouseDown(with: event)
+  }
 
   override func layout() {
     super.layout()
@@ -342,7 +836,13 @@ struct ProtectedTerminal: NSViewRepresentable {
   func makeNSView(context: Context) -> ProtectedTerminalViewport {
     ProtectedTerminalViewport(terminal: session.terminal)
   }
-  func updateNSView(_ nsView: ProtectedTerminalViewport, context: Context) {}
+  func updateNSView(_ nsView: ProtectedTerminalViewport, context: Context) {
+    let isRunning = session.running
+    if isRunning && !nsView.lastFocusedRunState {
+      nsView.focusTerminal()
+    }
+    nsView.lastFocusedRunState = isRunning
+  }
 }
 
 struct ProtectedBrowser: NSViewRepresentable {

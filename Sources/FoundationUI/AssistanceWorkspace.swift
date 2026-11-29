@@ -6,6 +6,14 @@ private struct AssistanceConnection: Identifiable {
   let id = UUID()
   let grant: JSONValue
   let provider: String
+  var autoConnect = false
+}
+
+private struct WorkerSSHLoginRequest: Identifiable {
+  let id = UUID()
+  let agentID: String
+  let additionProposal: Proposal
+  let provider: String
 }
 
 private struct SharingConnection: Identifiable {
@@ -20,6 +28,7 @@ struct AssistanceWorkspace: View {
   @State private var screenID = ""
   @State private var failure: String?
   @State private var connection: AssistanceConnection?
+  @State private var sshLogin: WorkerSSHLoginRequest?
   @State private var sharing: SharingConnection?
   @State private var closing: JSONValue?
   @State private var revoking: JSONValue?
@@ -67,14 +76,46 @@ struct AssistanceWorkspace: View {
             }.frame(maxWidth: 240)
           }
           if model.actor?.founder == true {
-            Button("Request sign-in...") {
-              model.editor = EditorRequest(
-                .signInRequest, target: authorization.target,
-                basis: .object(["provider": .string(authorization.provider)]))
+            let sshProposal = directSSHAdditionProposal(for: authorization.target)
+            let canOpenTmux =
+              !authorization.target.isEmpty && model.founderAdministrationAvailable
+              && model.manualAvailable && !model.preview
+            HStack(spacing: 12) {
+              if let sshProposal {
+                Button(
+                  "Install & sign in \(providerDisplayName(authorization.provider)) via SSH..."
+                ) {
+                  sshLogin = WorkerSSHLoginRequest(
+                    agentID: authorization.target,
+                    additionProposal: sshProposal,
+                    provider: authorization.provider)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.writing || model.preview)
+
+                Button("Authorize & open sign-in terminal") {
+                  Task { await authorizeAndOpenTerminal() }
+                }
+                .disabled(!canOpenTmux)
+              } else {
+                Button("Authorize & open sign-in terminal") {
+                  Task { await authorizeAndOpenTerminal() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canOpenTmux)
+              }
+
+              Button("Request sign-in check...") {
+                model.editor = EditorRequest(
+                  .signInRequest, target: authorization.target,
+                  basis: .object(["provider": .string(authorization.provider)]))
+              }
+              .disabled(authorization.target.isEmpty || !model.founderAgentControlsAvailable)
             }
-            .disabled(authorization.target.isEmpty || !model.founderAgentControlsAvailable)
             Text(
-              "A new request expires after 15 minutes. The agent issues a fresh sign-in handoff notice even if already signed in (to switch accounts or API keys), without starting login, inference or changing mode."
+              sshProposal != nil
+                ? "For this LAN worker, \"Install & sign in via SSH\" installs the provider CLI (such as standalone Antigravity CLI), prompts for your GEMINI_API_KEY or Google OAuth, and publishes its authenticated models in one step — no tmux required."
+                : "\"Authorize & open sign-in terminal\" creates or reuses a persistent authentication grant and opens the worker's remote tmux login terminal. \"Request sign-in check\" asks the worker to verify its current authentication status."
             )
             .font(.callout).foregroundStyle(.secondary)
           }
@@ -163,17 +204,29 @@ struct AssistanceWorkspace: View {
       for query in queries { await model.load(query) }
       authorization.target =
         model.selectedAgentID.flatMap { $0 == model.actor?.id ? nil : $0 } ?? ""
-      if let preferred = target?["preferences"]?["provider"]?.string,
+      if let requested = model.pendingAssistanceProvider,
+        ["codex", "copilot", "antigravity"].contains(requested)
+      {
+        authorization.provider = requested
+        model.pendingAssistanceProvider = nil
+      } else if let preferred = target?["preferences"]?["provider"]?.string,
         ["codex", "copilot", "antigravity"].contains(preferred)
       {
         authorization.provider = preferred
+      } else {
+        authorization.provider = "antigravity"
       }
     }
     .onChange(of: authorization.target) { _, _ in
       screenID = ""
       authorization.application = ""
       authorization.desktopFallback = false
-      if let preferred = target?["preferences"]?["provider"]?.string,
+      if let requested = model.pendingAssistanceProvider,
+        ["codex", "copilot", "antigravity"].contains(requested)
+      {
+        authorization.provider = requested
+        model.pendingAssistanceProvider = nil
+      } else if let preferred = target?["preferences"]?["provider"]?.string,
         ["codex", "copilot", "antigravity"].contains(preferred)
       {
         authorization.provider = preferred
@@ -184,7 +237,11 @@ struct AssistanceWorkspace: View {
       authorization.desktopFallback = false
     }
     .sheet(item: $connection) { item in
-      AssistanceViewer(model: model, grant: item.grant, provider: item.provider)
+      AssistanceViewer(
+        model: model, grant: item.grant, provider: item.provider, autoConnect: item.autoConnect)
+    }
+    .sheet(item: $sshLogin) { req in
+      WorkerSSHProviderSignInSheet(model: model, request: req)
     }
     .sheet(item: $sharing) { item in
       SharingViewer(model: model, target: item.target, mode: item.mode)
@@ -270,6 +327,52 @@ struct AssistanceWorkspace: View {
       if proposal.state == .accepted { await model.load(ReadQuery(.grants)) }
     } catch { failure = error.localizedDescription }
   }
+
+  private func providerDisplayName(_ id: String) -> String {
+    switch id {
+    case "antigravity": "Antigravity CLI"
+    case "copilot": "GitHub Copilot"
+    case "codex": "OpenAI Codex"
+    default: id
+    }
+  }
+
+  private func directSSHAdditionProposal(for agentID: String) -> Proposal? {
+    guard !agentID.isEmpty else { return nil }
+    return model.proposals.first { proposal in
+      guard proposal.mutation.kind == .agentAdd,
+        proposal.state == .accepted,
+        proposal.result?["identity"]?["agent_id"]?.string == agentID
+      else { return false }
+      let draft = AgentAdditionDraft.from(mutation: proposal.mutation)
+      return !draft.host.isEmpty && !draft.user.isEmpty && !draft.viaFoundation
+    }
+  }
+
+  private func authorizeAndOpenTerminal() async {
+    failure = nil
+    if let existing = grants.first(where: { $0["mode"]?.string == "tmux" }) {
+      connection = AssistanceConnection(
+        grant: existing, provider: authorization.provider, autoConnect: true)
+      return
+    }
+    do {
+      guard let requester = model.actor?.id else { throw CLIFailure.invalid("Connect first.") }
+      var draft = AssistanceAuthorization(target: authorization.target)
+      draft.provider = authorization.provider
+      draft.mode = "tmux"
+      draft.reason =
+        "Founder authorized \(authorization.provider) authentication terminal for \(model.name(for: authorization.target))"
+      let proposal = try await model.perform(draft.mutation(requester: requester))
+      await model.load(ReadQuery(.grants))
+      if let grant = proposal.result ?? grants.first(where: { $0["mode"]?.string == "tmux" }) {
+        connection = AssistanceConnection(
+          grant: grant, provider: authorization.provider, autoConnect: true)
+      }
+    } catch {
+      failure = error.localizedDescription
+    }
+  }
   private func close(_ session: JSONValue) async {
     defer { closing = nil }
     do {
@@ -291,6 +394,104 @@ struct AssistanceWorkspace: View {
       await model.load(ReadQuery(.grants))
       await model.load(ReadQuery(.sessions))
     } catch { failure = error.localizedDescription }
+  }
+}
+
+private struct WorkerSSHProviderSignInSheet: View {
+  let model: AppModel
+  let request: WorkerSSHLoginRequest
+  @State private var terminal = ProtectedTerminalSession()
+  @State private var failure: String?
+  @State private var completed = false
+  @Environment(\.dismiss) private var dismiss
+
+  private var agentName: String { model.name(for: request.agentID) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      PageHeading(
+        title: "Install & sign in \(request.provider) on \(agentName)",
+        subtitle: "Protected SSH terminal — credentials are never stored in app drafts or logs"
+      ) {}
+      if let failure { ErrorNotice(message: failure) }
+      if completed {
+        WorkspaceCard {
+          HStack {
+            Label(
+              "\(request.provider) is installed, signed in, and published for \(agentName).",
+              systemImage: "checkmark.circle.fill"
+            )
+            .foregroundStyle(.green)
+            Spacer()
+            Button("Set provider & model defaults...") {
+              let basis = model.agents.first { $0.id == request.agentID }
+              dismiss()
+              model.editor = EditorRequest(.preferences, target: request.agentID, basis: basis)
+            }
+            .buttonStyle(.borderedProminent)
+          }
+        }
+      }
+      ScrollView {
+        ProtectedSessionContent(session: terminal)
+      }
+      Divider()
+      HStack {
+        if terminal.running {
+          ProgressView().controlSize(.small)
+          Text(
+            "Enter the SSH password once, then choose option 1 (GEMINI_API_KEY) or 2 (Google OAuth) when prompted."
+          )
+          .font(.caption)
+          Spacer()
+          Button("Stop", role: .destructive) { terminal.cancel() }
+        } else {
+          Button("Close") {
+            terminal.erase()
+            dismiss()
+          }
+          .keyboardShortcut(.cancelAction)
+          if !completed {
+            Button("Retry") { Task { await start() } }
+          }
+          Spacer()
+          if completed {
+            Button("Done") {
+              terminal.erase()
+              dismiss()
+            }
+            .buttonStyle(.borderedProminent)
+          }
+        }
+      }
+    }
+    .padding(24)
+    .frame(minWidth: 760, idealWidth: 960, minHeight: 540, idealHeight: 680)
+    .interactiveDismissDisabled(terminal.running)
+    .task { await start() }
+    .onDisappear {
+      terminal.cancel()
+      terminal.erase()
+    }
+  }
+
+  private func start() async {
+    failure = nil
+    completed = false
+    terminal.erase()
+    do {
+      try await terminal.runRemoteWorkerProviderLogin(
+        additionProposal: request.additionProposal, provider: request.provider)
+      completed = true
+      await model.load(ReadQuery(.modelOptions, id: request.agentID))
+      await model.load(ReadQuery(.agents))
+      model.showSuccess(
+        "\(request.provider) is signed in and published for \(agentName)."
+      )
+    } catch is CancellationError {
+    } catch {
+      failure = error.localizedDescription
+    }
   }
 }
 

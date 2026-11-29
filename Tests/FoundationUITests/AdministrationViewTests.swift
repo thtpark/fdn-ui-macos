@@ -170,6 +170,30 @@ final class AdministrationViewTests: XCTestCase {
     XCTAssertEqual(ProtectedTerminalSession.normalizeExitStatus(1536), 6)
     XCTAssertEqual(ProtectedTerminalSession.normalizeExitStatus(15), 15)
 
+    var matcher = SafeAdditionDiagnosticMatcher()
+    matcher.receive(Array("macagent@192.168.86.37's password: secret\r\n".utf8)[...])
+    XCTAssertNil(matcher.lastReason)
+    matcher.receive(
+      Array(
+        "Error: /Users/macagent/.foundation already exists on target; clean up first.\r\n".utf8)[...])
+    XCTAssertEqual(
+      matcher.lastReason,
+      "Error: /Users/macagent/.foundation already exists on target; clean up first.")
+
+    let env = ProtectedTerminalSession.sanitizedEnvironment(
+      from: [
+        "HOME": "/Users/test",
+        "SSH_ASKPASS": "/tmp/askpass",
+        "SSH_ASKPASS_REQUIRE": "force",
+        "COPILOT_ASKPASS_ENDPOINT": "http://127.0.0.1:9999",
+        "DISPLAY": ":0",
+        "SSH_AUTH_SOCK": "/tmp/agent.sock",
+      ],
+      includeSSHAgent: false)
+    XCTAssertTrue(env.contains("HOME=/Users/test"))
+    XCTAssertTrue(env.contains("TERM=xterm-256color"))
+    XCTAssertFalse(env.contains { $0.contains("ASKPASS") || $0.hasPrefix("DISPLAY=") || $0.hasPrefix("SSH_AUTH_SOCK=") })
+
     let executable = directory.appendingPathComponent("fixture-cli-fail")
     let script = """
       #!/bin/sh

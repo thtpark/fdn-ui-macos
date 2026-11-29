@@ -734,6 +734,14 @@ struct EditorView: View {
       _ = try await model.perform(mutation, draftKey: storageKey)
       finished = true
       try await model.privateStore.deleteDraft(key: storageKey, binding: binding)
+      if request.kind == .signInRequest {
+        model.selectedAgentID = request.target
+        model.pendingAssistanceProvider = draft.provider
+        model.section = .sessions
+        model.showSuccess(
+          "Sign-in check requested for \(model.name(for: request.target)) (\(draft.provider)). Open a sign-in terminal below to complete authentication."
+        )
+      }
       dismiss()
     } catch { failure = error.localizedDescription }
     saving = false

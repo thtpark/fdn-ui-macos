@@ -1181,6 +1181,9 @@ private struct ChatComposerInput: NSViewRepresentable {
     textView.isAutomaticQuoteSubstitutionEnabled = false
     textView.isAutomaticDashSubstitutionEnabled = false
     textView.isAutomaticTextReplacementEnabled = false
+    if #available(macOS 15.0, *) {
+      textView.writingToolsBehavior = .none
+    }
     textView.placeholderString = placeholder
     textView.string = text
     textView.setAccessibilityIdentifier("chat-composer")

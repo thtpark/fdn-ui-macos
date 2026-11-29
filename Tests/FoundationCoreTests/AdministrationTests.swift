@@ -304,6 +304,14 @@ final class AdministrationTests: XCTestCase {
     } catch {
       XCTAssertEqual((error as? CLIFailure)?.code, "prerequisite")
     }
+
+    // 3. Explicit Founder retirement after target ~/.foundation cleanup retires unenrolled partial!
+    XCTAssertEqual(AgentAdditionDraft.from(mutation: mutation), draft)
+    try await model.retireUnenrolledAdditionProposal(
+      partial, reason: "Verified unenrolled ~/.foundation removed on target")
+    XCTAssertEqual(model.proposals.first(where: { $0.id == partial.id })?.state, .rejected)
+    XCTAssertTrue(model.unresolved.isEmpty)
+
     await model.shutdown()
   }
 
