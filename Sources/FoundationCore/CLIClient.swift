@@ -53,7 +53,7 @@ private actor PermitPool {
   public actor LocalCLI: AgentCLI {
     private let settings: ConnectionSettings
     private let runner: any ProcessRunning
-    private let readers = PermitPool(2)
+    private let readers = PermitPool(4)
     private let writers = PermitPool(1)
     private let observer: ObserverSession
 

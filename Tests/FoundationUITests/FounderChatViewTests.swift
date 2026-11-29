@@ -784,6 +784,61 @@ final class FounderChatViewTests: XCTestCase {
     await app.shutdown()
   }
 
+  func testMixedReadAndShellLoopBreaksCleanlyAndConcurrentReadsPreserveOrder() async throws {
+    actor ConcurrentTimedShell: ChatShellExecuting {
+      nonisolated let isSupported = true
+      private(set) var calls = 0
+      func execute(command: String, directory: String?, timeout: Int) async throws -> JSONValue {
+        calls += 1
+        try await Task.sleep(for: .milliseconds(80))
+        return .object([
+          "command": .string(command),
+          "exit_status": .integer(0),
+          "stdout": .string("out:\(command)"),
+          "stderr": .string(""),
+        ])
+      }
+    }
+
+    // Mix Read inbox (type=read) with shell commands and slightly varying extra read queries:
+    let step1 =
+      #"{"reply":"Step 1","actions":[{"type":"read","query_kind":"inbox"},{"type":"shell","command":"cmd_alpha"},{"type":"shell","command":"cmd_beta"},{"type":"shell","command":"cmd_gamma"}],"done":false}"#
+    let step2 =
+      #"{"reply":"Step 2","actions":[{"type":"read","query_kind":"inbox"},{"type":"read","query_kind":"mentions"},{"type":"shell","command":"cmd_alpha"},{"type":"shell","command":"cmd_beta"}],"done":false}"#
+    let step3 =
+      #"{"reply":"Step 3","actions":[{"type":"read","query_kind":"inbox"},{"type":"read","query_kind":"status"},{"type":"shell","command":"cmd_alpha"},{"type":"shell","command":"cmd_beta"}],"done":false}"#
+    let synthesis =
+      #"{"reply":"Synthesized diagnosis without 64-step loop.","actions":[],"done":true}"#
+
+    let shell = ConcurrentTimedShell()
+    let scripted = ScriptedChatModelClient(outputs: [step1, step2, step3, synthesis])
+    let store = PrivateStore(root: directory.appendingPathComponent("mixed-loop-chat"))
+    let app = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: store, client: PreviewCLI(founder: true),
+      chatModelClient: scripted, shellExecutor: shell)
+    app.setVisible(true)
+    await app.connect()
+
+    let start = ContinuousClock.now
+    await app.sendChatPrompt("Investigate MacAgent")
+    let elapsed = ContinuousClock.now - start
+
+    let turn = try XCTUnwrap(app.selectedChat?.turns.last)
+    XCTAssertEqual(turn.state, .completed)
+    XCTAssertEqual(turn.assistantReply, "Synthesized diagnosis without 64-step loop.")
+    // 3 concurrent 80ms shell calls in step 1 run in parallel (~80-160ms vs >240ms sequential),
+    // and step 2 deduplicates cmd_alpha & cmd_beta without re-executing them!
+    let totalShellCalls = await shell.calls
+    XCTAssertEqual(totalShellCalls, 3, "Duplicate shell commands in step 2 should be deduplicated")
+    XCTAssertLessThan(elapsed, .milliseconds(500))
+    XCTAssertEqual(turn.actions[1].summary, "Run shell: cmd_alpha")
+    XCTAssertEqual(turn.actions[2].summary, "Run shell: cmd_beta")
+    XCTAssertEqual(turn.actions[3].summary, "Run shell: cmd_gamma")
+
+    await app.shutdown()
+  }
+
   private func findResizeBar(in root: NSView) -> ComposerResizeBarNSView? {
     if let match = root as? ComposerResizeBarNSView { return match }
     for child in root.subviews {

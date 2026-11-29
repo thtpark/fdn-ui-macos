@@ -177,11 +177,25 @@ public enum FounderChatPrompt {
               return compactOldStep(item)
             }
           }
+        } else if count > 15 {
+          adjustedObservations = stepObservations.enumerated().map { idx, item in
+            if idx >= count - 4 {
+              return ChatRedactor.sanitize(item, maxArrayItems: 200, maxStringBytes: 32_768)
+            } else if idx >= count - 8 {
+              return ChatRedactor.sanitize(item, maxArrayItems: 80, maxStringBytes: 12_288)
+            } else {
+              return compactOldStep(item)
+            }
+          }
         } else {
           adjustedObservations = stepObservations
         }
         sections.append(
           String(decoding: try JSONValue.array(adjustedObservations).encoded(), as: UTF8.self))
+        sections.append("\nSTEP_EXECUTION_PROGRESS")
+        sections.append(
+          "Completed \(count) action step(s) so far in this turn (latest: step \(count)). Do NOT repeat read, CLI, or shell commands that already succeeded above; synthesize your findings and return \"actions\": [] with \"done\": true as soon as all needed facts or actions are complete."
+        )
       }
       if let repairError {
         sections.append("\nFORMAT_CORRECTION_REQUIRED")
@@ -274,7 +288,7 @@ enum FounderChatEngine {
       var continuationNudges = 0
       var previousStepSignature: String?
       var consecutiveDuplicateSteps = 0
-      var seenReadOnlyCommands: Set<String> = []
+      var seenReadOnlyCommands: [String: Int] = [:]
       var step = 1
 
       while step <= maxSteps {
@@ -356,16 +370,27 @@ enum FounderChatEngine {
         let hasShellOrCLI = envelope.actions.contains {
           ["shell", "command", "bash", "cli"].contains(normalize($0.type))
         }
-        let allRepeatedShellOrCLI =
+        let hasMutatingOrUIAction = envelope.actions.contains { action in
+          Self.mayMutateState(action)
+            || ["uinavigate", "uitaskfilters", "uiopensheet"].contains(normalize(action.type))
+        }
+        let repeatedActionCount = envelope.actions.filter { action in
+          guard let sig = Self.idempotentReadOnlySignature(action) else { return false }
+          return seenReadOnlyCommands[sig] != nil
+        }.count
+        let allRepeatedWithShellOrCLI =
           hasShellOrCLI
-          && envelope.actions.allSatisfy { action in
-            guard let sig = Self.idempotentShellOrCLISignature(action) else { return false }
-            return seenReadOnlyCommands.contains(sig)
-          }
+          && !envelope.actions.isEmpty
+          && repeatedActionCount == envelope.actions.count
+        let majorityRepeatedWithShellOrCLI =
+          hasShellOrCLI
+          && !hasMutatingOrUIAction
+          && envelope.actions.count >= 3
+          && repeatedActionCount * 4 >= envelope.actions.count * 3
 
         if currentStepSig == previousStepSignature && hasShellOrCLI {
           consecutiveDuplicateSteps += 1
-        } else if allRepeatedShellOrCLI {
+        } else if allRepeatedWithShellOrCLI || majorityRepeatedWithShellOrCLI {
           consecutiveDuplicateSteps += 1
         } else {
           consecutiveDuplicateSteps = 0
@@ -375,13 +400,13 @@ enum FounderChatEngine {
         if consecutiveDuplicateSteps >= 2 {
           if consecutiveDuplicateSteps == 2 && step < maxSteps {
             continuationReminder =
-              "LOOP DETECTED: Your proposed step repeats shell/CLI inspection commands that were already executed in earlier steps with no state changes. Do NOT repeat commands you already ran. Return \"actions\": [] with \"done\": true and present your complete diagnosis, result, and actionable next steps now (or emit only a genuinely new action if required)."
+              "LOOP DETECTED: Your proposed step repeats read/CLI/shell inspection queries that were already executed in earlier steps with no state changes. Do NOT repeat queries you already ran. Return \"actions\": [] with \"done\": true and present your complete diagnosis, result, and actionable next steps now (or emit only a genuinely new action if required)."
             stepObservations.append(
               .object([
                 "step": .integer(Int64(step)),
                 "loop_prevented": .bool(true),
                 "message": .string(
-                  "Skipped re-running duplicate shell/CLI inspection commands that already ran earlier in this turn."
+                  "Skipped re-running duplicate read/CLI/shell inspection queries that already ran earlier in this turn."
                 ),
               ]))
             step += 1
@@ -415,30 +440,131 @@ enum FounderChatEngine {
         }
 
         var stepResults: [JSONValue] = []
-        for action in envelope.actions {
+        var actionIndex = 0
+        while actionIndex < envelope.actions.count {
           try Task.checkCancellation()
+          let action = envelope.actions[actionIndex]
+          if Self.canExecuteConcurrently(action, shellSupported: model.chatShellSupported) {
+            var batchEnd = actionIndex + 1
+            while batchEnd < envelope.actions.count,
+              batchEnd - actionIndex < 6,
+              Self.canExecuteConcurrently(
+                envelope.actions[batchEnd], shellSupported: model.chatShellSupported)
+            {
+              batchEnd += 1
+            }
+            if batchEnd - actionIndex > 1 {
+              let batchSlice = Array(envelope.actions[actionIndex..<batchEnd])
+              let baseRecordIndex = turn.actions.count
+              var initials: [ChatActionRecord] = []
+              for item in batchSlice {
+                let initial = ChatActionRecord(
+                  step: step, category: Self.category(for: item.type),
+                  summary: Self.describe(item))
+                initials.append(initial)
+                turn.actions.append(initial)
+              }
+              onUpdate(turn)
+
+              var batchExecuted = Array<ExecutedStep?>(repeating: nil, count: batchSlice.count)
+              var intraStepSeen: [String: Int] = [:]
+              var indicesToRun: [(Int, ChatAction, ChatActionRecord)] = []
+              for (offset, item) in batchSlice.enumerated() {
+                let isShellOrCLI = ["shell", "command", "bash", "cli"].contains(
+                  normalize(item.type))
+                if let sig = Self.idempotentReadOnlySignature(item),
+                  let priorStep = intraStepSeen[sig]
+                    ?? ((isShellOrCLI || hasShellOrCLI) ? seenReadOnlyCommands[sig] : nil)
+                {
+                  batchExecuted[offset] = Self.deduplicatedStep(
+                    record: initials[offset], priorStep: priorStep)
+                  turn.actions[baseRecordIndex + offset] = batchExecuted[offset]!.record
+                } else {
+                  if let sig = Self.idempotentReadOnlySignature(item) {
+                    intraStepSeen[sig] = step
+                  }
+                  indicesToRun.append((offset, item, initials[offset]))
+                }
+              }
+
+              if !indicesToRun.isEmpty {
+                var runningTasks: [(Int, Task<ExecutedStep, Never>)] = []
+                runningTasks.reserveCapacity(indicesToRun.count)
+                for (offset, item, initialRec) in indicesToRun {
+                  let childTask = Task { @MainActor in
+                    await Self.execute(item, record: initialRec, model: model) { _ in }
+                  }
+                  runningTasks.append((offset, childTask))
+                }
+                do {
+                  try await withTaskCancellationHandler {
+                    for (offset, childTask) in runningTasks {
+                      try Task.checkCancellation()
+                      let finishedStep = await childTask.value
+                      batchExecuted[offset] = finishedStep
+                      turn.actions[baseRecordIndex + offset] = finishedStep.record
+                    }
+                  } onCancel: {
+                    for (_, childTask) in runningTasks {
+                      childTask.cancel()
+                    }
+                  }
+                } catch {
+                  for (_, childTask) in runningTasks {
+                    childTask.cancel()
+                  }
+                  throw error
+                }
+              }
+              onUpdate(turn)
+
+              for (offset, item) in batchSlice.enumerated() {
+                guard let executed = batchExecuted[offset] else { continue }
+                stepResults.append(executed.observation)
+                if let sig = Self.idempotentReadOnlySignature(item),
+                  executed.record.state == "succeeded",
+                  seenReadOnlyCommands[sig] == nil
+                {
+                  seenReadOnlyCommands[sig] = step
+                }
+              }
+              actionIndex = batchEnd
+              continue
+            }
+          }
+
           let recordIndex = turn.actions.count
           let initial = ChatActionRecord(
             step: step, category: Self.category(for: action.type),
             summary: Self.describe(action))
           turn.actions.append(initial)
-          onUpdate(turn)
 
-          let executed = await execute(action, record: initial, model: model) { liveRecord in
-            turn.actions[recordIndex] = liveRecord
+          let executed: ExecutedStep
+          let isShellOrCLI = ["shell", "command", "bash", "cli"].contains(normalize(action.type))
+          if (isShellOrCLI || hasShellOrCLI),
+            let sig = Self.idempotentReadOnlySignature(action),
+            let priorStep = seenReadOnlyCommands[sig]
+          {
+            executed = Self.deduplicatedStep(record: initial, priorStep: priorStep)
+          } else {
             onUpdate(turn)
+            executed = await execute(action, record: initial, model: model) { liveRecord in
+              turn.actions[recordIndex] = liveRecord
+              onUpdate(turn)
+            }
           }
           turn.actions[recordIndex] = executed.record
           onUpdate(turn)
           stepResults.append(executed.observation)
 
-          if let sig = Self.idempotentShellOrCLISignature(action) {
-            if executed.record.state == "succeeded" {
-              seenReadOnlyCommands.insert(sig)
+          if let sig = Self.idempotentReadOnlySignature(action) {
+            if executed.record.state == "succeeded", seenReadOnlyCommands[sig] == nil {
+              seenReadOnlyCommands[sig] = step
             }
           } else if Self.mayMutateState(action) {
             seenReadOnlyCommands.removeAll()
           }
+          actionIndex += 1
         }
         stepObservations.append(
           .object([
@@ -475,7 +601,7 @@ enum FounderChatEngine {
     }
   }
 
-  private struct ExecutedStep {
+  private struct ExecutedStep: Sendable {
     let record: ChatActionRecord
     let observation: JSONValue
   }
@@ -540,6 +666,9 @@ enum FounderChatEngine {
 
   private static func stepSignature(_ actions: [ChatAction]) -> String {
     actions.map { action in
+      if let ro = idempotentReadOnlySignature(action) {
+        return ro
+      }
       let kind = normalize(action.type)
       let cmd = (action.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       let dir = (action.directory ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -550,11 +679,32 @@ enum FounderChatEngine {
     }.joined(separator: "\n")
   }
 
-  private static func idempotentShellOrCLISignature(_ action: ChatAction) -> String? {
+  private static func idempotentReadOnlySignature(_ action: ChatAction) -> String? {
     let kind = normalize(action.type)
     switch kind {
+    case "read":
+      guard let rawKind = action.queryKind, let resolved = resolveQueryKind(rawKind) else {
+        return nil
+      }
+      let id = cleanEntityID(action.id ?? action.target ?? "")
+      let scope = action.scope ?? ""
+      let project = cleanEntityID(action.project ?? action.projectID ?? "")
+      let assignee = cleanEntityID(action.assignee ?? "")
+      let status = action.status ?? ""
+      let cursor = action.cursor ?? ""
+      let archived = action.archived ?? false
+      let urgent = action.urgent ?? false
+      let folder = action.folder ?? "received"
+      let state = action.state ?? "all"
+      let peer = cleanEntityID(action.peer ?? "")
+      let limit = action.limit ?? 50
+      let offset = action.offset.map(String.init) ?? ""
+      let pubKind = action.publicationKind ?? ""
+      return
+        "read|\(resolved.rawValue)|\(id)|\(scope)|\(project)|\(assignee)|\(status)|\(cursor)|\(archived)|\(urgent)|\(folder)|\(state)|\(peer)|\(limit)|\(offset)|\(pubKind)"
     case "cli":
       guard let args = action.arguments,
+        action.input == nil,
         (try? DirectCLICommand.classify(arguments: args)) == .read
       else { return nil }
       return "cli|" + args.joined(separator: "\u{1f}")
@@ -566,6 +716,46 @@ enum FounderChatEngine {
     default:
       return nil
     }
+  }
+
+  private static func canExecuteConcurrently(_ action: ChatAction, shellSupported: Bool) -> Bool {
+    switch normalize(action.type) {
+    case "read":
+      return action.queryKind != nil
+    case "cli":
+      guard let args = action.arguments, action.input == nil else { return false }
+      return (try? DirectCLICommand.classify(arguments: args)) == .read
+    case "shell", "command", "bash":
+      guard shellSupported,
+        let raw = action.command?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !raw.isEmpty,
+        isLikelyReadOnlyShell(raw),
+        let risk = try? ChatCommandPolicy.classifyShell(command: raw, directory: action.directory),
+        case .nonDestructive = risk
+      else { return false }
+      return true
+    default:
+      return false
+    }
+  }
+
+  private static func deduplicatedStep(record: ChatActionRecord, priorStep: Int) -> ExecutedStep {
+    var updated = record
+    updated.state = "succeeded"
+    let note =
+      "Identical read-only query already succeeded in step \(priorStep) with no intervening state changes; reuse the result from step \(priorStep)."
+    updated.detail = .object([
+      "deduplicated_from_step": .integer(Int64(priorStep)),
+      "note": .string(note),
+    ])
+    return ExecutedStep(
+      record: updated,
+      observation: .object([
+        "action": .string(record.summary),
+        "ok": .bool(true),
+        "deduplicated_from_step": .integer(Int64(priorStep)),
+        "note": .string(note),
+      ]))
   }
 
   private static func isLikelyReadOnlyShell(_ command: String) -> Bool {
@@ -640,30 +830,34 @@ enum FounderChatEngine {
         switch outcome {
         case .declined(let step): return step
         case .executed(let output, let exitCode):
-          let sanitized = ChatRedactor.sanitize(output)
+          let obsSanitized = ChatRedactor.sanitize(
+            output, maxArrayItems: 200, maxStringBytes: 32_768)
           updated.state = exitCode == 0 ? "succeeded" : "failed"
-          updated.detail = sanitized
+          updated.detail = ChatRedactor.sanitize(
+            output, maxArrayItems: 40, maxStringBytes: 4_096)
           return ExecutedStep(
             record: updated,
             observation: .object([
               "action": .string(updated.summary),
               "ok": .bool(exitCode == 0),
-              "data": sanitized,
+              "data": obsSanitized,
             ]))
         }
       default:
         throw CLIFailure.invalid("Unsupported chat action type '\(action.type)'.")
       }
-      let sanitized = ChatRedactor.sanitize(result)
+      let obsSanitized = ChatRedactor.sanitize(
+        result, maxArrayItems: 200, maxStringBytes: 32_768)
       updated.state = "succeeded"
-      updated.detail = sanitized
+      updated.detail = ChatRedactor.sanitize(
+        result, maxArrayItems: 40, maxStringBytes: 4_096)
       return ExecutedStep(
         record: updated,
         observation: .object([
           "action": .string(updated.summary),
           "ok": .bool(true),
           "operation_id": updated.operationID.map(JSONValue.string) ?? .null,
-          "data": sanitized,
+          "data": obsSanitized,
         ]))
     } catch {
       let fault =

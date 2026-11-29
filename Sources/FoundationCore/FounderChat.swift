@@ -170,6 +170,32 @@ public struct ChatConversation: Codable, Hashable, Identifiable, Sendable {
     if collapsed.count <= 60 { return collapsed }
     return String(collapsed.prefix(57)) + "..."
   }
+
+  public static func compactedForStorage(_ conversation: ChatConversation) -> ChatConversation {
+    var copy = conversation
+    for turnIdx in copy.turns.indices {
+      for actIdx in copy.turns[turnIdx].actions.indices {
+        if let detail = copy.turns[turnIdx].actions[actIdx].detail {
+          copy.turns[turnIdx].actions[actIdx].detail = ChatRedactor.sanitize(
+            detail, maxArrayItems: 40, maxStringBytes: 4_096)
+        }
+      }
+    }
+    return copy
+  }
+
+  public static func preferredInteractiveModel(
+    from rawModel: String, availableModels: [String] = []
+  ) -> String {
+    let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.lowercased().hasSuffix("-xhigh") else { return trimmed }
+    let base = String(trimmed.dropLast("-xhigh".count))
+    let highCandidate = base + "-high"
+    if availableModels.isEmpty || availableModels.contains(highCandidate) {
+      return highCandidate
+    }
+    return trimmed
+  }
 }
 
 public enum DirectCLICommand {
@@ -374,14 +400,14 @@ public struct ChatModelContextWindow: Equatable, Sendable {
       if leaf.contains("1.5-pro") {
         return ChatModelContextWindow(
           maxContextTokens: 2_097_152,
-          targetPromptBytes: 8 * 1024 * 1024,
+          targetPromptBytes: 1_200_000,
           maxPromptBytes: 8 * 1024 * 1024,
           maxOutputTokens: 8_192)
       }
       let outputTokens = (leaf.contains("2.0") || leaf.contains("1.5")) ? 8_192 : 65_536
       return ChatModelContextWindow(
         maxContextTokens: 1_048_576,
-        targetPromptBytes: 4 * 1024 * 1024,
+        targetPromptBytes: 1_200_000,
         maxPromptBytes: 8 * 1024 * 1024,
         maxOutputTokens: outputTokens)
     }
@@ -389,7 +415,7 @@ public struct ChatModelContextWindow: Equatable, Sendable {
     if supportsCopilotLongContextTier(model: leaf) || leaf.contains("grok-4") {
       return ChatModelContextWindow(
         maxContextTokens: 1_000_000,
-        targetPromptBytes: 4 * 1024 * 1024,
+        targetPromptBytes: 1_200_000,
         maxPromptBytes: 8 * 1024 * 1024,
         maxOutputTokens: 32_768)
     }
@@ -401,7 +427,7 @@ public struct ChatModelContextWindow: Equatable, Sendable {
       let outputTokens = leaf.contains("3-5-haiku") ? 8_192 : 16_384
       return ChatModelContextWindow(
         maxContextTokens: is1M ? 1_000_000 : 200_000,
-        targetPromptBytes: is1M ? 4 * 1024 * 1024 : 800 * 1024,
+        targetPromptBytes: is1M ? 1_200_000 : 800 * 1024,
         maxPromptBytes: 4 * 1024 * 1024,
         maxOutputTokens: outputTokens)
     }
@@ -417,7 +443,7 @@ public struct ChatModelContextWindow: Equatable, Sendable {
       }
       return ChatModelContextWindow(
         maxContextTokens: tokens,
-        targetPromptBytes: tokens * 4,
+        targetPromptBytes: min(tokens * 4, 1_000_000),
         maxPromptBytes: 4 * 1024 * 1024,
         maxOutputTokens: 16_384)
     }
@@ -425,7 +451,7 @@ public struct ChatModelContextWindow: Equatable, Sendable {
     if leaf.contains("gpt-4.1") || leaf.contains("gpt-5.6") || leaf.contains("gpt-6") {
       return ChatModelContextWindow(
         maxContextTokens: 1_047_576,
-        targetPromptBytes: 4 * 1024 * 1024,
+        targetPromptBytes: 1_200_000,
         maxPromptBytes: 8 * 1024 * 1024,
         maxOutputTokens: 32_768)
     }
@@ -1026,52 +1052,64 @@ public enum CopilotEventParser {
     public func discoverProviders(cli: any AgentCLI, settings: ConnectionSettings) async
       -> [ChatProviderOption]
     {
-      var options: [ChatProviderOption] = []
       var stateDir = ""
       if let cfg = try? await cli.runRead(arguments: ["config", "show"]) {
         stateDir = cfg.data["state_dir"]?.string ?? ""
       }
-      for name in ["copilot", "codex", "antigravity", "local"] {
-        do {
-          let response = try await cli.runRead(arguments: [
-            "provider", "status", "--provider", name,
-          ]
-          )
-          let data = response.data
-          let models = (data["models"]?.array ?? []).compactMap(\.string).filter {
-            $0.range(
-              of: "^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,255}$", options: .regularExpression) != nil
-          }
-          var resolvedPath = data["path"]?.string ?? ""
-          if name == "local", !stateDir.isEmpty {
-            let runtimePath = URL(fileURLWithPath: stateDir)
-              .appendingPathComponent("providers/local/runtime.json").path
-            if let raw = try? Data(contentsOf: URL(fileURLWithPath: runtimePath)),
-              let parsed = try? JSONDecoder().decode(JSONValue.self, from: raw),
-              let addr = parsed["address"]?.string, !addr.isEmpty
-            {
-              resolvedPath = "http://" + addr
+      let resolvedStateDir = stateDir
+      let providerNames = ["copilot", "codex", "antigravity", "local"]
+      return await withTaskGroup(of: (Int, ChatProviderOption).self) { group in
+        for (index, name) in providerNames.enumerated() {
+          group.addTask {
+            do {
+              let response = try await cli.runRead(arguments: [
+                "provider", "status", "--provider", name,
+              ])
+              let data = response.data
+              let models = (data["models"]?.array ?? []).compactMap(\.string).filter {
+                $0.range(
+                  of: "^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,255}$", options: .regularExpression) != nil
+              }
+              var resolvedPath = data["path"]?.string ?? ""
+              if name == "local", !resolvedStateDir.isEmpty {
+                let runtimePath = URL(fileURLWithPath: resolvedStateDir)
+                  .appendingPathComponent("providers/local/runtime.json").path
+                if let raw = try? Data(contentsOf: URL(fileURLWithPath: runtimePath)),
+                  let parsed = try? JSONDecoder().decode(JSONValue.self, from: raw),
+                  let addr = parsed["address"]?.string, !addr.isEmpty
+                {
+                  resolvedPath = "http://" + addr
+                }
+              }
+              return (
+                index,
+                ChatProviderOption(
+                  id: name,
+                  version: data["version"]?.string ?? "",
+                  path: resolvedPath,
+                  authentication: data["authentication"]?.string ?? "unknown",
+                  models: models,
+                  catalogError: data["model_catalog_error"]?.string,
+                  stateDir: resolvedStateDir)
+              )
+            } catch {
+              let fault = error as? CLIFailure
+              return (
+                index,
+                ChatProviderOption(
+                  id: name,
+                  problem: fault?.message ?? error.localizedDescription,
+                  stateDir: resolvedStateDir)
+              )
             }
           }
-          options.append(
-            ChatProviderOption(
-              id: name,
-              version: data["version"]?.string ?? "",
-              path: resolvedPath,
-              authentication: data["authentication"]?.string ?? "unknown",
-              models: models,
-              catalogError: data["model_catalog_error"]?.string,
-              stateDir: stateDir))
-        } catch {
-          let fault = error as? CLIFailure
-          options.append(
-            ChatProviderOption(
-              id: name,
-              problem: fault?.message ?? error.localizedDescription,
-              stateDir: stateDir))
         }
+        var indexed: [(Int, ChatProviderOption)] = []
+        for await pair in group {
+          indexed.append(pair)
+        }
+        return indexed.sorted { $0.0 < $1.0 }.map(\.1)
       }
-      return options
     }
 
     public func complete(
@@ -1485,8 +1523,28 @@ public enum CopilotEventParser {
       executable: String, prompt: String, model: String, home: URL, invocationDir: URL,
       stateDir: String = "", timeout: Int
     ) async throws -> String {
-      let geminiDir = invocationDir.appendingPathComponent("antigravity-gemini", isDirectory: true)
       let homePath = home.standardizedFileURL.path
+      let invPath = invocationDir.standardizedFileURL.path
+      guard invPath.hasPrefix(homePath + "/") else {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "Antigravity isolated invocation state must reside inside HOME.")
+      }
+
+      let resolvedStateDir = effectiveStateDir(stateDir: stateDir, executable: executable)
+      let apiKey = resolveAntigravityAPIKey(home: home, stateDir: resolvedStateDir)
+      let oauthSourceDir: URL? =
+        apiKey == nil ? resolveAntigravityOAuthDir(home: home, stateDir: resolvedStateDir) : nil
+      let authKeyMaterial =
+        apiKey.map { "apikey:" + SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
+        ?? ("oauth:" + (oauthSourceDir?.standardizedFileURL.path ?? ""))
+      let identityDigest = String(
+        SHA256.hash(data: Data("\(executable)|\(authKeyMaterial)".utf8))
+          .map { String(format: "%02x", $0) }.joined().prefix(16))
+
+      let warmBase = invocationDir.deletingLastPathComponent()
+        .appendingPathComponent(".warm-acp-\(identityDigest)", isDirectory: true)
+      let geminiDir = warmBase.appendingPathComponent("antigravity-gemini", isDirectory: true)
       let geminiPath = geminiDir.standardizedFileURL.path
       guard geminiPath.hasPrefix(homePath + "/") else {
         throw CLIFailure(
@@ -1521,8 +1579,10 @@ public enum CopilotEventParser {
 
         CRITICAL: Do NOT call ANY native tools or functions (including `send_message`, `schedule`, `run_command`, `view_file`, or any other tool). Native provider tools are disabled and forbidden. Respond ONLY with a single raw JSON object as plain assistant text matching {"reply": "...", "actions": [...], "done": false|true}. Emit all read, UI, CLI, or shell operations strictly inside the JSON "actions" array.
         """
-      try Data(agentDefinition.utf8).write(
-        to: agentDir.appendingPathComponent("agent.md"), options: .atomic)
+      let agentFile = agentDir.appendingPathComponent("agent.md")
+      if (try? String(contentsOf: agentFile, encoding: .utf8)) != agentDefinition {
+        try Data(agentDefinition.utf8).write(to: agentFile, options: .atomic)
+      }
       let settings: JSONValue = .object([
         "agentMode": .string(""),
         "toolPermission": .string("strict"),
@@ -1536,15 +1596,13 @@ public enum CopilotEventParser {
             ].map(JSONValue.string)),
         ]),
       ])
-      try settings.encoded().write(
-        to: settingsDir.appendingPathComponent("settings.json"), options: .atomic)
+      let encodedSettings = try settings.encoded()
+      let settingsFile = settingsDir.appendingPathComponent("settings.json")
+      if (try? Data(contentsOf: settingsFile)) != encodedSettings {
+        try encodedSettings.write(to: settingsFile, options: .atomic)
+      }
 
-      let resolvedStateDir = effectiveStateDir(stateDir: stateDir, executable: executable)
-      let apiKey = resolveAntigravityAPIKey(home: home, stateDir: resolvedStateDir)
-      var oauthSourceDir: URL?
-      if apiKey == nil {
-        let sharedAuthDir = resolveAntigravityOAuthDir(home: home, stateDir: resolvedStateDir)
-        oauthSourceDir = sharedAuthDir
+      if let sharedAuthDir = oauthSourceDir {
         for name in sharedAuthFiles {
           let src = sharedAuthDir.appendingPathComponent(name)
           let dst = settingsDir.appendingPathComponent(name)
@@ -1561,20 +1619,67 @@ public enum CopilotEventParser {
         }
       }
 
+      let execSig = fileStatSignature(executable)
+      let poolKey = "\(executable)|\(execSig)|\(geminiPath)|\(authKeyMaterial)"
       let args = [
         "acp", "--stdio", "--include-default-customizations=false", "--disable-telemetry",
         "--gemini-dir", geminiPath, "--agent", agentName,
       ]
-      let session = ACPSessionProcess(
-        executable: executable, arguments: args, directory: invocationDir,
-        apiKey: apiKey, timeout: timeout)
+      let activeBox = ActiveACPRunnerBox()
       return try await withTaskCancellationHandler {
         try await Task.detached(priority: .userInitiated) {
-          try session.exchange(prompt: prompt, model: model)
+          if let warm = WarmACPRunnerPool.shared.checkout(key: poolKey) {
+            activeBox.set(warm)
+            do {
+              let result = try warm.runSession(
+                prompt: prompt, model: model, sessionDirectory: invocationDir, timeout: timeout)
+              if !Task.isCancelled && warm.isReusable {
+                WarmACPRunnerPool.shared.checkin(key: poolKey, runner: warm)
+              } else {
+                warm.shutdown()
+              }
+              return result
+            } catch let prePrompt as ACPPrePromptFailure {
+              warm.shutdown()
+              if prePrompt.underlying.code == "cancelled" || Task.isCancelled {
+                throw prePrompt.underlying
+              }
+              // Warm process closed while idle; fall through to a clean fresh process.
+            } catch {
+              warm.shutdown()
+              throw error
+            }
+          }
+          let fresh = ACPSessionProcess(
+            executable: executable, arguments: args, directory: warmBase, apiKey: apiKey)
+          activeBox.set(fresh)
+          do {
+            try fresh.startAndAuthenticate(timeout: min(max(timeout, 15), 30))
+            let result = try fresh.runSession(
+              prompt: prompt, model: model, sessionDirectory: invocationDir, timeout: timeout)
+            if !Task.isCancelled && fresh.isReusable {
+              WarmACPRunnerPool.shared.checkin(key: poolKey, runner: fresh)
+            } else {
+              fresh.shutdown()
+            }
+            return result
+          } catch let prePrompt as ACPPrePromptFailure {
+            fresh.shutdown()
+            throw prePrompt.underlying
+          } catch {
+            fresh.shutdown()
+            throw error
+          }
         }.value
       } onCancel: {
-        session.stop(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
+        activeBox.cancel(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
       }
+    }
+
+    private static func fileStatSignature(_ path: String) -> String {
+      var st = stat()
+      guard Darwin.lstat(path, &st) == 0 else { return "missing" }
+      return "\(st.st_dev):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)"
     }
 
     static func effectiveStateDir(stateDir: String, executable: String) -> URL? {
@@ -1722,33 +1827,133 @@ public enum CopilotEventParser {
     }
   }
 
+  private struct ACPPrePromptFailure: Error {
+    let underlying: CLIFailure
+  }
+
+  private final class ActiveACPRunnerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: ACPSessionProcess?
+    private var pendingCancel: CLIFailure?
+
+    func set(_ runner: ACPSessionProcess) {
+      let cancelReason: CLIFailure? = lock.withLock {
+        current = runner
+        return pendingCancel
+      }
+      if let cancelReason {
+        runner.stop(cancelReason)
+      }
+    }
+
+    func cancel(_ reason: CLIFailure) {
+      let target: ACPSessionProcess? = lock.withLock {
+        pendingCancel = reason
+        return current
+      }
+      target?.stop(reason)
+    }
+  }
+
+  private final class WarmACPRunnerPool: @unchecked Sendable {
+    static let shared = WarmACPRunnerPool()
+    private static let idleTTL: TimeInterval = 90
+
+    private struct Entry {
+      let key: String
+      let runner: ACPSessionProcess
+      let parkedAt: Date
+      let generation: UInt64
+    }
+
+    private let lock = NSLock()
+    private var entry: Entry?
+    private var nextGeneration: UInt64 = 0
+
+    func checkout(key: String) -> ACPSessionProcess? {
+      var stale: ACPSessionProcess?
+      let matched: ACPSessionProcess? = lock.withLock {
+        guard let existing = entry else { return nil }
+        entry = nil
+        if existing.key == key,
+          Date().timeIntervalSince(existing.parkedAt) < Self.idleTTL,
+          existing.runner.isReusable
+        {
+          return existing.runner
+        }
+        stale = existing.runner
+        return nil
+      }
+      stale?.shutdown()
+      return matched
+    }
+
+    func checkin(key: String, runner: ACPSessionProcess) {
+      guard runner.isReusable else {
+        runner.shutdown()
+        return
+      }
+      var evicted: ACPSessionProcess?
+      let gen: UInt64 = lock.withLock {
+        evicted = entry?.runner
+        nextGeneration &+= 1
+        let assigned = nextGeneration
+        entry = Entry(key: key, runner: runner, parkedAt: Date(), generation: assigned)
+        return assigned
+      }
+      evicted?.shutdown()
+      DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.idleTTL) {
+        self.evictIfUnchanged(generation: gen)
+      }
+    }
+
+    private func evictIfUnchanged(generation: UInt64) {
+      let expired: ACPSessionProcess? = lock.withLock {
+        guard let current = entry, current.generation == generation else { return nil }
+        entry = nil
+        return current.runner
+      }
+      expired?.shutdown()
+    }
+  }
+
   private final class ACPSessionProcess: @unchecked Sendable {
     private let lock = NSLock()
     private let executable: String
     private let arguments: [String]
     private let directory: URL
     private let apiKey: String?
-    private let timeout: Int
     private var process: Process?
+    private var outPipe: Pipe?
+    private var inPipe: Pipe?
     private var finished = false
     private var failure: CLIFailure?
     private var pendingStdout = Data()
+    private var nextID: Int64 = 1
+    private var activeCallToken: UInt64 = 0
 
-    init(executable: String, arguments: [String], directory: URL, apiKey: String?, timeout: Int) {
+    init(executable: String, arguments: [String], directory: URL, apiKey: String?) {
       self.executable = executable
       self.arguments = arguments
       self.directory = directory
       self.apiKey = apiKey
-      self.timeout = timeout
     }
 
-    func exchange(prompt: String, model: String) throws -> String {
+    var isReusable: Bool {
+      lock.withLock {
+        guard !finished, failure == nil, let child = process else { return false }
+        return child.isRunning
+      }
+    }
+
+    func startAndAuthenticate(timeout: Int) throws {
       let child = Process()
-      let outPipe = Pipe()
+      let stdoutPipe = Pipe()
       let errPipe = Pipe()
-      let inPipe = Pipe()
-      guard fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
-        throw CLIFailure(code: "transport", message: "Could not configure ACP input pipe.")
+      let stdinPipe = Pipe()
+      guard fcntl(stdinPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+        throw ACPPrePromptFailure(
+          underlying: CLIFailure(code: "transport", message: "Could not configure ACP input pipe."))
       }
       child.executableURL = URL(fileURLWithPath: executable)
       child.arguments = arguments
@@ -1758,22 +1963,27 @@ public enum CopilotEventParser {
         env["GEMINI_API_KEY"] = apiKey
       }
       child.environment = env
-      child.standardOutput = outPipe
+      child.standardOutput = stdoutPipe
       child.standardError = errPipe
-      child.standardInput = inPipe
+      child.standardInput = stdinPipe
 
       lock.lock()
       if let failure {
         lock.unlock()
-        throw failure
+        throw ACPPrePromptFailure(underlying: failure)
       }
       process = child
+      outPipe = stdoutPipe
+      inPipe = stdinPipe
+      activeCallToken &+= 1
+      let token = activeCallToken
       do { try child.run() } catch {
         finished = true
         lock.unlock()
-        throw CLIFailure(
-          code: "transport",
-          message: "Could not launch Antigravity CLI: \(error.localizedDescription)")
+        throw ACPPrePromptFailure(
+          underlying: CLIFailure(
+            code: "transport",
+            message: "Could not launch Antigravity CLI: \(error.localizedDescription)"))
       }
       lock.unlock()
 
@@ -1781,66 +1991,89 @@ public enum CopilotEventParser {
         _ = try? errPipe.fileHandleForReading.readToEnd()
         try? errPipe.fileHandleForReading.close()
       }
-      DispatchQueue.global().asyncAfter(deadline: .now() + Double(timeout)) { [weak self] in
-        self?.stop(
-          CLIFailure(
-            code: "unavailable", message: "Antigravity ACP timed out.", retryable: true))
-      }
+      scheduleWatchdog(token: token, timeout: timeout)
+      defer { clearWatchdog(token: token) }
 
-      let reader = outPipe.fileHandleForReading
-      let writer = inPipe.fileHandleForWriting
-      defer {
-        try? writer.close()
-        try? reader.close()
-        if child.isRunning { child.terminate() }
-        child.waitUntilExit()
-        lock.lock()
-        finished = true
-        lock.unlock()
-      }
+      let reader = stdoutPipe.fileHandleForReading
+      let writer = stdinPipe.fileHandleForWriting
 
-      let initResult = try call(
-        id: 1, method: "initialize",
-        params: .object([
-          "protocolVersion": .integer(1),
-          "clientCapabilities": .object([
-            "fs": .object(["readTextFile": .bool(false), "writeTextFile": .bool(false)]),
-            "terminal": .bool(false),
+      do {
+        let initID = allocateID()
+        let initResult = try call(
+          id: initID, method: "initialize",
+          params: .object([
+            "protocolVersion": .integer(1),
+            "clientCapabilities": .object([
+              "fs": .object(["readTextFile": .bool(false), "writeTextFile": .bool(false)]),
+              "terminal": .bool(false),
+            ]),
+            "clientInfo": .object([
+              "name": .string("FoundationDesktop"), "version": .string("0.4.19"),
+            ]),
           ]),
-          "clientInfo": .object([
-            "name": .string("FoundationDesktop"), "version": .string("0.4.18"),
-          ]),
-        ]),
-        reader: reader, writer: writer, onNotify: nil)
-      guard initResult["protocolVersion"]?.integer == 1 else {
-        throw CLIFailure(
-          code: "prerequisite", message: "Antigravity returned an unsupported ACP version.")
-      }
-
-      var nextID: Int64 = 2
-      if let apiKey, !apiKey.isEmpty {
-        _ = try call(
-          id: nextID, method: "authenticate",
-          params: .object(["methodId": .string("gemini-api-key")]),
           reader: reader, writer: writer, onNotify: nil)
-        nextID += 1
-      }
+        guard initResult["protocolVersion"]?.integer == 1 else {
+          throw CLIFailure(
+            code: "prerequisite", message: "Antigravity returned an unsupported ACP version.")
+        }
 
-      let newSession = try call(
-        id: nextID, method: "session/new",
-        params: .object([
-          "cwd": .string(directory.path),
-          "mcpServers": .array([]),
-          "_meta": .object([
-            "disableBuiltInTools": .bool(true),
-            "disable_built_in_tools": .bool(true),
+        if let apiKey, !apiKey.isEmpty {
+          let authID = allocateID()
+          _ = try call(
+            id: authID, method: "authenticate",
+            params: .object(["methodId": .string("gemini-api-key")]),
+            reader: reader, writer: writer, onNotify: nil)
+        }
+      } catch let failure as CLIFailure {
+        throw ACPPrePromptFailure(underlying: failure)
+      } catch {
+        throw ACPPrePromptFailure(
+          underlying: CLIFailure(code: "provider-failed", message: error.localizedDescription))
+      }
+    }
+
+    func runSession(prompt: String, model: String, sessionDirectory: URL, timeout: Int) throws
+      -> String
+    {
+      let (reader, writer, token): (FileHandle, FileHandle, UInt64) = try lock.withLock {
+        if let failure { throw ACPPrePromptFailure(underlying: failure) }
+        guard !finished, let child = process, child.isRunning,
+          let outPipe, let inPipe
+        else {
+          throw ACPPrePromptFailure(
+            underlying: CLIFailure(code: "transport", message: "Antigravity ACP process exited."))
+        }
+        activeCallToken &+= 1
+        return (outPipe.fileHandleForReading, inPipe.fileHandleForWriting, activeCallToken)
+      }
+      scheduleWatchdog(token: token, timeout: timeout)
+      defer { clearWatchdog(token: token) }
+
+      let sessionID: String
+      let newSession: JSONValue
+      do {
+        let newID = allocateID()
+        newSession = try call(
+          id: newID, method: "session/new",
+          params: .object([
+            "cwd": .string(sessionDirectory.path),
+            "mcpServers": .array([]),
+            "_meta": .object([
+              "disableBuiltInTools": .bool(true),
+              "disable_built_in_tools": .bool(true),
+            ]),
           ]),
-        ]),
-        reader: reader, writer: writer, onNotify: nil)
-      nextID += 1
-      guard let sessionID = newSession["sessionId"]?.string, !sessionID.isEmpty else {
-        throw CLIFailure(
-          code: "provider-failed", message: "Antigravity omitted its ACP session identifier.")
+          reader: reader, writer: writer, onNotify: nil)
+        guard let sid = newSession["sessionId"]?.string, !sid.isEmpty else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Antigravity omitted its ACP session identifier.")
+        }
+        sessionID = sid
+      } catch let failure as CLIFailure {
+        throw ACPPrePromptFailure(underlying: failure)
+      } catch {
+        throw ACPPrePromptFailure(
+          underlying: CLIFailure(code: "provider-failed", message: error.localizedDescription))
       }
 
       if !model.isEmpty {
@@ -1851,18 +2084,19 @@ public enum CopilotEventParser {
         let resolvedModel =
           !availableIDs.contains(model) && availableIDs.contains(model + "-high")
           ? model + "-high" : model
+        let setModelID = allocateID()
         _ = try call(
-          id: nextID, method: "session/set_model",
+          id: setModelID, method: "session/set_model",
           params: .object(["sessionId": .string(sessionID), "modelId": .string(resolvedModel)]),
           reader: reader, writer: writer, onNotify: nil)
-        nextID += 1
       }
 
       var allCollected = ""
       var currentSegment = ""
       var fallbackToolMessage = ""
+      let promptID = allocateID()
       let promptResult = try call(
-        id: nextID, method: "session/prompt",
+        id: promptID, method: "session/prompt",
         params: .object([
           "sessionId": .string(sessionID),
           "prompt": .array([
@@ -1914,8 +2148,9 @@ public enum CopilotEventParser {
         throw CLIFailure(
           code: "provider-failed", message: "Antigravity turn did not finish cleanly.")
       }
+      let closeID = allocateID()
       _ = try call(
-        id: nextID + 1, method: "session/close",
+        id: closeID, method: "session/close",
         params: .object(["sessionId": .string(sessionID)]),
         reader: reader, writer: writer, onNotify: nil)
 
@@ -1941,6 +2176,55 @@ public enum CopilotEventParser {
         throw CLIFailure(code: "provider-failed", message: "Antigravity returned an empty reply.")
       }
       return trimmed
+    }
+
+    private func allocateID() -> Int64 {
+      lock.withLock {
+        let id = nextID
+        nextID &+= 1
+        return id
+      }
+    }
+
+    private func scheduleWatchdog(token: UInt64, timeout: Int) {
+      DispatchQueue.global().asyncAfter(deadline: .now() + Double(timeout)) { [weak self] in
+        guard let self else { return }
+        let shouldStop = self.lock.withLock {
+          !self.finished && self.failure == nil && self.activeCallToken == token
+        }
+        if shouldStop {
+          self.stop(
+            CLIFailure(code: "unavailable", message: "Antigravity ACP timed out.", retryable: true))
+        }
+      }
+    }
+
+    private func clearWatchdog(token: UInt64) {
+      lock.withLock {
+        if activeCallToken == token {
+          activeCallToken &+= 1
+        }
+      }
+    }
+
+    func shutdown() {
+      let (child, outH, inH): (Process?, FileHandle?, FileHandle?) = lock.withLock {
+        if finished { return (nil, nil, nil) }
+        finished = true
+        activeCallToken &+= 1
+        return (process, outPipe?.fileHandleForReading, inPipe?.fileHandleForWriting)
+      }
+      try? inH?.close()
+      try? outH?.close()
+      if let child {
+        if child.isRunning { child.terminate() }
+        DispatchQueue.global(qos: .utility).async {
+          child.waitUntilExit()
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+          if child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+        }
+      }
     }
 
     private func call(

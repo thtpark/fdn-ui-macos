@@ -822,6 +822,57 @@ final class FounderChatTests: XCTestCase {
         home: fakeHome, invocationDir: inv4, stateDir: customState.path, timeout: 15)
       XCTAssertEqual(
         try ChatStepEnvelope.parse(reply4).reply, "Recovered cleanly after rejected tool call")
+
+      // 5. Verify warm ACP runner reuses the booted process across multi-step turns (initialize once, multiple session/new).
+      let warmPidFile = fakeHome.appendingPathComponent("warm-pids.txt")
+      let warmServerScript = """
+        #!/usr/bin/env python3
+        import json, os, sys
+        with open(\(String(reflecting: warmPidFile.path)), "a") as fp:
+            fp.write(f"boot:{os.getpid()}\\n")
+        session_seq = 0
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            req = json.loads(raw)
+            mid = req["id"]
+            method = req["method"]
+            if method == "initialize":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+            elif method == "authenticate":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+            elif method == "session/new":
+                session_seq += 1
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": f"warm_sess_{session_seq}"}}), flush=True)
+            elif method == "session/prompt":
+                sid = req["params"]["sessionId"]
+                txt = json.dumps({"reply": f"Step from {sid} pid {os.getpid()}", "actions": [], "done": True})
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": txt}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+            elif method == "session/close":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+        """
+      try Data(warmServerScript.utf8).write(to: managedAgy)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: managedAgy.path)
+      let warmInvA = fakeHome.appendingPathComponent("inv_warm_a", isDirectory: true)
+      let warmInvB = fakeHome.appendingPathComponent("inv_warm_b", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: warmInvA, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      try FileManager.default.createDirectory(
+        at: warmInvB, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let warmOut1 = try await AntigravityACPClient.complete(
+        executable: managedAgy.path, prompt: "Step 1", model: "",
+        home: fakeHome, invocationDir: warmInvA, stateDir: customState.path, timeout: 15)
+      let warmOut2 = try await AntigravityACPClient.complete(
+        executable: managedAgy.path, prompt: "Step 2", model: "",
+        home: fakeHome, invocationDir: warmInvB, stateDir: customState.path, timeout: 15)
+      XCTAssertTrue(warmOut1.contains("warm_sess_1"), warmOut1)
+      XCTAssertTrue(warmOut2.contains("warm_sess_2"), warmOut2)
+      let bootLines = try String(contentsOf: warmPidFile, encoding: .utf8)
+        .split(whereSeparator: \.isNewline)
+      XCTAssertEqual(bootLines.count, 1, "Expected warm ACP runner to boot once across steps: \(bootLines)")
     }
   #endif
 }

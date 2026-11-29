@@ -466,7 +466,7 @@ struct ChatWorkspace: View {
     let turns = model.selectedChat?.turns ?? []
     return ScrollViewReader { proxy in
       ScrollView {
-        VStack(alignment: .leading, spacing: 20) {
+        LazyVStack(alignment: .leading, spacing: 20) {
           if turns.isEmpty {
             emptyConversationCard
           } else {

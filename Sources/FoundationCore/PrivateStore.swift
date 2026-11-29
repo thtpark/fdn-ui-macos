@@ -143,7 +143,10 @@ public actor PrivateStore {
     else {
       throw CLIFailure.invalid("Invalid chat conversation identifier.")
     }
-    try write(JSONEncoder().encode(conversation), name: "chat_\(conversation.id).json")
+    let compacted = ChatConversation.compactedForStorage(conversation)
+    try write(
+      JSONEncoder().encode(compacted), name: "chat_\(compacted.id).json",
+      maxBytes: 16 * 1024 * 1024)
   }
   public func chats(binding: IdentityBinding, settings: ConnectionSettings) throws
     -> [ChatConversation]
@@ -151,8 +154,15 @@ public actor PrivateStore {
     try ensureDirectory()
     return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
       .filter { $0.lastPathComponent.hasPrefix("chat_chat_") && $0.pathExtension == "json" }
-      .map { try JSONDecoder().decode(ChatConversation.self, from: read($0)) }
-      .filter { $0.binding == binding && $0.settings == settings }
+      .compactMap { url -> ChatConversation? in
+        guard let data = try? read(url, maxBytes: 16 * 1024 * 1024),
+          let decoded = try? JSONDecoder().decode(ChatConversation.self, from: data),
+          decoded.binding == binding && decoded.settings == settings
+        else {
+          return nil
+        }
+        return ChatConversation.compactedForStorage(decoded)
+      }
       .sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
   }
   public func deleteChat(id: String, binding: IdentityBinding, settings: ConnectionSettings) throws
@@ -167,7 +177,8 @@ public actor PrivateStore {
       if errno == ENOENT { return }
       throw fileError("Inspect saved chat")
     }
-    let existing = try JSONDecoder().decode(ChatConversation.self, from: read(url))
+    let existing = try JSONDecoder().decode(
+      ChatConversation.self, from: read(url, maxBytes: 16 * 1024 * 1024))
     guard existing.binding == binding, existing.settings == settings else {
       throw CLIFailure(
         code: "permission-denied", message: "Chat belongs to another identity or connection.")
@@ -208,14 +219,14 @@ public actor PrivateStore {
     #endif
   }
 
-  private func read(_ url: URL) throws -> Data {
+  private func read(_ url: URL, maxBytes: Int = 4 * 1024 * 1024) throws -> Data {
     let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
     guard fd >= 0 else { throw fileError("Open private record") }
     defer { close(fd) }
     var info = stat()
     guard fstat(fd, &info) == 0 else { throw fileError("Inspect private record") }
     guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(), info.st_mode & 0o777 == 0o600,
-      info.st_size <= 4 * 1024 * 1024
+      info.st_size <= Int64(maxBytes)
     else {
       throw CLIFailure(
         code: "permission-denied",
@@ -223,16 +234,16 @@ public actor PrivateStore {
     }
     let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
     guard let data = try handle.readToEnd() else { return Data() }
-    guard data.count <= 4 * 1024 * 1024 else {
-      throw CLIFailure.invalid("Private record exceeded 4 MiB.")
+    guard data.count <= maxBytes else {
+      throw CLIFailure.invalid("Private record exceeded \(maxBytes / (1024 * 1024)) MiB.")
     }
     return data
   }
 
-  private func write(_ data: Data, name: String) throws {
+  private func write(_ data: Data, name: String, maxBytes: Int = 4 * 1024 * 1024) throws {
     try ensureDirectory()
-    guard data.count <= 4 * 1024 * 1024 else {
-      throw CLIFailure.invalid("Private record exceeded 4 MiB.")
+    guard data.count <= maxBytes else {
+      throw CLIFailure.invalid("Private record exceeded \(maxBytes / (1024 * 1024)) MiB.")
     }
     let destination = root.appendingPathComponent(name)
     var info = stat()

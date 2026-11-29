@@ -450,7 +450,8 @@ public final class AppModel {
           ["copilot", "codex", "antigravity", "local"].contains(preferred)
         {
           selectedChatProvider = preferred
-          selectedChatModel = newActor.raw["preferences"]?["model"]?.string ?? ""
+          let rawPreferredModel = newActor.raw["preferences"]?["model"]?.string ?? ""
+          selectedChatModel = ChatConversation.preferredInteractiveModel(from: rawPreferredModel)
         }
       } else {
         chats = []
@@ -461,6 +462,11 @@ public final class AppModel {
       observingReady = true
       currentRoute = route()
       connecting = false
+      if newActor.founder && !preview && chatProviders.isEmpty {
+        Task { [weak self] in
+          await self?.refreshChatProviders()
+        }
+      }
       setResource(ReadQuery(.identity), response: identity)
       setResource(ReadQuery(.status), response: status)
       await loadDiagnosticCache()
@@ -2509,6 +2515,9 @@ extension AppModel {
   private func upsertChatInMemory(_ conversation: ChatConversation) {
     if let idx = chats.firstIndex(where: { $0.id == conversation.id }) {
       chats[idx] = conversation
+      if idx == 0, chats.count <= 1 || conversation.updatedAt > chats[1].updatedAt {
+        return
+      }
     } else {
       chats.insert(conversation, at: 0)
     }
@@ -2637,7 +2646,17 @@ extension AppModel {
     guard connected, let client, let binding, settings == connectedSettings else {
       throw CLIFailure.invalid("Connect first before executing chat writes.")
     }
-    let fresh = try await revalidate(client: client, original: binding)
+    let fresh: AgentSnapshot
+    if let observed = modeObservedAt,
+      Date().timeIntervalSince(observed) < 3.0,
+      let current = actor,
+      current.id == binding.agentID,
+      current.active
+    {
+      fresh = current
+    } else {
+      fresh = try await revalidate(client: client, original: binding)
+    }
     guard fresh.founder, fresh.active else {
       throw CLIFailure(
         code: "permission-denied", message: "Direct AI chat writes are Founder-only.")
@@ -2661,7 +2680,11 @@ extension AppModel {
   }
 
   func performFromChat(_ mutation: Mutation) async throws -> Proposal {
-    _ = try await requireChatWriteAuthority(for: mutation)
+    if modeObservedAt == nil {
+      _ = try await requireChatWriteAuthority(for: mutation)
+    } else {
+      _ = try await requireChatWriteAuthority(for: mutation)
+    }
     if mutation.kind == .commentEdit {
       let entry = try await readInChat(ReadQuery(.entry, id: mutation.target))
       chatCommentBasis = entry
