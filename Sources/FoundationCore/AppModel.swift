@@ -439,8 +439,9 @@ public final class AppModel {
         chats = (try? await privateStore.chats(binding: newBinding, settings: settings)) ?? []
         if selectedChatID == nil { selectedChatID = chats.first?.id }
         if let activeChat = chats.first(where: { $0.id == selectedChatID }),
-          ["copilot", "codex", "antigravity", "local", "openai", "anthropic", "gemini",
-            "openai-compatible"
+          [
+            "copilot", "codex", "antigravity", "local", "openai", "anthropic", "gemini",
+            "openai-compatible",
           ].contains(activeChat.provider)
         {
           selectedChatProvider = activeChat.provider
@@ -1436,6 +1437,12 @@ public final class AppModel {
           existing, client: client, binding: originalBinding)
       }
     }
+    if mutation.kind == .sharingOpen {
+      for existing in unresolved where existing.mutation == mutation {
+        await reconcileSharingOpenIfSettled(
+          existing, client: client, binding: originalBinding)
+      }
+    }
     guard
       !unresolved.contains(where: {
         $0.mutation == mutation || (draftKey != nil && $0.draftKey == draftKey)
@@ -1626,7 +1633,8 @@ public final class AppModel {
     let fresh = try await revalidate(client: client, original: binding)
     guard fresh.founder else {
       throw CLIFailure(
-        code: "permission-denied", message: "Only Founder may reconcile an agent addition proposal.")
+        code: "permission-denied", message: "Only Founder may reconcile an agent addition proposal."
+      )
     }
     let query = ReadQuery(.additionStatus, id: original.id)
     let response = try await client.query(query)
@@ -1679,6 +1687,41 @@ public final class AppModel {
       }
     } catch {
       // Preserve unresolved state on transport/unknown inspection errors.
+    }
+  }
+
+  private func reconcileSharingOpenIfSettled(
+    _ existing: Proposal, client: any AgentCLI, binding: IdentityBinding
+  ) async {
+    guard existing.binding == binding, existing.settings == settings,
+      existing.mutation.kind == .sharingOpen
+    else { return }
+    do {
+      let query = ReadQuery(.sharingStatus, id: existing.id)
+      let response = try await client.query(query)
+      try query.validate(response.data)
+      guard response.data["target_id"]?.string == existing.mutation.target,
+        ["closed", "expired", "denied", "revoked", "failed"].contains(
+          response.data["state"]?.string ?? "")
+      else { return }
+      var settled = existing
+      settled.state = .accepted
+      settled.result = response.data
+      settled.failure = nil
+      try await privateStore.save(settled)
+      proposals = try await privateStore.proposals(binding: binding)
+    } catch let fault as CLIFailure where fault.code == "not-found" {
+      var settled = existing
+      settled.state = .rejected
+      settled.failure = CLIFailure(
+        code: "prerequisite",
+        message: "Original sharing viewer operation never created a session.")
+      try? await privateStore.save(settled)
+      if let updated = try? await privateStore.proposals(binding: binding) {
+        proposals = updated
+      }
+    } catch {
+      // Preserve unresolved state when session closure is not yet verified.
     }
   }
 

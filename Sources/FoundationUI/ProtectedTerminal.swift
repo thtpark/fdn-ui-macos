@@ -57,7 +57,7 @@ struct SafeAdditionDiagnosticMatcher: Sendable {
           in: .whitespacesAndNewlines)
         let matchesPrefix = Self.allowedPrefixes.contains(where: { line.hasPrefix($0) })
         let matchesPermissionDenied = line.contains(": Permission denied (")
-        if (matchesPrefix || matchesPermissionDenied), line.count <= 320 {
+        if matchesPrefix || matchesPermissionDenied, line.count <= 320 {
           lastReason = line
         }
       } else {
@@ -184,13 +184,17 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     } onCancel: {
       Task { @MainActor in self.cancel() }
     }
-    try Task.checkCancellation()
+    if invocation.kind != .sharingOpen {
+      try Task.checkCancellation()
+    }
     let query = ReadQuery(
       invocation.kind == .agentAdd
         ? .additionStatus : (invocation.kind == .sharingOpen ? .sharingStatus : .assistanceStatus),
       id: invocation.operationID)
     let inspection = try Invocation(settings: invocation.settings, command: query.arguments())
-    let output = try await NativeProcessRunner().run(inspection, onLine: nil)
+    let output = try await Task.detached {
+      try await NativeProcessRunner().run(inspection, onLine: nil)
+    }.value
     let result = try CLIResponse.decode(output.stdout, exitStatus: output.exitStatus)
     try query.validate(result.data)
     if invocation.kind == .agentAdd {
@@ -201,7 +205,8 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
         let installed = result.data["installed"]?.boolean == true
         let enrolled = result.data["enrolled"]?.boolean == true
         let uncertain = result.data["uncertain_native_stage"]?.string ?? ""
-        if ["created", "inspected"].contains(stage) && !installed && !enrolled && uncertain.isEmpty {
+        if ["created", "inspected"].contains(stage) && !installed && !enrolled && uncertain.isEmpty
+        {
           if let reason = additionDiagnostic.lastReason {
             throw CLIFailure(
               code: "prerequisite",
@@ -318,7 +323,9 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
       throw CLIFailure.invalid("Invalid SSH port.")
     }
     let evidenceDir = statusData["evidence_directory"]?.string ?? ""
-    let knownHosts = evidenceDir.isEmpty ? "/dev/null" : (evidenceDir as NSString).appendingPathComponent("known_hosts")
+    let knownHosts =
+      evidenceDir.isEmpty
+      ? "/dev/null" : (evidenceDir as NSString).appendingPathComponent("known_hosts")
     let hasPinnedHostKey =
       !evidenceDir.isEmpty
       && ((try? FileManager.default.attributesOfItem(atPath: knownHosts)[.size] as? NSNumber)?
@@ -336,7 +343,9 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     ]
     if !draft.identityFile.isEmpty {
       sshArgs.append(
-        contentsOf: ["-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", draft.identityFile])
+        contentsOf: [
+          "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", draft.identityFile,
+        ])
     } else {
       sshArgs.append(
         contentsOf: [
@@ -517,7 +526,9 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     ]
     if !draft.identityFile.isEmpty {
       sshArgs.append(
-        contentsOf: ["-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", draft.identityFile]
+        contentsOf: [
+          "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", draft.identityFile,
+        ]
       )
     } else {
       sshArgs.append(
@@ -618,7 +629,8 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     guard !draft.viaFoundation else {
       throw CLIFailure(
         code: "prerequisite",
-        message: "Direct SSH is not configured for this worker; use Authorize & open sign-in terminal."
+        message:
+          "Direct SSH is not configured for this worker; use Authorize & open sign-in terminal."
       )
     }
     guard let port = Int(draft.port), (1...65535).contains(port) else {
@@ -645,7 +657,9 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     ]
     if !draft.identityFile.isEmpty {
       sshArgs.append(
-        contentsOf: ["-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", draft.identityFile]
+        contentsOf: [
+          "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", draft.identityFile,
+        ]
       )
     } else {
       sshArgs.append(

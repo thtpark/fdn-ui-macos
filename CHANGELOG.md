@@ -1,4 +1,11 @@
-# Foundation for macOS 0.4.21 (development)
+# Foundation for macOS 0.4.22 (development)
+
+- Update to Foundation `0.3.70`: pass `wsProtocols: ['binary']` in browser VNC
+  viewers so `@novnc/novnc` connects cleanly over the binary WebSocket relay on
+  macOS and iOS, and automatically reconcile settled closed `.sharingOpen`
+  proposals on sheet dismissal or reopen.
+
+## Foundation for macOS 0.4.21 (development)
 
 - Update to Foundation `0.3.69`: make Founder terminal (`tmux`) and screen (`vnc`)
   sharing permanent (`expires_at: 0`, no timed expiry) while keeping delegate

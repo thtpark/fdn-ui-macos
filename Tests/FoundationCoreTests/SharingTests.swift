@@ -25,6 +25,14 @@ private actor SharingFixtureCLI: AgentCLI {
     if query.kind == .sharing {
       return CLIResponse(data: selection, operationID: nil, warnings: [])
     }
+    if query.kind == .sharingStatus {
+      return CLIResponse(
+        data: .object([
+          "id": .string("session_settled"), "requester_id": .string(PreviewIDs.mira),
+          "target_id": .string(PreviewIDs.atlas), "mode": .string("vnc"),
+          "purpose": .string("sharing"), "state": .string("closed"), "expires_at": .integer(0),
+        ]), operationID: nil, warnings: [])
+    }
     let response = try await preview.query(query)
     if query.kind == .help {
       var help = try XCTUnwrap(response.data.object)
@@ -274,6 +282,40 @@ final class SharingTests: XCTestCase {
     XCTAssertEqual(operations, [original.id, changed.id])
     XCTAssertEqual(model.actor?.mode, "ai")
     XCTAssertFalse(model.writing)
+    await model.shutdown()
+  }
+
+  @MainActor
+  func testSettledClosedSharingOpenProposalReconcilesBeforeReopening() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationSharingReopen-\(UUID().uuidString)")
+    addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+    let client = SharingFixtureCLI()
+    try await client.enableAI()
+    let binding = try IdentityBinding(try await client.query(ReadQuery(.identity)).data)
+    let settings = ConnectionSettings(executable: "/preview-only")
+    let store = PrivateStore(root: directory)
+    let openVNC = Mutation(
+      .sharingOpen, target: PreviewIDs.atlas,
+      body: .object(["mode": .string("vnc"), "assets_dir": .string("/trusted/novnc")]))
+    var interrupted = Proposal(binding: binding, settings: settings, mutation: openVNC)
+    interrupted.state = .uncertain
+    try await store.save(interrupted)
+    let model = AppModel(settings: settings, privateStore: store, client: client)
+    model.setVisible(true)
+    await model.connect()
+    let reopened = try await model.perform(openVNC, notifyOnSuccess: false) { operation in
+      CLIResponse(
+        data: .object([
+          "id": .string("session_reopened"), "requester_id": .string(PreviewIDs.mira),
+          "target_id": .string(PreviewIDs.atlas), "mode": .string("vnc"),
+          "purpose": .string("sharing"), "state": .string("closed"), "expires_at": .integer(0),
+        ]), operationID: operation, warnings: [])
+    }
+    XCTAssertEqual(reopened.state, .accepted)
+    XCTAssertEqual(
+      model.proposals.first { $0.id == interrupted.id }?.state, .accepted,
+      "Closed sharing viewer proposal should settle automatically on reopen")
     await model.shutdown()
   }
 }
