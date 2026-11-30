@@ -1,4 +1,13 @@
-# Foundation for macOS 0.4.20 (development)
+# Foundation for macOS 0.4.21 (development)
+
+- Update to Foundation `0.3.69`: make Founder terminal (`tmux`) and screen (`vnc`)
+  sharing permanent (`expires_at: 0`, no timed expiry) while keeping delegate
+  approvals and views strictly time-limited (`1..86400` seconds), surface
+  permanent versus expiring sharing lifetimes in `SharingReview` and
+  `AssistanceWorkspace`, and permit closing Founder sharing sessions directly in
+  `ai` mode.
+
+## Foundation for macOS 0.4.20 (development)
 
 - Update to Foundation `0.3.68`: unify self-healing, self-improvement, and
   internal-tool workflows on priority-ordered tasks (`project_foundation` and

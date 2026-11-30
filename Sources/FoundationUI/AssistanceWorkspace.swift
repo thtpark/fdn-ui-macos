@@ -174,13 +174,23 @@ struct AssistanceWorkspace: View {
                   Text("\(session["mode"]?.string ?? "?") / \(session["state"]?.string ?? "?")")
                     .font(.caption)
                   if let expiry = session["expires_at"]?.integer {
-                    Text("Expires \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())")
-                      .font(.caption)
+                    Text(
+                      expiry > 0
+                        ? "Expires \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())"
+                        : ((session["grant_id"]?.string ?? "").isEmpty
+                          ? "Permanent (until closed or revoked)" : "Expired")
+                    )
+                    .font(.caption)
                   }
                 }
                 Spacer()
                 if session["requester_id"]?.string == model.actor?.id {
-                  Button("Close session...") { closing = session }.disabled(!model.manualAvailable)
+                  Button("Close session...") { closing = session }
+                    .disabled(
+                      !model.manualAvailable
+                        && !(model.actor?.founder == true
+                          && session["purpose"]?.string == "sharing")
+                    )
                 }
                 JSONInspector(value: session, title: "Session details")
               }

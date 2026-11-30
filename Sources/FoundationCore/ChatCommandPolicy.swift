@@ -265,7 +265,8 @@ public enum ChatCommandPolicy {
     let pair = "\(arguments[0]) \(arguments[1])"
     return [
       "agent mode", "agent diagnose", "agent reset", "agent repair", "agent restart",
-      "agent request-sign-in", "local-model init", "share select", "share approve", "share revoke",
+      "agent request-sign-in", "local-model init", "share request", "share select", "share approve",
+      "share revoke",
       "share input", "share release-input", "message read",
     ].contains(pair)
   }

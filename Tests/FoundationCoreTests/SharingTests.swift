@@ -113,6 +113,28 @@ final class SharingTests: XCTestCase {
     XCTAssertFalse(invocation.arguments.contains("--json"))
     XCTAssertEqual(
       Array(invocation.arguments.suffix(5)), ["share", "open", "agent_worker", "--mode", "tmux"])
+    XCTAssertFalse(invocation.arguments.contains("--ttl"))
+    XCTAssertFalse(invocation.arguments.contains("--grant"))
+    XCTAssertTrue(
+      ChatCommandPolicy.cliAllowsAIMode(arguments: ["share", "request", "agent_worker"]))
+    let closeSharing = Mutation(
+      .sessionClose, target: "session_sharing",
+      body: .object(["action": .string("close")]), revision: 2)
+    XCTAssertNoThrow(
+      try HumanWritePolicy.check(
+        closeSharing, actor: actor(mode: "ai"), binding: binding(),
+        basis: .object([
+          "id": .string("session_sharing"), "requester_id": .string("agent_founder"),
+          "purpose": .string("sharing"), "expires_at": .integer(0), "revision": .integer(2),
+        ])))
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        closeSharing, actor: actor(mode: "ai"), binding: binding(),
+        basis: .object([
+          "id": .string("session_terminal"), "requester_id": .string("agent_founder"),
+          "purpose": .string("terminal"), "expires_at": .integer(1_800_000_300),
+          "revision": .integer(2),
+        ])))
   }
 
   func testDelegateApprovalHasAnExplicitMaximum24HourLifetime() throws {

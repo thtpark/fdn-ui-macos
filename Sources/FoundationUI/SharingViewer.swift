@@ -27,7 +27,7 @@ struct SharingViewer: View {
         }
       }
       Text(
-        "View-only during execution. Input is accepted only after Founder requests it and the target acknowledges a task-safe handoff. Closing this viewer does not cancel the task."
+        "Permanent Founder view — view-only during execution. Input is accepted only after Founder requests it and the target acknowledges a task-safe handoff. Closing this viewer does not cancel the task."
       )
       .font(.caption).foregroundStyle(.secondary)
       if let failure { ErrorNotice(message: failure) }

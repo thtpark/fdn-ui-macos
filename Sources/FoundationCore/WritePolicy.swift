@@ -16,6 +16,8 @@ public enum HumanWritePolicy {
         || (mutation.isAgentControl && actor.founder)
         || (mutation.kind == .signInRequest && actor.founder)
         || (mutation.isSharing && actor.founder)
+        || (mutation.kind == .sessionClose && actor.founder
+          && basis?["purpose"]?.string == "sharing")
         || (mutation.isPause && actor.founder)
         || (mutation.kind == .cliCommand && actor.founder
           && ChatCommandPolicy.cliAllowsAIMode(

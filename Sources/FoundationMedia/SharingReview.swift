@@ -38,7 +38,7 @@ public struct SharingReview: View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Live terminal & screen sharing").font(.headline)
       Text(
-        "Founder viewing does not occupy execution. All bytes pass through Foundation; no agent-to-agent connection is used."
+        "Founder viewing is permanent (no timed expiry) and does not occupy execution. All bytes pass through Foundation; no agent-to-agent connection is used."
       )
       .font(.caption).foregroundStyle(.secondary)
       if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
@@ -122,6 +122,14 @@ public struct SharingReview: View {
               "\(model.name(for: session["requester_id"]?.string)) / \(session["mode"]?.string ?? "") / \(session.id ?? "")"
             )
             .font(.caption).textSelection(.enabled)
+            if let expiry = session["expires_at"]?.integer {
+              Text(
+                expiry > 0
+                  ? "Expires \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())"
+                  : ((session["grant_id"]?.string ?? "").isEmpty ? "Permanent" : "Expired")
+              )
+              .font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
               Text(
                 session["input_granted"]?.boolean == true
