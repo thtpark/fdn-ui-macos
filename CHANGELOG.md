@@ -1,4 +1,12 @@
-# Foundation for macOS 0.4.24 (development)
+# Foundation for macOS 0.4.25 (development)
+
+- Update to Foundation `0.3.73`: surface blocked/paused room members with a
+  warning banner and one-click **Inspect...** link in **Messages** rooms, show
+  server health alerts and automatic agent recovery reports alongside protected
+  handoffs, and pair with `0.3.73` worker self-healing and actionable room/
+  handoff diagnostics.
+
+## Foundation for macOS 0.4.24 (development)
 
 - Update to Foundation `0.3.72`: add a live working-agent activity banner and
   header status indicator in **Messages** rooms, include rough time-estimate

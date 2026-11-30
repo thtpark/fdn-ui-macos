@@ -126,7 +126,9 @@ struct MessagesWorkspace: View {
   private var protectedHandoffs: [JSONValue] {
     model.resource(ReadQuery(.inbox)).items.filter { msg in
       let kind = msg["kind"]?.string ?? ""
-      return ["authentication", "authentication-refresh", "permission", "session"].contains(kind)
+      let origin = msg["origin"]?.string ?? ""
+      return ["authentication", "authentication-refresh", "permission", "session", "health"]
+        .contains(kind) || (origin == "service" && kind == "direct")
     }
   }
 
@@ -145,7 +147,7 @@ struct MessagesWorkspace: View {
       }
 
       if !protectedHandoffs.isEmpty {
-        DisclosureGroup("Protected agent handoffs (\(protectedHandoffs.count))") {
+        DisclosureGroup("Agent alerts & handoffs (\(protectedHandoffs.count))") {
           VStack(alignment: .leading, spacing: 10) {
             ForEach(protectedHandoffs, id: \.id) { handoff in
               ConversationMessageView(model: model, message: handoff)
@@ -373,6 +375,7 @@ struct MessagesWorkspace: View {
         }
         if let room {
           let active = workingRoomMembers(room)
+          let blocked = blockedRoomMembers(room)
           if let first = active.first {
             HStack(spacing: 6) {
               Circle().fill(Color.green).frame(width: 6, height: 6)
@@ -385,6 +388,20 @@ struct MessagesWorkspace: View {
               )
               .font(.caption)
               .foregroundStyle(.secondary)
+              .lineLimit(1)
+            }
+          } else if let firstBlocked = blocked.first {
+            HStack(spacing: 6) {
+              Circle().fill(Color.orange).frame(width: 6, height: 6)
+              Text(
+                room.kind == "direct"
+                  ? firstBlocked.status
+                  : (blocked.count == 1
+                    ? "\(firstBlocked.name): \(firstBlocked.status)"
+                    : "\(firstBlocked.name) +\(blocked.count - 1): \(firstBlocked.status)")
+              )
+              .font(.caption)
+              .foregroundStyle(.orange)
               .lineLimit(1)
             }
           } else if room.kind == "direct",
@@ -465,10 +482,31 @@ struct MessagesWorkspace: View {
     }
   }
 
+  private func blockedRoomMembers(_ room: RoomRecord?) -> [(
+    id: String, name: String, status: String
+  )] {
+    guard let room else { return [] }
+    let selfID = model.actor?.id
+    return room.memberIDs.compactMap { memberID in
+      guard memberID != selfID,
+        let agent = model.agents.first(where: { $0.id == memberID }),
+        let status = agent["status"]?.object,
+        status["stale"]?.boolean != true,
+        let state = status["state"]?.string,
+        state == "blocked" || (room.kind == "direct" && state == "paused"),
+        let text = status["text"]?.string, !text.isEmpty
+      else {
+        return nil
+      }
+      return (memberID, model.name(for: memberID), text)
+    }
+  }
+
   @ViewBuilder
   private func composerBar(roomID: String) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       let activeWorkers = workingRoomMembers(selectedRoom)
+      let blockedWorkers = blockedRoomMembers(selectedRoom)
       if !activeWorkers.isEmpty {
         HStack(spacing: 8) {
           ProgressView()
@@ -487,6 +525,33 @@ struct MessagesWorkspace: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(Color.foundationAccent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+      }
+      if !blockedWorkers.isEmpty {
+        HStack(spacing: 8) {
+          Image(systemName: "exclamationmark.triangle.fill")
+            .foregroundStyle(.orange)
+            .font(.caption)
+          Text(
+            blockedWorkers.map {
+              selectedRoom?.kind == "direct"
+                ? "\($0.name) — \($0.status)" : "\($0.name): \($0.status)"
+            }.joined(separator: " · ")
+          )
+          .font(.caption)
+          .foregroundStyle(.primary)
+          .lineLimit(1)
+          Spacer(minLength: 0)
+          if let first = blockedWorkers.first {
+            Button("Inspect...") {
+              model.selectedAgentID = first.id
+              model.section = .agents
+            }
+            .controlSize(.mini)
+          }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
       }
       if let composerError {
         ErrorNotice(message: composerError)
