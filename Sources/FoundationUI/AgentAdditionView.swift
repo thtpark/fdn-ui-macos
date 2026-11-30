@@ -331,8 +331,8 @@ struct AgentAdditionView: View {
       let candidateDraft = AgentAdditionDraft.from(mutation: candidate.mutation)
       guard candidateDraft.host == draft.host, candidateDraft.user == draft.user,
         let status = pendingAdditionStatus[candidate.id] ?? candidate.result,
-        (status["installed"]?.boolean == true
-          || !(status["uncertain_native_stage"]?.string ?? "").isEmpty),
+        status["installed"]?.boolean == true
+          || !(status["uncertain_native_stage"]?.string ?? "").isEmpty,
         AppModel.isUnenrolledAdditionAttempt(status)
       else { continue }
       return (candidate, status)
@@ -357,7 +357,8 @@ struct AgentAdditionView: View {
       terminal.erase()
       result = nil
       started = false
-      model.showSuccess("Removed aborted ~/.foundation on \(draft.host). Ready to install & enroll.")
+      model.showSuccess(
+        "Removed aborted ~/.foundation on \(draft.host). Ready to install & enroll.")
     } catch is CancellationError {
     } catch {
       failure = error.localizedDescription
@@ -392,7 +393,8 @@ struct AgentAdditionView: View {
       terminal.erase()
       result = nil
       started = false
-      model.showSuccess("Cleaned up aborted ~/.foundation on \(draft.host). Ready to install & enroll.")
+      model.showSuccess(
+        "Cleaned up aborted ~/.foundation on \(draft.host). Ready to install & enroll.")
     } catch is CancellationError {
     } catch {
       failure = error.localizedDescription

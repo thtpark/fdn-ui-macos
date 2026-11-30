@@ -107,7 +107,8 @@ final class AdministrationViewTests: XCTestCase {
     let originalCols = emulator.cols
     let originalRows = emulator.rows
     session.terminal.dataReceived(
-      slice: Array("\u{1B}[?1049h\u{1B}[H1) Key\r\n2) OAuth\r\n3) Clear\r\nSelect an option: ".utf8)[...])
+      slice: Array(
+        "\u{1B}[?1049h\u{1B}[H1) Key\r\n2) OAuth\r\n3) Clear\r\nSelect an option: ".utf8)[...])
 
     for size in [NSSize(width: 20, height: 20), NSSize(width: 720, height: 72)] {
       viewport.setFrameSize(size)
@@ -175,7 +176,8 @@ final class AdministrationViewTests: XCTestCase {
     XCTAssertNil(matcher.lastReason)
     matcher.receive(
       Array(
-        "Error: /Users/macagent/.foundation already exists on target; clean up first.\r\n".utf8)[...])
+        "Error: /Users/macagent/.foundation already exists on target; clean up first.\r\n".utf8)[
+          ...])
     XCTAssertEqual(
       matcher.lastReason,
       "Error: /Users/macagent/.foundation already exists on target; clean up first.")
@@ -192,7 +194,10 @@ final class AdministrationViewTests: XCTestCase {
       includeSSHAgent: false)
     XCTAssertTrue(env.contains("HOME=/Users/test"))
     XCTAssertTrue(env.contains("TERM=xterm-256color"))
-    XCTAssertFalse(env.contains { $0.contains("ASKPASS") || $0.hasPrefix("DISPLAY=") || $0.hasPrefix("SSH_AUTH_SOCK=") })
+    XCTAssertFalse(
+      env.contains {
+        $0.contains("ASKPASS") || $0.hasPrefix("DISPLAY=") || $0.hasPrefix("SSH_AUTH_SOCK=")
+      })
 
     let executable = directory.appendingPathComponent("fixture-cli-fail")
     let script = """

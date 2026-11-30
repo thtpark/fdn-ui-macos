@@ -252,7 +252,7 @@ public struct FileUploadPanel: View {
   @State private var importing = false
   @State private var transfer = false
   @State private var recipient = ""
-  @State private var remove = true
+  @State private var remove = false
   @State private var failure: String?
   @State private var uploading = false
 
@@ -279,8 +279,8 @@ public struct FileUploadPanel: View {
       }
       Text(
         allowsTransfers
-          ? "Up to 1 GiB. Uploads are private until shared."
-          : "Up to 1 GiB. Uploading does not send the attachment. For auto-delete, use a standalone transfer in Files & transfers."
+          ? "Up to 1 GiB. Uploads stay in Files and remain private until shared."
+          : "Up to 1 GiB. Uploading does not send the attachment. Manage shared files anytime in Files."
       )
       .font(.caption).foregroundStyle(.secondary)
       Button(
@@ -344,7 +344,10 @@ public struct AttachmentPicker: View {
   }
   private var available: [JSONValue] {
     knownFiles.filter {
-      $0["state"]?.string == "ready" && (!teamOnly || $0["team_readable"]?.boolean == true)
+      SharedFileItem.isUserSharedFile($0) && $0["state"]?.string == "ready"
+        && (!teamOnly || $0["team_readable"]?.boolean == true)
+    }.sorted {
+      ($0["created_at"]?.integer ?? 0) > ($1["created_at"]?.integer ?? 0)
     }
   }
 

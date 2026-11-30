@@ -1,4 +1,15 @@
-# Foundation for macOS 0.4.22 (development)
+# Foundation for macOS 0.4.23 (development)
+
+- Update to Foundation `0.3.71`: redesign the **Files** menu as a 3-pane Finder
+  explorer (Locations & File Types sidebar, Icons grid and sortable multi-column
+  List views, drag-and-drop upload, and collapsible Preview & Information
+  inspector), scope shared files exclusively to the Files menu (excluding
+  internal `registry_id` custody bundles and `"file"` publications), add
+  one-step sharing to 1:1/room chats, agent grants, team publication, and
+  `@file` reference copy, and add a **Choose from Shared Files** picker in
+  Messages and AI Chat.
+
+## Foundation for macOS 0.4.22 (development)
 
 - Update to Foundation `0.3.70`: pass `wsProtocols: ['binary']` in browser VNC
   viewers so `@novnc/novnc` connects cleanly over the binary WebSocket relay on

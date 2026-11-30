@@ -108,13 +108,14 @@ final class EntityLinkTests: XCTestCase {
     for (prefix, section) in [
       ("agent", WorkspaceSection.agents), ("project", .projects), ("task", .tasks),
       ("note_agent", .notes), ("run", .reference), ("comment", .reference),
-      ("worklog", .reference), ("file", .reference), ("publication", .reference),
+      ("worklog", .reference), ("file", .files), ("publication", .reference),
     ] {
       let reference = try XCTUnwrap(
         EntityReference(id: "\(prefix)_11111111111111111111111111111111"))
       model.openReference(reference)
       XCTAssertEqual(model.section, section, prefix)
       if section == .reference { XCTAssertEqual(model.selectedReference, reference) }
+      if section == .files { XCTAssertEqual(model.selectedFileID, reference.id) }
     }
   }
 

@@ -607,17 +607,19 @@ final class FounderChatTests: XCTestCase {
     // Verify automatic compaction keeps prompt within smaller custom budgets without throwing,
     // while STILL preserving RECENT_CHAT_HISTORY_JSON (including Turn 0 origin request) and recent step details!
     var multiTurnConversation = conversation
-    multiTurnConversation.turns = [
-      ChatTurn(
-        userPrompt: "Add a new agent called MacAgent at 192.168.86.37 (user macagent)",
-        provider: "antigravity", model: "gemini-4-neon-xhigh", state: .failed)
-    ] + (1...9).map { idx in
-      var t = ChatTurn(
-        userPrompt: "Try again #\(idx)",
-        provider: "antigravity", model: "gemini-4-neon-xhigh", state: .completed)
-      t.assistantReply = "Attempt #\(idx) note"
-      return t
-    }
+    multiTurnConversation.turns =
+      [
+        ChatTurn(
+          userPrompt: "Add a new agent called MacAgent at 192.168.86.37 (user macagent)",
+          provider: "antigravity", model: "gemini-4-neon-xhigh", state: .failed)
+      ]
+      + (1...9).map { idx in
+        var t = ChatTurn(
+          userPrompt: "Try again #\(idx)",
+          provider: "antigravity", model: "gemini-4-neon-xhigh", state: .completed)
+        t.assistantReply = "Attempt #\(idx) note"
+        return t
+      }
     var richObservations = observations
     richObservations.append(
       .object([
@@ -873,7 +875,8 @@ final class FounderChatTests: XCTestCase {
       XCTAssertTrue(warmOut2.contains("warm_sess_2"), warmOut2)
       let bootLines = try String(contentsOf: warmPidFile, encoding: .utf8)
         .split(whereSeparator: \.isNewline)
-      XCTAssertEqual(bootLines.count, 1, "Expected warm ACP runner to boot once across steps: \(bootLines)")
+      XCTAssertEqual(
+        bootLines.count, 1, "Expected warm ACP runner to boot once across steps: \(bootLines)")
     }
   #endif
 }

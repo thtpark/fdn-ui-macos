@@ -212,7 +212,7 @@ public struct WorkspaceView: View {
     case .tasks: TaskWorkspace(model: model)
     case .messages: MessagesWorkspace(model: model)
     case .notes: NotesWorkspace(model: model)
-    case .files: SharedLibraryWorkspace(model: model, files: true)
+    case .files: FilesWorkspace(model: model)
     case .publications: SharedLibraryWorkspace(model: model, files: false)
     case .reference:
       if let reference = model.selectedReference {

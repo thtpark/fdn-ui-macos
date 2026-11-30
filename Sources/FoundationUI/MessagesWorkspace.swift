@@ -14,6 +14,7 @@ struct MessagesWorkspace: View {
   @State private var attachedFiles: [FileAttachment] = []
   @State private var uploadingFile = false
   @State private var importingFile = false
+  @State private var showingSharedFilePicker = false
   @State private var composerError: String?
   @State private var highlightedMessageID: String?
   @FocusState private var composerFocused: Bool
@@ -74,6 +75,16 @@ struct MessagesWorkspace: View {
     .sheet(isPresented: $showingRoomSettings) {
       if let room = selectedRoom {
         RoomMembersSheet(model: model, room: room, isPresented: $showingRoomSettings)
+      }
+    }
+    .sheet(isPresented: $showingSharedFilePicker) {
+      SharedFilePickerSheet(model: model, room: selectedRoom) { picked in
+        for item in picked {
+          if let att = item.attachment, !attachedFiles.contains(where: { $0.id == att.id }) {
+            attachedFiles.append(att)
+          }
+        }
+        composerFocused = true
       }
     }
     .fileImporter(
@@ -500,8 +511,17 @@ struct MessagesWorkspace: View {
       }
 
       HStack(alignment: .bottom, spacing: 10) {
-        Button {
-          importingFile = true
+        Menu {
+          Button {
+            importingFile = true
+          } label: {
+            Label("Upload from Mac...", systemImage: "arrow.up.doc")
+          }
+          Button {
+            showingSharedFilePicker = true
+          } label: {
+            Label("Choose from Shared Files...", systemImage: "folder.badge.person.crop")
+          }
         } label: {
           if uploadingFile {
             ProgressView().controlSize(.small)
@@ -510,8 +530,9 @@ struct MessagesWorkspace: View {
               .font(.title3)
           }
         }
-        .buttonStyle(.plain)
-        .help("Attach image, video, or file")
+        .menuStyle(.borderlessButton)
+        .frame(width: 26)
+        .help("Upload a file or attach from Shared Files")
         .disabled(!model.manualAvailable || model.writing || uploadingFile || model.preview)
         .accessibilityIdentifier("attach-file-button")
 

@@ -92,8 +92,8 @@ public enum FounderChatPrompt {
       (4, 1_500, 2_500, 4),
       (0, 0, 0, 0),
     ]
-    let observationProfiles:
-      [(recentItems: Int, recentBytes: Int, midItems: Int, midBytes: Int)] = [
+    let observationProfiles: [(recentItems: Int, recentBytes: Int, midItems: Int, midBytes: Int)] =
+      [
         (250, 65_536, 120, 24_576),
         (160, 32_768, 80, 12_288),
         (100, 16_384, 50, 6_144),
@@ -466,7 +466,7 @@ enum FounderChatEngine {
               }
               onUpdate(turn)
 
-              var batchExecuted = Array<ExecutedStep?>(repeating: nil, count: batchSlice.count)
+              var batchExecuted = [ExecutedStep?](repeating: nil, count: batchSlice.count)
               var intraStepSeen: [String: Int] = [:]
               var indicesToRun: [(Int, ChatAction, ChatActionRecord)] = []
               for (offset, item) in batchSlice.enumerated() {
@@ -541,7 +541,7 @@ enum FounderChatEngine {
 
           let executed: ExecutedStep
           let isShellOrCLI = ["shell", "command", "bash", "cli"].contains(normalize(action.type))
-          if (isShellOrCLI || hasShellOrCLI),
+          if isShellOrCLI || hasShellOrCLI,
             let sig = Self.idempotentReadOnlySignature(action),
             let priorStep = seenReadOnlyCommands[sig]
           {
@@ -1461,7 +1461,7 @@ enum FounderChatEngine {
       return match
     }
     switch key {
-    case "filestransfers", "transfers": return .files
+    case "filestransfers", "transfers", "sharedfiles": return .files
     case "diaries", "skills", "ideas", "diariesskillsideas": return .publications
     case "activitymentions", "mentions": return .activity
     case "localknowledge": return .knowledge

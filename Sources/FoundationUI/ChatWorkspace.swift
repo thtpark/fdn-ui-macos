@@ -9,6 +9,7 @@ struct ChatWorkspace: View {
   @State private var promptText = ""
   @State private var pendingDeleteID: String?
   @State private var showingProviderBrowser = false
+  @State private var showingSharedFilePicker = false
   @State private var providerTerminalRequest: LocalProviderTerminalRequest?
   @State private var composerFocused = false
   @AppStorage("foundation.chat.composerHeight") private var customComposerHeight: Double = 0
@@ -104,8 +105,31 @@ struct ChatWorkspace: View {
         .sheet(isPresented: $showingProviderBrowser) {
           LocalProviderBrowserSheet(model: model)
         }
+        .sheet(isPresented: $showingSharedFilePicker) {
+          SharedFilePickerSheet(
+            model: model,
+            room: nil,
+            allowMultiple: true,
+            title: "Reference Shared Files",
+            confirmTitle: "Insert"
+          ) { picked in
+            let tokens = picked.map(\.referenceToken).joined(separator: " ")
+            if promptText.isEmpty || promptText.hasSuffix(" ") || promptText.hasSuffix("\n") {
+              promptText += tokens + " "
+            } else {
+              promptText += " " + tokens + " "
+            }
+            composerFocused = true
+          }
+        }
         .sheet(item: $providerTerminalRequest) { req in
           LocalProviderTerminalSheet(model: model, request: req)
+        }
+        .onAppear {
+          consumePendingDraftInsertion()
+        }
+        .onChange(of: model.pendingChatDraftInsertion) { _, _ in
+          consumePendingDraftInsertion()
         }
       }
     }
@@ -590,6 +614,16 @@ struct ChatWorkspace: View {
         )
 
         HStack(spacing: 12) {
+          Button {
+            showingSharedFilePicker = true
+          } label: {
+            Label("Reference file", systemImage: "folder.badge.person.crop")
+          }
+          .buttonStyle(.borderless)
+          .font(.caption)
+          .disabled(model.chatBusy)
+          .help("Insert an @file reference from Shared Files")
+
           Text(
             "Enter to send · Shift+Enter for new line · Drag top divider up/down to resize"
           )
@@ -632,6 +666,17 @@ struct ChatWorkspace: View {
     }
     .background(.bar)
     .accessibilityElement(children: .contain)
+  }
+
+  private func consumePendingDraftInsertion() {
+    guard let token = model.pendingChatDraftInsertion, !token.isEmpty else { return }
+    model.pendingChatDraftInsertion = nil
+    if promptText.isEmpty || promptText.hasSuffix(" ") || promptText.hasSuffix("\n") {
+      promptText += token + " "
+    } else {
+      promptText += " " + token + " "
+    }
+    composerFocused = true
   }
 
   private func submitPrompt() {

@@ -1540,7 +1540,9 @@ public enum CopilotEventParser {
       let oauthSourceDir: URL? =
         apiKey == nil ? resolveAntigravityOAuthDir(home: home, stateDir: resolvedStateDir) : nil
       let authKeyMaterial =
-        apiKey.map { "apikey:" + SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined() }
+        apiKey.map {
+          "apikey:" + SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
         ?? ("oauth:" + (oauthSourceDir?.standardizedFileURL.path ?? ""))
       let identityDigest = String(
         SHA256.hash(data: Data("\(executable)|\(authKeyMaterial)".utf8))
@@ -1683,7 +1685,8 @@ public enum CopilotEventParser {
     private static func fileStatSignature(_ path: String) -> String {
       var st = stat()
       guard Darwin.lstat(path, &st) == 0 else { return "missing" }
-      return "\(st.st_dev):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)"
+      return
+        "\(st.st_dev):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)"
     }
 
     static func effectiveStateDir(stateDir: String, executable: String) -> URL? {
@@ -1824,7 +1827,8 @@ public enum CopilotEventParser {
       _ = Darwin.fsync(fd)
       Darwin.close(fd)
       if written == refreshed.count {
-        _ = Darwin.rename(tmp.path, sourceDir.appendingPathComponent("antigravity-oauth-token").path)
+        _ = Darwin.rename(
+          tmp.path, sourceDir.appendingPathComponent("antigravity-oauth-token").path)
       } else {
         try? FileManager.default.removeItem(at: tmp)
       }
@@ -2125,7 +2129,8 @@ public enum CopilotEventParser {
           {
             throw CLIFailure(
               code: "provider-failed",
-              message: "Antigravity executed an unauthorized \(toolKind) tool in a text-only chat turn."
+              message:
+                "Antigravity executed an unauthorized \(toolKind) tool in a text-only chat turn."
             )
           }
           if let msg = update["rawInput"]?["message"]?.string?

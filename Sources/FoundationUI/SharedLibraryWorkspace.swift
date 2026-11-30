@@ -16,7 +16,7 @@ struct SharedLibraryWorkspace: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
-        PageHeading(title: files ? "Files & transfers" : "Diaries, skills & ideas") {
+        PageHeading(title: files ? "Files" : "Diaries, skills & ideas") {
           if !files {
             ManualButton(
               title: "New publication", symbol: "plus", model: model,
@@ -27,7 +27,7 @@ struct SharedLibraryWorkspace: View {
           if !files {
             Picker("Kind", selection: $kind) {
               Text("All kinds").tag("")
-              ForEach(["file", "diary", "skill", "idea"], id: \.self) {
+              ForEach(["diary", "skill", "idea"], id: \.self) {
                 Text($0.capitalized).tag($0)
               }
             }.frame(maxWidth: 240)
@@ -64,7 +64,10 @@ struct SharedLibraryWorkspace: View {
           }
         }
         ResourceContent(state: model.resource(query)) { _ in
-          ForEach(model.resource(query).items, id: \.id) { item in
+          let visibleItems = model.resource(query).items.filter { item in
+            files ? SharedFileItem.isUserSharedFile(item) : (item["kind"]?.string != "file")
+          }
+          ForEach(visibleItems, id: \.id) { item in
             WorkspaceCard {
               if files {
                 Text(item["name"]?.string ?? "File").font(.headline)
@@ -99,7 +102,10 @@ struct SharedLibraryWorkspace: View {
               }
             }
           }
-          if model.resource(query).items.isEmpty {
+          if (files
+            ? model.resource(query).items.filter(SharedFileItem.isUserSharedFile)
+            : model.resource(query).items.filter { $0["kind"]?.string != "file" }).isEmpty
+          {
             Text(
               files
                 ? "No visible files in this page."

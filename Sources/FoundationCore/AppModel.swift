@@ -17,7 +17,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     case .projects: "Projects"
     case .agents: "Agents"
     case .notes: "Notes"
-    case .files: "Files & transfers"
+    case .files: "Files"
     case .publications: "Diaries, skills & ideas"
     case .reference: "Linked record"
     case .activity: "Activity & mentions"
@@ -40,7 +40,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     case .projects: "folder"
     case .agents: "person.2"
     case .notes: "note.text"
-    case .files: "paperclip"
+    case .files: "folder.badge.person.crop"
     case .publications: "square.and.pencil"
     case .reference: "link"
     case .activity: "at"
@@ -151,6 +151,8 @@ public final class AppModel {
   public var selectedMessageID: String? { didSet { navigationChanged() } }
   public var selectedAgentID: String? { didSet { navigationChanged() } }
   public var selectedProjectID: String? { didSet { navigationChanged() } }
+  public var selectedFileID: String? { didSet { navigationChanged() } }
+  public var pendingChatDraftInsertion: String?
   public var selectedReference: EntityReference? { didSet { navigationChanged() } }
   public var selectedDiagnosticsAgentID: String? { didSet { navigationChanged() } }
   public var pendingAgentControl: Mutation.Kind?
@@ -362,6 +364,9 @@ public final class AppModel {
     case .room:
       selectedRoomID = reference.id
       section = .messages
+    case .file:
+      selectedFileID = reference.id
+      section = .files
     case .roomMessage:
       selectedMessageID = reference.id
       if let cached = resource(ReadQuery(.roomMessage, id: reference.id)).value,
@@ -548,6 +553,8 @@ public final class AppModel {
     attemptedRoomReadIDs.removeAll()
     selectedAgentID = nil
     selectedProjectID = nil
+    selectedFileID = nil
+    pendingChatDraftInsertion = nil
     selectedReference = nil
     watchError = nil
     previousRoutes.removeAll()
@@ -780,6 +787,56 @@ public final class AppModel {
     section = .messages
   }
 
+  public func sendFileToRoom(
+    _ file: SharedFileItem, roomID: String, message: String = "", navigate: Bool = false
+  ) async throws {
+    var text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let attachment = file.attachment, attachment.inlineImage || attachment.inlineVideo {
+      if !text.contains("foundation-file://\(file.id)") {
+        text = text.isEmpty ? attachment.markdown : text + "\n\n" + attachment.markdown
+      }
+    }
+    let payload: [String: JSONValue] = [
+      "body": .string(text),
+      "origin": .string("human"),
+      "response_requested": .bool(!message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+      "attachment_ids": .array([.string(file.id)]),
+    ]
+    _ = try await perform(
+      Mutation(.roomSend, target: roomID, body: .object(payload)),
+      notifyOnSuccess: !navigate)
+    if navigate {
+      selectedRoomID = roomID
+      section = .messages
+    } else {
+      showSuccess("Shared \(file.name) in room.")
+    }
+  }
+
+  public func sendFileToDirectAgent(
+    _ file: SharedFileItem, peerID: String, message: String = "", navigate: Bool = false
+  ) async throws -> RoomRecord {
+    let proposal = try await perform(
+      Mutation(
+        .roomCreate,
+        body: .object([
+          "kind": .string("direct"),
+          "member_ids": .array([.string(peerID)]),
+        ])),
+      notifyOnSuccess: false)
+    guard let raw = proposal.result else {
+      throw CLIFailure.protocolError("Room creation omitted its room record.")
+    }
+    let room = try RoomRecord(raw)
+    try await sendFileToRoom(file, roomID: room.id, message: message, navigate: navigate)
+    return room
+  }
+
+  public func referenceFileInChat(_ file: SharedFileItem) {
+    pendingChatDraftInsertion = file.referenceToken
+    section = .chat
+  }
+
   public func refreshOverview() async {
     guard let id = actor?.id else { return }
     for query in [
@@ -826,7 +883,9 @@ public final class AppModel {
         await load(
           ReadQuery(.note, id: noteScope == "company" ? "" : noteTarget, scope: noteScope))
       }
-    case .files: await load(ReadQuery(.files))
+    case .files:
+      await load(ReadQuery(.files))
+      if let selectedFileID { await load(ReadQuery(.file, id: selectedFileID)) }
     case .publications: await load(ReadQuery(.publications))
     default: break
     }
@@ -890,7 +949,7 @@ public final class AppModel {
       section: section, chat: selectedChatID, task: selectedTaskID, room: selectedRoomID,
       message: selectedMessageID,
       agent: selectedAgentID,
-      project: selectedProjectID, reference: selectedReference,
+      project: selectedProjectID, file: selectedFileID, reference: selectedReference,
       diagnostics: selectedDiagnosticsAgentID, noteScope: noteScope,
       noteTarget: noteTarget,
       taskFilters: taskFilters,
@@ -913,7 +972,8 @@ public final class AppModel {
         currentRoute.section != next.section || currentRoute.chat != next.chat
         || currentRoute.task != next.task || currentRoute.room != next.room
         || currentRoute.message != next.message || currentRoute.agent != next.agent
-        || currentRoute.project != next.project || currentRoute.noteScope != next.noteScope
+        || currentRoute.project != next.project || currentRoute.file != next.file
+        || currentRoute.noteScope != next.noteScope
         || currentRoute.reference != next.reference
         || currentRoute.diagnostics != next.diagnostics
         || currentRoute.noteTarget != next.noteTarget || currentRoute.taskTab != next.taskTab
@@ -939,6 +999,7 @@ public final class AppModel {
     selectedMessageID = previous.message
     selectedAgentID = previous.agent
     selectedProjectID = previous.project
+    selectedFileID = previous.file
     selectedReference = previous.reference
     selectedDiagnosticsAgentID = previous.diagnostics
     noteScope = previous.noteScope

@@ -114,6 +114,71 @@ final class AttachmentsTests: XCTestCase {
       try JSONDecoder().decode(EditorDraft.self, from: JSONValue.object(legacy).encoded()))
   }
 
+  func testSharedFileExplorerExcludesRegistryCustodyAndMatchesDirectRoomTransfers() throws {
+    let founder = PreviewIDs.mira
+    let atlas = PreviewIDs.atlas
+    let ember = PreviewIDs.ember
+    let hash = FileAttachment.digest(Data("fixture".utf8))
+    let rawItems: [JSONValue] = [
+      .object([
+        "id": .string("file_00000000000000000000000000000001"),
+        "registry_id": .string("artifact_00000000000000000000000000000001"),
+        "name": .string("candidate.bundle"),
+        "media_type": .string("application/x-git-bundle"),
+        "size": .integer(1024),
+        "sha256": .string(hash),
+        "owner_id": .string(founder),
+        "state": .string("ready"),
+        "team_readable": .bool(false),
+        "created_at": .integer(100),
+      ]),
+      .object([
+        "id": .string("file_00000000000000000000000000000002"),
+        "name": .string("macagent_github_ed25519.pub"),
+        "media_type": .string("text/plain"),
+        "size": .integer(97),
+        "sha256": .string(hash),
+        "owner_id": .string(founder),
+        "state": .string("ready"),
+        "team_readable": .bool(false),
+        "transfer_to": .string(atlas),
+        "created_at": .integer(200),
+      ]),
+      .object([
+        "id": .string("file_00000000000000000000000000000003"),
+        "name": .string("architecture.pdf"),
+        "media_type": .string("application/pdf"),
+        "size": .integer(4096),
+        "sha256": .string(hash),
+        "owner_id": .string(atlas),
+        "state": .string("ready"),
+        "team_readable": .bool(true),
+        "created_at": .integer(300),
+      ]),
+    ]
+    let visible = SharedFileItem.filtered(
+      from: rawItems, location: .all, sort: .date, ascending: false, actorID: founder)
+    XCTAssertEqual(visible.map(\.name), ["architecture.pdf", "macagent_github_ed25519.pub"])
+    XCTAssertEqual(visible[1].category, .keysAndCerts)
+    XCTAssertEqual(visible[1].kindDescription, "SSH Public Key")
+
+    let atlasRoom = try RoomRecord(
+      .object([
+        "id": .string(RoomRecord.directRoomID(founder, atlas)),
+        "kind": .string("direct"),
+        "member_ids": .array([.string(founder), .string(atlas)]),
+      ]))
+    let emberRoom = try RoomRecord(
+      .object([
+        "id": .string(RoomRecord.directRoomID(founder, ember)),
+        "kind": .string("direct"),
+        "member_ids": .array([.string(founder), .string(ember)]),
+      ]))
+    XCTAssertTrue(visible[1].canAttach(to: atlasRoom, actorID: founder))
+    XCTAssertFalse(visible[1].canAttach(to: emberRoom, actorID: founder))
+    XCTAssertTrue(visible[0].canAttach(to: emberRoom, actorID: founder))
+  }
+
   func testFileAndVersionReadShapesAndNoByteSubscriptions() throws {
     let query = ReadQuery(.fileChunk, id: "file_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", offset: 262_144)
     XCTAssertEqual(try query.arguments().suffix(2), ["--offset", "262144"])

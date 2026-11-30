@@ -345,7 +345,7 @@ struct EditorView: View {
           selection: Binding(
             get: { draft.publicationKind ?? "diary" }, set: { draft.publicationKind = $0 })
         ) {
-          ForEach(["file", "diary", "skill", "idea"], id: \.self) { Text($0.capitalized).tag($0) }
+          ForEach(["diary", "skill", "idea"], id: \.self) { Text($0.capitalized).tag($0) }
         }
         Picker(
           "Scope (team-readable)",

@@ -49,6 +49,7 @@ struct WorkspaceRoute: Equatable {
   var message: String?
   var agent: String?
   var project: String?
+  var file: String?
   var reference: EntityReference?
   var diagnostics: String?
   var noteScope: String
