@@ -1,4 +1,11 @@
-# Foundation for macOS 0.4.23 (development)
+# Foundation for macOS 0.4.24 (development)
+
+- Update to Foundation `0.3.72`: add a live working-agent activity banner and
+  header status indicator in **Messages** rooms, include rough time-estimate
+  progress updates on multi-step Founder AI Chat actions, and enforce concise,
+  high-signal, AI-slop-free writing across AI Chat and agent guidance.
+
+## Foundation for macOS 0.4.23 (development)
 
 - Update to Foundation `0.3.71`: redesign the **Files** menu as a 3-pane Finder
   explorer (Locations & File Types sidebar, Icons grid and sortable multi-column

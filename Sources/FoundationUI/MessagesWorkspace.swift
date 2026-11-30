@@ -372,15 +372,29 @@ struct MessagesWorkspace: View {
           }
         }
         if let room {
-          if room.kind == "direct", let peerID = room.directPeerID(actorID: model.actor?.id),
+          let active = workingRoomMembers(room)
+          if let first = active.first {
+            HStack(spacing: 6) {
+              Circle().fill(Color.green).frame(width: 6, height: 6)
+              Text(
+                room.kind == "direct"
+                  ? first.status
+                  : (active.count == 1
+                    ? "\(first.name): \(first.status)"
+                    : "\(first.name) +\(active.count - 1): \(first.status)")
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+            }
+          } else if room.kind == "direct",
+            let peerID = room.directPeerID(actorID: model.actor?.id),
             let peer = model.agents.first(where: { $0.id == peerID })
           {
-            Text(
-              (peer["status"]?["text"]?.string ?? peer["mode"]?.string ?? "Active")
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+            Text(peer["status"]?["text"]?.string ?? peer["mode"]?.string ?? "Active")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
           } else {
             Text(room.subtitle(actorID: model.actor?.id, nameFor: model.name(for:)))
               .font(.caption)
@@ -432,9 +446,48 @@ struct MessagesWorkspace: View {
     .background(.background)
   }
 
+  private func workingRoomMembers(_ room: RoomRecord?) -> [(
+    id: String, name: String, status: String
+  )] {
+    guard let room else { return [] }
+    let selfID = model.actor?.id
+    return room.memberIDs.compactMap { memberID in
+      guard memberID != selfID,
+        let agent = model.agents.first(where: { $0.id == memberID }),
+        let status = agent["status"]?.object,
+        status["state"]?.string == "working",
+        status["stale"]?.boolean != true,
+        let text = status["text"]?.string, !text.isEmpty
+      else {
+        return nil
+      }
+      return (memberID, model.name(for: memberID), text)
+    }
+  }
+
   @ViewBuilder
   private func composerBar(roomID: String) -> some View {
     VStack(alignment: .leading, spacing: 10) {
+      let activeWorkers = workingRoomMembers(selectedRoom)
+      if !activeWorkers.isEmpty {
+        HStack(spacing: 8) {
+          ProgressView()
+            .controlSize(.small)
+          Text(
+            activeWorkers.map {
+              selectedRoom?.kind == "direct"
+                ? "\($0.name) — \($0.status)" : "\($0.name): \($0.status)"
+            }.joined(separator: " · ")
+          )
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.foundationAccent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+      }
       if let composerError {
         ErrorNotice(message: composerError)
       }
