@@ -19,6 +19,34 @@ public struct SharingReview: View {
   private var screens: [JSONValue] {
     model.agents.first { $0.id == target }?["screens"]?.array ?? []
   }
+  private var selectedTerminalID: String {
+    let raw = selection["terminal_id"]?.string ?? ""
+    return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  private var selectedScreenID: String {
+    let raw = selection["screen_id"]?.string ?? ""
+    return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  private var terminalBackendLabel: String {
+    let raw = selection["terminal_backend"]?.string ?? ""
+    return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  private var terminalUnavailableReason: String? {
+    let reported = (selection["terminal_status"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    if !reported.isEmpty { return reported }
+    guard selectedTerminalID.isEmpty, model.resource(sharingQuery).value != nil else { return nil }
+    return
+      "This agent has not published a live terminal yet. Ensure agent-service is running as the user owning that computer (0.3.74+ provides a built-in user-owned PTY terminal automatically even without tmux; on older builds install tmux on PATH and run agent-cli share publish)."
+  }
+  private var screenUnavailableReason: String? {
+    let reported = (selection["screen_status"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    if !reported.isEmpty { return reported }
+    guard selectedScreenID.isEmpty, model.resource(sharingQuery).value != nil else { return nil }
+    return
+      "No verified screen is published by this agent. As the user owning that computer, enable a loopback VNC server (macOS System Settings → General → Sharing → Screen Sharing → VNC password on 127.0.0.1:5900, or Linux Xtigervnc) and add a verified screens entry in agent.json."
+  }
   private var available: Bool {
     model.connected && model.actor?.founder == true && !model.preview
       && model.availableCommands.contains("share open")
@@ -57,11 +85,9 @@ public struct SharingReview: View {
         }
         HStack {
           Button("View terminal") { open(target, "tmux") }
-            .disabled(
-              !available || !allowsOpening || (selection["terminal_id"]?.string ?? "").isEmpty)
+            .disabled(!available || !allowsOpening || selectedTerminalID.isEmpty)
           Button("View screen") { open(target, "vnc") }
-            .disabled(
-              !available || !allowsOpening || (selection["screen_id"]?.string ?? "").isEmpty)
+            .disabled(!available || !allowsOpening || selectedScreenID.isEmpty)
         }
         HStack {
           Menu("Select terminal") {
@@ -85,27 +111,64 @@ public struct SharingReview: View {
             }
           }.disabled(!available || model.writing || screens.isEmpty)
         }
-        Text(
-          "Selected terminal: \(selection["terminal_id"]?.string ?? "unavailable") / screen: \(selection["screen_id"]?.string ?? "unavailable")"
-        )
-        .font(.caption)
+        let terminalSummary =
+          selectedTerminalID.isEmpty
+          ? "unavailable"
+          : (terminalBackendLabel.isEmpty
+            ? selectedTerminalID : "\(selectedTerminalID) (\(terminalBackendLabel))")
+        let screenSummary = selectedScreenID.isEmpty ? "unavailable" : selectedScreenID
+        Text("Selected terminal: \(terminalSummary) · screen: \(screenSummary)")
+          .font(.caption)
+        if let terminalReason = terminalUnavailableReason {
+          HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(.orange)
+              .font(.caption)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Why View terminal is unavailable")
+                .font(.caption.weight(.semibold))
+              Text(terminalReason)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            }
+          }
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        }
+        if let screenReason = screenUnavailableReason {
+          HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "display.trianglebadge.exclamationmark")
+              .foregroundStyle(.orange)
+              .font(.caption)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Why View screen is unavailable")
+                .font(.caption.weight(.semibold))
+              Text(screenReason)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+            }
+          }
+          .padding(10)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        }
         if selection["protected"]?.boolean == true {
           Label("Protected credential view: human Founder only", systemImage: "lock.shield")
           Button("Allow approved viewers after checking this screen is safe") {
-            Task { await select("vnc", selection["screen_id"]?.string ?? "", protect: false) }
-          }.disabled(!available || model.writing || (selection["screen_id"]?.string ?? "").isEmpty)
+            Task { await select("vnc", selectedScreenID, protect: false) }
+          }.disabled(!available || model.writing || selectedScreenID.isEmpty)
         } else {
           Button("Protect selected terminal before credential entry") {
-            Task { await select("tmux", selection["terminal_id"]?.string ?? "", protect: true) }
-          }.disabled(
-            !available || model.writing || (selection["terminal_id"]?.string ?? "").isEmpty)
+            Task { await select("tmux", selectedTerminalID, protect: true) }
+          }.disabled(!available || model.writing || selectedTerminalID.isEmpty)
           Button("Protect selected screen before credential entry") {
-            Task { await select("vnc", selection["screen_id"]?.string ?? "", protect: true) }
-          }.disabled(!available || model.writing || (selection["screen_id"]?.string ?? "").isEmpty)
+            Task { await select("vnc", selectedScreenID, protect: true) }
+          }.disabled(!available || model.writing || selectedScreenID.isEmpty)
         }
-        if selection["protected"]?.boolean == true
-          && !(selection["terminal_id"]?.string ?? "").isEmpty
-        {
+        if selection["protected"]?.boolean == true && !selectedTerminalID.isEmpty {
           Button("Allow approved viewers after checking this terminal is safe") {
             Task { await select("tmux", selection["terminal_id"]?.string ?? "", protect: false) }
           }.disabled(!available || model.writing)

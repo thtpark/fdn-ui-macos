@@ -1,4 +1,13 @@
-# Foundation for macOS 0.4.25 (development)
+# Foundation for macOS 0.4.26 (development)
+
+- Update to Foundation `0.3.74`: display explicit diagnostic reasons and setup
+  steps in **SharingReview** whenever **View terminal** or **View screen** is
+  unavailable, show the active terminal backend (`tmux` or native user-owned
+  `pty`), and pair with `0.3.74` persistent on-screen browser windows
+  (`screen open-url`), built-in PTY terminal sharing without `tmux`, and macOS
+  `screensharingd` (`RFB 003.889`) support.
+
+## Foundation for macOS 0.4.25 (development)
 
 - Update to Foundation `0.3.73`: surface blocked/paused room members with a
   warning banner and one-click **Inspect...** link in **Messages** rooms, show
