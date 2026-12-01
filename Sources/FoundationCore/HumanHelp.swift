@@ -1,6 +1,6 @@
 import Foundation
 
-public struct SharingPresentation: Identifiable, Sendable {
+public struct SharingPresentation: Identifiable, Equatable, Sendable {
   public let id = UUID()
   public let target: String
   public let mode: String

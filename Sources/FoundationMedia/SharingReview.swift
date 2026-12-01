@@ -66,7 +66,7 @@ public struct SharingReview: View {
     VStack(alignment: .leading, spacing: 16) {
       Text("Live terminal & screen sharing").font(.headline)
       Text(
-        "Founder viewing is permanent (no timed expiry) and does not occupy execution. All bytes pass through Foundation; no agent-to-agent connection is used."
+        "Founder viewing is permanent (no timed expiry) and does not occupy execution. Enable input inside the viewer for mouse, keyboard, and clipboard control; all bytes pass through Foundation."
       )
       .font(.caption).foregroundStyle(.secondary)
       if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }

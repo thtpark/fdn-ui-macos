@@ -1,4 +1,12 @@
-# Foundation for macOS 0.4.26 (development)
+# Foundation for macOS 0.4.27 (development)
+
+- Update to Foundation `0.3.77`: open **View screen** and **View terminal** in
+  a dedicated, freely resizable macOS window automatically sized to match the
+  remote screen dimensions, add top-bar **Enable input / Release input**,
+  **Paste**, **Match Size**, and **Options** controls, and enable bidirectional
+  clipboard sync across both VNC and terminal sharing.
+
+## Foundation for macOS 0.4.26 (development)
 
 - Update to Foundation `0.3.74`: display explicit diagnostic reasons and setup
   steps in **SharingReview** whenever **View terminal** or **View screen** is

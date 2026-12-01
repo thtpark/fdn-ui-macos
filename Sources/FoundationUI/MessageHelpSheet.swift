@@ -9,7 +9,13 @@ struct MessageHelpSheet: View {
 
   var body: some View {
     if help.purpose == "sharing" {
-      SharingViewer(model: model, target: help.target, mode: help.mode)
+      Color.clear.frame(width: 1, height: 1)
+        .onAppear {
+          let target = help.target
+          let mode = help.mode
+          model.humanHelp = nil
+          SharingWindowPresenter.shared.present(model: model, target: target, mode: mode)
+        }
     } else if let grant {
       AssistanceViewer(
         model: model, grant: grant, provider: help.provider, helpMessageID: help.id,

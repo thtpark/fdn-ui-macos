@@ -1,49 +1,365 @@
+import AppKit
 import FoundationCore
 import FoundationMedia
 import SwiftUI
+
+@MainActor
+final class SharingWindowEntry: NSObject, NSWindowDelegate {
+  let key: String
+  let window: NSWindow
+  var userResized = false
+  var programmaticResize = false
+  var onWillClose: (() -> Void)?
+
+  init(key: String, window: NSWindow) {
+    self.key = key
+    self.window = window
+    super.init()
+    window.delegate = self
+  }
+
+  func applyIdealSize(remoteSize: CGSize?, mode: String, force: Bool = false) {
+    guard force || !userResized else { return }
+    let screenFrame =
+      (window.screen ?? NSScreen.main)?.visibleFrame
+      ?? NSRect(x: 0, y: 0, width: 1512, height: 945)
+    let targetContentSize: NSSize
+    if mode == "vnc" {
+      let chromeHeight: CGFloat = 76
+      let rw = max(320, remoteSize?.width ?? 1440)
+      let rh = max(240, remoteSize?.height ?? 900)
+      let maxW = max(560, screenFrame.width - 24)
+      let maxCanvasH = max(320, screenFrame.height - 34 - chromeHeight)
+      let scale = min(1.0, min(maxW / rw, maxCanvasH / rh))
+      targetContentSize = NSSize(
+        width: round(rw * scale),
+        height: round(rh * scale + chromeHeight))
+    } else {
+      targetContentSize = NSSize(
+        width: min(1080, screenFrame.width - 40),
+        height: min(720, screenFrame.height - 60))
+    }
+    programmaticResize = true
+    var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: targetContentSize))
+    frame.origin.x = round(screenFrame.midX - frame.width / 2)
+    frame.origin.y = round(screenFrame.midY - frame.height / 2)
+    window.setFrame(frame, display: true, animate: force)
+    programmaticResize = false
+  }
+
+  func windowDidResize(_ notification: Notification) {
+    if !programmaticResize && window.inLiveResize {
+      userResized = true
+    }
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    onWillClose?()
+  }
+}
+
+@MainActor
+final class SharingWindowPresenter {
+  static let shared = SharingWindowPresenter()
+  private var entries: [String: SharingWindowEntry] = [:]
+
+  static func configuredScreenSize(model: AppModel, target: String) -> CGSize? {
+    guard let agent = model.agents.first(where: { $0.id == target }),
+      let screens = agent["screens"]?.array, !screens.isEmpty
+    else { return nil }
+    let selectedID =
+      model.resource(ReadQuery(.sharing, id: target)).value?["screen_id"]?.string ?? ""
+    let chosen = screens.first(where: { $0.id == selectedID }) ?? screens[0]
+    guard let w = chosen["width"]?.integer, let h = chosen["height"]?.integer, w > 0, h > 0 else {
+      return nil
+    }
+    return CGSize(width: CGFloat(w), height: CGFloat(h))
+  }
+
+  func present(model: AppModel, target: String, mode: String) {
+    let key = "\(target):\(mode)"
+    if let existing = entries[key] {
+      existing.window.makeKeyAndOrderFront(nil)
+      NSApplication.shared.activate(ignoringOtherApps: true)
+      return
+    }
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered,
+      defer: false)
+    window.isReleasedWhenClosed = false
+    window.minSize = NSSize(width: 560, height: 380)
+    window.collectionBehavior = [.fullScreenPrimary]
+    window.title = "\(model.name(for: target)) — \(mode == "vnc" ? "Screen" : "Terminal")"
+
+    let entry = SharingWindowEntry(key: key, window: window)
+    entry.onWillClose = { [weak self] in
+      self?.entries.removeValue(forKey: key)
+    }
+    entries[key] = entry
+
+    let initialRemoteSize =
+      mode == "vnc" ? Self.configuredScreenSize(model: model, target: target) : nil
+    entry.applyIdealSize(remoteSize: initialRemoteSize, mode: mode, force: false)
+
+    let rootView = SharingViewer(
+      model: model, target: target, mode: mode,
+      onCloseWindow: { [weak window] in window?.close() },
+      onRemoteSizeChanged: { [weak entry] size, force in
+        entry?.applyIdealSize(remoteSize: size, mode: mode, force: force)
+      })
+    let hosting = NSHostingView(rootView: rootView)
+    window.contentView = hosting
+    window.makeKeyAndOrderFront(nil)
+    NSApplication.shared.activate(ignoringOtherApps: true)
+  }
+}
 
 struct SharingViewer: View {
   let model: AppModel
   let target: String
   let mode: String
+  var onCloseWindow: (() -> Void)? = nil
+  var onRemoteSizeChanged: ((CGSize?, Bool) -> Void)? = nil
   @State private var terminal = ProtectedTerminalSession()
   @State private var failure: String?
-  @State private var result: JSONValue?
+  @State private var showOptions = false
+  @State private var busyInput = false
   @Environment(\.dismiss) private var dismiss
 
+  private var sharingQuery: ReadQuery { ReadQuery(.sharing, id: target) }
+  private var sessionsQuery: ReadQuery { ReadQuery(.sharingSessions, id: target) }
+  private var selection: JSONValue { model.resource(sharingQuery).value ?? .null }
+  private var mySession: JSONValue? {
+    model.resource(sessionsQuery).items.first {
+      $0["mode"]?.string == mode && $0["requester_id"]?.string == model.actor?.id
+        && ["consented", "active"].contains($0["state"]?.string ?? "")
+    }
+  }
+  private var effectiveRemoteSize: CGSize? {
+    terminal.browserBridge.remoteSize
+      ?? SharingWindowPresenter.configuredScreenSize(model: model, target: target)
+  }
+  private var inputGranted: Bool {
+    if mode == "vnc" && terminal.browserBridge.canRequestInput {
+      return terminal.browserBridge.inputAllowed
+    }
+    return mySession?["input_granted"]?.boolean == true
+  }
+  private var inputRequested: Bool {
+    if mode == "vnc" && terminal.browserBridge.canRequestInput {
+      return terminal.browserBridge.inputRequested
+    }
+    return !(mySession?["input_requested_by"]?.string ?? "").isEmpty
+  }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Text("\(model.name(for: target)) / \(mode == "vnc" ? "Screen" : "Terminal")").font(
-          .title2.bold())
+    VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Label(
+          "\(model.name(for: target)) · \(mode == "vnc" ? "Screen" : "Terminal")",
+          systemImage: mode == "vnc" ? "display" : "terminal"
+        )
+        .font(.headline)
+
+        if mode == "vnc", let size = effectiveRemoteSize {
+          Text("\(Int(size.width))×\(Int(size.height))")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.12), in: Capsule())
+        } else if mode == "tmux" {
+          let tid = selection["terminal_id"]?.string ?? ""
+          if !tid.isEmpty {
+            Text(tid)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 6).padding(.vertical, 2)
+              .background(Color.secondary.opacity(0.12), in: Capsule())
+          }
+        }
+
         Spacer()
+
+        if model.actor?.founder == true && terminal.running {
+          Button {
+            Task { await toggleInput() }
+          } label: {
+            Label(
+              inputGranted
+                ? "Release input"
+                : (inputRequested ? "Waiting for input..." : "Enable input"),
+              systemImage: inputGranted ? "hand.tap.fill" : "hand.tap")
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(inputGranted ? .green : .accentColor)
+          .controlSize(.small)
+          .disabled(busyInput || (mode == "tmux" && mySession == nil))
+
+          Button {
+            terminal.pasteFromSystemClipboard()
+          } label: {
+            Label("Paste", systemImage: "doc.on.clipboard")
+          }
+          .controlSize(.small)
+          .disabled(!inputGranted)
+          .help(
+            inputGranted
+              ? "Send current Mac clipboard text to the remote session"
+              : "Enable input first to use clipboard")
+        }
+
+        if mode == "vnc", effectiveRemoteSize != nil {
+          Button {
+            terminal.browserBridge.setZoomMode("fit")
+            onRemoteSizeChanged?(effectiveRemoteSize, true)
+          } label: {
+            Label("Match Size", systemImage: "arrow.up.left.and.arrow.down.right")
+          }
+          .controlSize(.small)
+          .help("Resize window to match the remote screen dimensions as closely as possible")
+        }
+
+        Button {
+          showOptions.toggle()
+        } label: {
+          Label("Options", systemImage: "slider.horizontal.3")
+        }
+        .controlSize(.small)
+        .popover(isPresented: $showOptions, arrowEdge: .bottom) {
+          ScrollView {
+            SharingReview(model: model, target: target, allowsOpening: false) { _, _ in }
+              .padding(16)
+          }
+          .frame(width: 480, height: 500)
+        }
+
         if terminal.running {
           Button("Disconnect") { terminal.disconnect() }
+            .controlSize(.small)
         } else {
           Button("Close") {
             terminal.erase()
-            dismiss()
+            if let onCloseWindow { onCloseWindow() } else { dismiss() }
           }
+          .controlSize(.small)
         }
       }
-      Text(
-        "Permanent Founder view — view-only during execution. Input is accepted only after Founder requests it and the target acknowledges a task-safe handoff. Closing this viewer does not cancel the task."
-      )
-      .font(.caption).foregroundStyle(.secondary)
-      if let failure { ErrorNotice(message: failure) }
-      ScrollView {
-        ProtectedSessionContent(session: terminal)
-        SharingReview(model: model, target: target, allowsOpening: false) { _, _ in }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 8)
+      .background(.bar)
+
+      Divider()
+
+      if let msg = failure ?? terminal.browserFailure ?? terminal.controlFailure {
+        ErrorNotice(message: msg)
+          .padding(10)
       }
-      if let result { JSONInspector(value: result, title: "Observed sharing-session closure") }
+
+      if mode == "vnc" {
+        ZStack {
+          Color.black
+          ProtectedTerminal(session: terminal)
+            .frame(width: 1, height: 1)
+            .opacity(0.001)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+
+          if let url = terminal.bootstrapURL {
+            ProtectedBrowser(
+              url: url, loopbackOnly: true, bridge: terminal.browserBridge,
+              failed: terminal.browserFailed
+            )
+            .id(url)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          } else if terminal.running {
+            ProgressView("Connecting to \(model.name(for: target)) screen...")
+              .foregroundStyle(.white)
+          } else {
+            ContentUnavailableView(
+              "Screen disconnected",
+              systemImage: "display",
+              description: Text("Close this window or reopen View screen to reconnect."))
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        ProtectedTerminal(session: terminal)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(Color.black)
+      }
     }
-    .padding(22).frame(minWidth: 850, idealWidth: 1150, minHeight: 700)
-    .interactiveDismissDisabled(terminal.running)
+    .frame(minWidth: 560, minHeight: 380)
     .task { await open() }
-    .onChange(of: model.connected) { _, connected in if !connected { terminal.cancel() } }
+    .task(id: terminal.running) {
+      guard terminal.running else { return }
+      while !Task.isCancelled && terminal.running {
+        await model.load(sharingQuery)
+        await model.load(sessionsQuery)
+        try? await Task.sleep(for: .milliseconds(1500))
+      }
+    }
+    .onChange(of: terminal.browserBridge.remoteSize) { _, newSize in
+      if let newSize {
+        onRemoteSizeChanged?(newSize, false)
+      }
+    }
+    .onChange(of: model.connected) { _, connected in
+      if !connected { terminal.cancel() }
+    }
     .onDisappear {
       terminal.cancel()
       terminal.erase()
+    }
+  }
+
+  private func toggleInput() async {
+    failure = nil
+    if mode == "vnc" && terminal.browserBridge.canRequestInput {
+      let wantEnable = !(inputGranted || inputRequested)
+      terminal.browserBridge.setInput(wantEnable)
+      return
+    }
+    busyInput = true
+    defer { busyInput = false }
+    do {
+      await model.load(sharingQuery)
+      await model.load(sessionsQuery)
+      let release = inputGranted || inputRequested
+      if !release && mode == "tmux" {
+        let currentTermID = selection["terminal_id"]?.string ?? ""
+        let terminals = selection["terminals"]?.array ?? []
+        let currentTerm = terminals.first { $0.id == currentTermID }
+        if currentTerm?["can_input"]?.boolean != true,
+          let inputCapable = terminals.first(where: { $0["can_input"]?.boolean == true }),
+          let nextID = inputCapable.id
+        {
+          _ = try await model.perform(
+            Mutation(
+              .sharingSelect, target: target,
+              body: .object([
+                "mode": .string("tmux"),
+                "resource_id": .string(nextID),
+                "protected": .bool(selection["protected"]?.boolean ?? false),
+                "reason": .string("Switch to input-capable shell terminal for Founder input"),
+              ]),
+              revision: selection["revision"]?.integer))
+          await model.load(sharingQuery)
+          await model.load(sessionsQuery)
+        }
+      }
+      guard let session = mySession, let sid = session.id else {
+        throw CLIFailure.invalid("Wait a moment for the sharing session to become active, then retry.")
+      }
+      _ = try await model.perform(
+        Mutation(
+          release ? .sharingReleaseInput : .sharingInput,
+          target: sid,
+          revision: session["revision"]?.integer))
+      await model.load(sessionsQuery)
+    } catch {
+      failure = error.localizedDescription
     }
   }
 
@@ -59,11 +375,10 @@ struct SharingViewer: View {
       let mutation = Mutation(.sharingOpen, target: target, body: .object(body))
       let settings = model.settings
       let session = terminal
-      let proposal = try await model.perform(mutation, notifyOnSuccess: false) { operation in
+      _ = try await model.perform(mutation, notifyOnSuccess: false) { operation in
         try await session.run(
           ProtectedInvocation(settings: settings, mutation: mutation, operationID: operation))
       }
-      result = proposal.result
     } catch { failure = error.localizedDescription }
   }
 }

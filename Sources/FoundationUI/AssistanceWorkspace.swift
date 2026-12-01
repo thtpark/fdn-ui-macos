@@ -16,12 +16,6 @@ private struct WorkerSSHLoginRequest: Identifiable {
   let provider: String
 }
 
-private struct SharingConnection: Identifiable {
-  let id = UUID()
-  let target: String
-  let mode: String
-}
-
 struct AssistanceWorkspace: View {
   let model: AppModel
   @State private var authorization = AssistanceAuthorization()
@@ -29,7 +23,6 @@ struct AssistanceWorkspace: View {
   @State private var failure: String?
   @State private var connection: AssistanceConnection?
   @State private var sshLogin: WorkerSSHLoginRequest?
-  @State private var sharing: SharingConnection?
   @State private var closing: JSONValue?
   @State private var revoking: JSONValue?
   @State private var revocationReason = ""
@@ -54,7 +47,7 @@ struct AssistanceWorkspace: View {
         if model.actor?.founder == true {
           WorkspaceCard {
             SharingReview(model: model, target: model.selectedAgentID ?? "") { target, mode in
-              sharing = SharingConnection(target: target, mode: mode)
+              SharingWindowPresenter.shared.present(model: model, target: target, mode: mode)
             }
           }
         }
@@ -198,7 +191,7 @@ struct AssistanceWorkspace: View {
           }
         }
         Text(
-          "Only actual advertised screens with configured applications can use VNC. Headless workers use the terminal/device-code flow. Both viewers stay in this app; VNC uses the existing SSH/mTLS relay and an ephemeral loopback-only browser with clipboard sharing disabled."
+          "Only actual advertised screens with configured applications can use VNC. Headless workers use the terminal/device-code flow. Both viewers stay in this app; VNC uses the existing SSH/mTLS relay and an ephemeral loopback-only browser with input-gated clipboard sync."
         )
         .font(.callout).foregroundStyle(.secondary)
         if !model.manualAvailable {
@@ -252,9 +245,6 @@ struct AssistanceWorkspace: View {
     }
     .sheet(item: $sshLogin) { req in
       WorkerSSHProviderSignInSheet(model: model, request: req)
-    }
-    .sheet(item: $sharing) { item in
-      SharingViewer(model: model, target: item.target, mode: item.mode)
     }
     .alert(
       "Revoke this persistent assistance grant?",

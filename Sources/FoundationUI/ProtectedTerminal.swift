@@ -83,8 +83,14 @@ private final class HumanTerminalDelegate: NSObject, @preconcurrency TerminalVie
   }
   func scrolled(source: TerminalView, position: Double) {}
   func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
-  func clipboardCopy(source: TerminalView, content: Data) {}
-  func clipboardRead(source: TerminalView) -> Data? { nil }
+  func clipboardCopy(source: TerminalView, content: Data) {
+    guard let text = String(data: content, encoding: .utf8), !text.isEmpty else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+  }
+  func clipboardRead(source: TerminalView) -> Data? {
+    NSPasteboard.general.string(forType: .string)?.data(using: .utf8)
+  }
   func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
     guard let url = URL(string: link), url.scheme == "https", url.user == nil, url.password == nil
     else { return }
@@ -104,6 +110,7 @@ final class HumanTerminalView: LocalProcessTerminalView {
 @MainActor @Observable
 final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerminalViewDelegate {
   let terminal = HumanTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 420))
+  let browserBridge = ProtectedBrowserBridge()
   private(set) var running = false
   private(set) var bootstrapURL: URL?
   var humanURL: URL?
@@ -783,6 +790,14 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
       "The protected browser could not load this page. Session access details were not logged."
   }
 
+  func pasteFromSystemClipboard() {
+    if vnc {
+      browserBridge.pasteFromSystemClipboard()
+    } else if running {
+      terminal.paste(self)
+    }
+  }
+
   func erase() {
     guard !running else {
       cancel()
@@ -791,6 +806,7 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     terminal.getTerminal().resetToInitialState()
     bootstrapURL = nil
     humanURL = nil
+    browserBridge.reset()
     bootstrap = ViewerBootstrap()
     additionDiagnostic = SafeAdditionDiagnosticMatcher()
     trackAdditionDiagnostics = false
@@ -859,9 +875,86 @@ struct ProtectedTerminal: NSViewRepresentable {
   }
 }
 
+@MainActor @Observable
+final class ProtectedBrowserBridge: NSObject {
+  @ObservationIgnored weak var webView: WKWebView?
+  var remoteSize: CGSize?
+  var inputAllowed = false
+  var inputRequested = false
+  var canRequestInput = false
+
+  func reset() {
+    webView = nil
+    remoteSize = nil
+    inputAllowed = false
+    inputRequested = false
+    canRequestInput = false
+  }
+
+  func handleMessage(_ body: Any) {
+    guard let dict = body as? [String: Any], let type = dict["type"] as? String else { return }
+    switch type {
+    case "framebufferSize":
+      if let w = (dict["width"] as? NSNumber)?.doubleValue,
+        let h = (dict["height"] as? NSNumber)?.doubleValue,
+        w > 0, h > 0
+      {
+        remoteSize = CGSize(width: w, height: h)
+      }
+    case "inputState":
+      if let allowed = dict["allowed"] as? Bool { inputAllowed = allowed }
+      if let requested = dict["requested"] as? Bool { inputRequested = requested }
+      if let canReq = dict["canRequest"] as? Bool { canRequestInput = canReq }
+    case "remoteClipboard":
+      if let text = dict["text"] as? String, !text.isEmpty {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+      }
+    default:
+      break
+    }
+  }
+
+  func pasteFromSystemClipboard() {
+    guard let webView, let text = NSPasteboard.general.string(forType: .string), !text.isEmpty,
+      let encoded = try? JSONEncoder().encode(text),
+      let jsonLiteral = String(data: encoded, encoding: .utf8)
+    else { return }
+    webView.evaluateJavaScript(
+      "window.__fdnPasteClipboard && window.__fdnPasteClipboard(\(jsonLiteral))",
+      completionHandler: nil)
+  }
+
+  func setInput(_ enable: Bool) {
+    webView?.evaluateJavaScript(
+      "window.__fdnSetInput && window.__fdnSetInput(\(enable ? "true" : "false"))",
+      completionHandler: nil)
+  }
+
+  func setZoomMode(_ mode: String) {
+    guard mode == "fit" || mode == "actual" else { return }
+    webView?.evaluateJavaScript(
+      "window.__fdnSetZoomMode && window.__fdnSetZoomMode('\(mode)')",
+      completionHandler: nil)
+  }
+}
+
+private final class WeakViewerScriptHandler: NSObject, WKScriptMessageHandler {
+  weak var bridge: ProtectedBrowserBridge?
+  init(bridge: ProtectedBrowserBridge?) { self.bridge = bridge }
+  func userContentController(
+    _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
+  ) {
+    MainActor.assumeIsolated {
+      bridge?.handleMessage(message.body)
+    }
+  }
+}
+
 struct ProtectedBrowser: NSViewRepresentable {
   let url: URL
   let loopbackOnly: Bool
+  var bridge: ProtectedBrowserBridge? = nil
   var failed: () -> Void
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -869,17 +962,25 @@ struct ProtectedBrowser: NSViewRepresentable {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+    if loopbackOnly {
+      configuration.userContentController.add(
+        WeakViewerScriptHandler(bridge: bridge), name: "fdnViewer")
+    }
     let view = WKWebView(frame: .zero, configuration: configuration)
     view.navigationDelegate = context.coordinator
     view.uiDelegate = context.coordinator
     view.isInspectable = false
+    view.allowsMagnification = true
+    bridge?.webView = view
     view.load(URLRequest(url: url))
     return view
   }
   func updateNSView(_ view: WKWebView, context: Context) {
     context.coordinator.parent = self
+    bridge?.webView = view
   }
   static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+    view.configuration.userContentController.removeScriptMessageHandler(forName: "fdnViewer")
     view.stopLoading()
     view.loadHTMLString("", baseURL: nil)
     view.navigationDelegate = nil
@@ -940,8 +1041,10 @@ struct ProtectedSessionContent: View {
       if let failure = session.browserFailure { ErrorNotice(message: failure) }
       if let failure = session.controlFailure { ErrorNotice(message: failure) }
       if let url = session.bootstrapURL {
-        ProtectedBrowser(url: url, loopbackOnly: true, failed: session.browserFailed)
-          .id(url).frame(minHeight: 420)
+        ProtectedBrowser(
+          url: url, loopbackOnly: true, bridge: session.browserBridge, failed: session.browserFailed
+        )
+        .id(url).frame(minHeight: 560)
       }
       if let url = session.humanURL {
         HStack {
