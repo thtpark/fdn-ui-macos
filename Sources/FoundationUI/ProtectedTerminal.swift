@@ -816,10 +816,12 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
 @MainActor
 final class ProtectedTerminalViewport: NSView {
   let terminal: HumanTerminalView
+  var takesFocus = true
   var lastFocusedRunState = false
 
-  init(terminal: HumanTerminalView) {
+  init(terminal: HumanTerminalView, takesFocus: Bool = true) {
     self.terminal = terminal
+    self.takesFocus = takesFocus
     super.init(frame: terminal.frame)
     addSubview(terminal)
   }
@@ -827,8 +829,11 @@ final class ProtectedTerminalViewport: NSView {
   required init?(coder: NSCoder) { nil }
 
   func focusTerminal() {
+    guard takesFocus else { return }
     DispatchQueue.main.async { [weak self] in
-      guard let self, let window = self.window, window.firstResponder !== self.terminal else {
+      guard let self, self.takesFocus, let window = self.window,
+        window.firstResponder !== self.terminal
+      else {
         return
       }
       window.makeFirstResponder(self.terminal)
@@ -837,7 +842,7 @@ final class ProtectedTerminalViewport: NSView {
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    if window != nil {
+    if window != nil && takesFocus {
       focusTerminal()
     }
   }
@@ -863,12 +868,14 @@ final class ProtectedTerminalViewport: NSView {
 
 struct ProtectedTerminal: NSViewRepresentable {
   let session: ProtectedTerminalSession
+  var takesFocus = true
   func makeNSView(context: Context) -> ProtectedTerminalViewport {
-    ProtectedTerminalViewport(terminal: session.terminal)
+    ProtectedTerminalViewport(terminal: session.terminal, takesFocus: takesFocus)
   }
   func updateNSView(_ nsView: ProtectedTerminalViewport, context: Context) {
+    nsView.takesFocus = takesFocus
     let isRunning = session.running
-    if isRunning && !nsView.lastFocusedRunState {
+    if takesFocus && isRunning && !nsView.lastFocusedRunState {
       nsView.focusTerminal()
     }
     nsView.lastFocusedRunState = isRunning
@@ -902,9 +909,15 @@ final class ProtectedBrowserBridge: NSObject {
         remoteSize = CGSize(width: w, height: h)
       }
     case "inputState":
+      let wasAllowed = inputAllowed
       if let allowed = dict["allowed"] as? Bool { inputAllowed = allowed }
       if let requested = dict["requested"] as? Bool { inputRequested = requested }
       if let canReq = dict["canRequest"] as? Bool { canRequestInput = canReq }
+      if inputAllowed && !wasAllowed, let webView, let window = webView.window,
+        window.firstResponder !== webView
+      {
+        window.makeFirstResponder(webView)
+      }
     case "remoteClipboard":
       if let text = dict["text"] as? String, !text.isEmpty {
         NSPasteboard.general.clearContents()

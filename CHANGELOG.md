@@ -1,4 +1,14 @@
-# Foundation for macOS 0.4.28 (development)
+# Foundation for macOS 0.4.29 (development)
+
+- Update to Foundation `0.3.79`: pair with compressed RFB (`ZRLE`, `Hextile`,
+  `Zlib`, `RRE`), WebSocket input batching, `PointerEvent` coalescing, buffered
+  128 KiB relay streaming, and seamless owner-certificate renewal continuity;
+  keep the hidden VNC host terminal from stealing AppKit `firstResponder`
+  keyboard focus from the `WKWebView` surface, focus the remote screen canvas
+  when input is granted, and throttle redundant background CLI polling while
+  screen sharing is active.
+
+## Foundation for macOS 0.4.28 (development)
 
 - Update to Foundation `0.3.78`: display per-agent credit and token usage in
   **Agents** and **Overview**, add the Founder-only **Credit usage** date-range

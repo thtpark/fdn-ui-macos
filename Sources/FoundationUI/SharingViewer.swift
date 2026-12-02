@@ -260,7 +260,7 @@ struct SharingViewer: View {
       if mode == "vnc" {
         ZStack {
           Color.black
-          ProtectedTerminal(session: terminal)
+          ProtectedTerminal(session: terminal, takesFocus: false)
             .frame(width: 1, height: 1)
             .opacity(0.001)
             .allowsHitTesting(false)
@@ -296,8 +296,20 @@ struct SharingViewer: View {
       guard terminal.running else { return }
       while !Task.isCancelled && terminal.running {
         await model.load(sharingQuery)
-        await model.load(sessionsQuery)
-        try? await Task.sleep(for: .milliseconds(1500))
+        if mode != "vnc" || showOptions || !terminal.browserBridge.canRequestInput {
+          await model.load(sessionsQuery)
+        }
+        let delayMs =
+          (mode == "vnc" && terminal.bootstrapURL != nil && !showOptions) ? 10_000 : 1_500
+        try? await Task.sleep(for: .milliseconds(delayMs))
+      }
+    }
+    .onChange(of: showOptions) { _, opened in
+      if opened && terminal.running {
+        Task {
+          await model.load(sharingQuery)
+          await model.load(sessionsQuery)
+        }
       }
     }
     .onChange(of: terminal.browserBridge.remoteSize) { _, newSize in
