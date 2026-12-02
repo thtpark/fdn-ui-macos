@@ -26,6 +26,9 @@ public actor PreviewCLI: AgentCLI {
   private var notes: [String: JSONValue] = [:]
   private var knowledge: [JSONValue]
   private var grants: [JSONValue] = []
+  private var usageEvents: [JSONValue] = []
+  private var usageResets:
+    [String: (revision: Int64, resetIndex: Int, resetAt: Int64, reason: String)] = [:]
   private var receipts: [String: (Mutation, JSONValue)] = [:]
   private var agentOperations: [String: JSONValue] = [:]
   private var sequence: Int64 = 1
@@ -87,6 +90,186 @@ public actor PreviewCLI: AgentCLI {
         "revision": .integer(1), "selected": .bool(false), "archived": .bool(false),
       ])
     ]
+    let seededUsageEvents: [JSONValue] = [
+      .object([
+        "id": .string("usage_preview_01"),
+        "agent_id": .string(PreviewIDs.atlas),
+        "invocation_id": .string("invocation_preview_01"),
+        "task_id": .string(PreviewIDs.task),
+        "run_id": .string(PreviewIDs.run),
+        "phase": .string("execution"),
+        "provider": .string("copilot"),
+        "model": .string("preview-model"),
+        "outcome": .string("completed"),
+        "credit_source": .string("provider"),
+        "token_source": .string("provider"),
+        "invocations": .integer(1),
+        "input_tokens": .integer(4200),
+        "cached_input_tokens": .integer(2100),
+        "cache_write_tokens": .integer(0),
+        "output_tokens": .integer(650),
+        "reasoning_tokens": .integer(0),
+        "total_tokens": .integer(4850),
+        "micro_credits": .integer(1_500_000),
+        "credits": .string("1.5"),
+        "recorded_at": .integer(now - 3600),
+      ]),
+      .object([
+        "id": .string("usage_preview_02"),
+        "agent_id": .string(PreviewIDs.ember),
+        "invocation_id": .string("invocation_preview_02"),
+        "task_id": .string(PreviewIDs.reviewChecklist),
+        "phase": .string("message"),
+        "provider": .string("codex"),
+        "model": .string("preview-codex"),
+        "outcome": .string("responded"),
+        "credit_source": .string("estimated"),
+        "token_source": .string("provider"),
+        "invocations": .integer(1),
+        "input_tokens": .integer(2000),
+        "cached_input_tokens": .integer(0),
+        "cache_write_tokens": .integer(0),
+        "output_tokens": .integer(400),
+        "reasoning_tokens": .integer(100),
+        "total_tokens": .integer(2400),
+        "micro_credits": .integer(200_000),
+        "credits": .string("0.2"),
+        "recorded_at": .integer(now - 1800),
+      ]),
+    ]
+    usageEvents = seededUsageEvents
+    agents = Self.applyingPreviewAgentUsages(
+      agents, events: seededUsageEvents, resets: [:])
+  }
+
+  private func syncPreviewAgentUsages() {
+    agents = Self.applyingPreviewAgentUsages(
+      agents, events: usageEvents, resets: usageResets)
+  }
+
+  private static func applyingPreviewAgentUsages(
+    _ list: [JSONValue],
+    events: [JSONValue],
+    resets: [String: (revision: Int64, resetIndex: Int, resetAt: Int64, reason: String)]
+  ) -> [JSONValue] {
+    var updated = list
+    for idx in updated.indices {
+      guard var obj = updated[idx].object, let id = updated[idx].id else { continue }
+      let resetInfo = resets[id]
+      let startIdx = resetInfo?.resetIndex ?? 0
+      let slice =
+        startIdx < events.count
+        ? events[startIdx...].filter { $0["agent_id"]?.string == id } : []
+      if slice.isEmpty && resetInfo == nil {
+        obj.removeValue(forKey: "usage")
+      } else {
+        obj["usage"] = buildPreviewAgentUsage(for: id, events: events, resets: resets)
+      }
+      updated[idx] = .object(obj)
+    }
+    return updated
+  }
+
+  private func buildPreviewAgentUsage(for agentID: String) -> JSONValue {
+    Self.buildPreviewAgentUsage(for: agentID, events: usageEvents, resets: usageResets)
+  }
+
+  private static func buildPreviewAgentUsage(
+    for agentID: String,
+    events: [JSONValue],
+    resets: [String: (revision: Int64, resetIndex: Int, resetAt: Int64, reason: String)]
+  ) -> JSONValue {
+    let resetInfo = resets[agentID]
+    let startIdx = resetInfo?.resetIndex ?? 0
+    let activeEvents =
+      startIdx < events.count
+      ? events[startIdx...].filter { $0["agent_id"]?.string == agentID } : []
+    var micro: Int64 = 0
+    var invs: Int64 = 0
+    var inTok: Int64 = 0
+    var cachedTok: Int64 = 0
+    var outTok: Int64 = 0
+    var reasonTok: Int64 = 0
+    var totalTok: Int64 = 0
+    var lastUsed: Int64 = 0
+    var byProv: [String: (Int64, Int64, Int64)] = [:]
+    for ev in activeEvents {
+      let m = ev["micro_credits"]?.integer ?? 0
+      let c = ev["invocations"]?.integer ?? 1
+      let it = ev["input_tokens"]?.integer ?? 0
+      let ct = ev["cached_input_tokens"]?.integer ?? 0
+      let ot = ev["output_tokens"]?.integer ?? 0
+      let rt = ev["reasoning_tokens"]?.integer ?? 0
+      let tt = ev["total_tokens"]?.integer ?? (it + ot)
+      let rec = ev["recorded_at"]?.integer ?? 0
+      let p = ev["provider"]?.string ?? "copilot"
+      micro += m
+      invs += c
+      inTok += it
+      cachedTok += ct
+      outTok += ot
+      reasonTok += rt
+      totalTok += tt
+      if rec > lastUsed { lastUsed = rec }
+      let prev = byProv[p] ?? (0, 0, 0)
+      byProv[p] = (prev.0 + m, prev.1 + c, prev.2 + tt)
+    }
+    let providers: [JSONValue] = byProv.keys.sorted().map { p in
+      let vals = byProv[p]!
+      return .object([
+        "provider": .string(p),
+        "totals": .object([
+          "micro_credits": .integer(vals.0),
+          "credits": .string(CreditUsageTotalsRecord.formatMicroCredits(vals.0)),
+          "invocations": .integer(vals.1),
+          "input_tokens": .integer(0),
+          "cached_input_tokens": .integer(0),
+          "cache_write_tokens": .integer(0),
+          "output_tokens": .integer(0),
+          "reasoning_tokens": .integer(0),
+          "total_tokens": .integer(vals.2),
+        ]),
+      ])
+    }
+    var fields: [String: JSONValue] = [
+      "agent_id": .string(agentID),
+      "revision": .integer(resetInfo?.revision ?? 1),
+      "totals": .object([
+        "micro_credits": .integer(micro),
+        "credits": .string(CreditUsageTotalsRecord.formatMicroCredits(micro)),
+        "invocations": .integer(invs),
+        "input_tokens": .integer(inTok),
+        "cached_input_tokens": .integer(cachedTok),
+        "cache_write_tokens": .integer(0),
+        "output_tokens": .integer(outTok),
+        "reasoning_tokens": .integer(reasonTok),
+        "total_tokens": .integer(totalTok),
+      ]),
+      "by_provider": .array(providers),
+    ]
+    if lastUsed > 0 { fields["last_used_at"] = .integer(lastUsed) }
+    if let resetInfo {
+      fields["reset_at"] = .integer(resetInfo.resetAt)
+      fields["reset_by"] = .string(PreviewIDs.mira)
+      fields["reset_reason"] = .string(resetInfo.reason)
+      fields["updated_at"] = .integer(resetInfo.resetAt)
+    }
+    return .object(fields)
+  }
+
+  private static func parsePreviewDateBound(_ raw: String, endOfDay: Bool) throws -> Int64 {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let sec = Int64(trimmed), sec > 0 { return sec }
+    let df = DateFormatter()
+    df.calendar = Calendar(identifier: .gregorian)
+    df.timeZone = TimeZone(secondsFromGMT: 0)
+    df.dateFormat = "yyyy-MM-dd"
+    if let day = df.date(from: trimmed) {
+      return Int64(day.timeIntervalSince1970) + (endOfDay ? 86_399 : 0)
+    }
+    let iso = ISO8601DateFormatter()
+    if let d = iso.date(from: trimmed) { return Int64(d.timeIntervalSince1970) }
+    throw CLIFailure.invalid("Provide YYYY-MM-DD, RFC3339, or positive Unix seconds.")
   }
 
   private static func sampleRoomsAndMessages(at now: Int64) -> (
@@ -516,6 +699,7 @@ public actor PreviewCLI: AgentCLI {
             "assistance list", "assistance show", "assistance open", "assistance status",
             "assistance revoke",
             "announcement audience", "announcement send", "agent environment",
+            "agent usage", "agent usage-report", "agent usage-query", "agent usage-reset",
             "file list", "file show", "file begin", "file downloaded", "publication list",
             "publication create", "publication change",
           ].map(JSONValue.string))
@@ -531,6 +715,116 @@ public actor PreviewCLI: AgentCLI {
     case .work: data = localStatus()
     case .agents: data = .array(agents)
     case .agent: data = try find(agents, query.id)
+    case .usage:
+      _ = try find(agents, query.id)
+      data = buildPreviewAgentUsage(for: query.id)
+    case .usageQuery:
+      guard agents[0]["founder"]?.boolean == true else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Only Founder may query credit usages by date range.")
+      }
+      let startAt = try Self.parsePreviewDateBound(query.start ?? "", endOfDay: false)
+      let endAt = try Self.parsePreviewDateBound(query.end ?? "", endOfDay: true)
+      guard startAt <= endAt else {
+        throw CLIFailure.invalid("usage-query start must be on or before end.")
+      }
+      if !query.id.isEmpty { _ = try find(agents, query.id) }
+      let matching = usageEvents.reversed().filter { ev in
+        let rec = ev["recorded_at"]?.integer ?? 0
+        let matchesAgent = query.id.isEmpty || ev["agent_id"]?.string == query.id
+        return matchesAgent && rec >= startAt && rec <= endAt
+      }
+      var totalMicro: Int64 = 0
+      var totalInv: Int64 = 0
+      var totalIn: Int64 = 0
+      var totalCached: Int64 = 0
+      var totalOut: Int64 = 0
+      var totalReason: Int64 = 0
+      var totalTok: Int64 = 0
+      var perAgent: [String: (Int64, Int64, Int64, Int64)] = [:]
+      var perProv: [String: (Int64, Int64, Int64)] = [:]
+      for ev in matching {
+        let aid = ev["agent_id"]?.string ?? ""
+        let prov = ev["provider"]?.string ?? "copilot"
+        let m = ev["micro_credits"]?.integer ?? 0
+        let inv = ev["invocations"]?.integer ?? 1
+        let it = ev["input_tokens"]?.integer ?? 0
+        let ct = ev["cached_input_tokens"]?.integer ?? 0
+        let ot = ev["output_tokens"]?.integer ?? 0
+        let rt = ev["reasoning_tokens"]?.integer ?? 0
+        let tt = ev["total_tokens"]?.integer ?? (it + ot)
+        let rec = ev["recorded_at"]?.integer ?? 0
+        totalMicro += m
+        totalInv += inv
+        totalIn += it
+        totalCached += ct
+        totalOut += ot
+        totalReason += rt
+        totalTok += tt
+        let pa = perAgent[aid] ?? (0, 0, 0, 0)
+        perAgent[aid] = (pa.0 + m, pa.1 + inv, pa.2 + tt, max(pa.3, rec))
+        let pp = perProv[prov] ?? (0, 0, 0)
+        perProv[prov] = (pp.0 + m, pp.1 + inv, pp.2 + tt)
+      }
+      let byAgentItems: [JSONValue] = perAgent.keys.sorted().map { aid in
+        let vals = perAgent[aid]!
+        let name = agents.first(where: { $0.id == aid })?["name"]?.string ?? aid
+        return .object([
+          "agent_id": .string(aid),
+          "agent_name": .string(name),
+          "totals": .object([
+            "micro_credits": .integer(vals.0),
+            "credits": .string(CreditUsageTotalsRecord.formatMicroCredits(vals.0)),
+            "invocations": .integer(vals.1),
+            "input_tokens": .integer(0),
+            "cached_input_tokens": .integer(0),
+            "cache_write_tokens": .integer(0),
+            "output_tokens": .integer(0),
+            "reasoning_tokens": .integer(0),
+            "total_tokens": .integer(vals.2),
+          ]),
+          "by_provider": .array([]),
+          "last_used_at": .integer(vals.3),
+        ])
+      }
+      let byProvItems: [JSONValue] = perProv.keys.sorted().map { prov in
+        let vals = perProv[prov]!
+        return .object([
+          "provider": .string(prov),
+          "totals": .object([
+            "micro_credits": .integer(vals.0),
+            "credits": .string(CreditUsageTotalsRecord.formatMicroCredits(vals.0)),
+            "invocations": .integer(vals.1),
+            "input_tokens": .integer(0),
+            "cached_input_tokens": .integer(0),
+            "cache_write_tokens": .integer(0),
+            "output_tokens": .integer(0),
+            "reasoning_tokens": .integer(0),
+            "total_tokens": .integer(vals.2),
+          ]),
+        ])
+      }
+      data = .object([
+        "start_at": .integer(startAt),
+        "end_at": .integer(endAt),
+        "agent_id": .string(query.id),
+        "server_observed_at": .integer(timestamp),
+        "totals": .object([
+          "micro_credits": .integer(totalMicro),
+          "credits": .string(CreditUsageTotalsRecord.formatMicroCredits(totalMicro)),
+          "invocations": .integer(totalInv),
+          "input_tokens": .integer(totalIn),
+          "cached_input_tokens": .integer(totalCached),
+          "cache_write_tokens": .integer(0),
+          "output_tokens": .integer(totalOut),
+          "reasoning_tokens": .integer(totalReason),
+          "total_tokens": .integer(totalTok),
+        ]),
+        "by_agent": .array(byAgentItems),
+        "by_provider": .array(byProvItems),
+        "events": .array(Array(matching.prefix(query.limit))),
+      ])
     case .modelOptions:
       _ = try find(agents, query.id)
       data = .object([
@@ -1184,6 +1478,40 @@ public actor PreviewCLI: AgentCLI {
       agent["preferences"] = .object(object)
       agents[index] = .object(agent)
       result = .object(object)
+    case .usageReset:
+      guard agents[0]["founder"]?.boolean == true else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Only Founder may reset agent credit usage.")
+      }
+      _ = try find(agents, mutation.target)
+      let currentRev = usageResets[mutation.target]?.revision ?? 1
+      if let expected = mutation.revision, expected != currentRev {
+        throw CLIFailure(code: "conflict", message: "Usage revision changed.")
+      }
+      let now = Int64(Date().timeIntervalSince1970)
+      usageResets[mutation.target] = (
+        revision: currentRev + 1,
+        resetIndex: usageEvents.count,
+        resetAt: now,
+        reason: object["reason"]?.string ?? "Reset"
+      )
+      syncPreviewAgentUsages()
+      result = buildPreviewAgentUsage(for: mutation.target)
+    case .usageReport:
+      let now = Int64(Date().timeIntervalSince1970)
+      let micro = object["micro_credits"]?.integer ?? 0
+      var ev = object
+      ev["id"] = .string(
+        "usage_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+      ev["agent_id"] = .string(PreviewIDs.mira)
+      ev["credits"] = .string(CreditUsageTotalsRecord.formatMicroCredits(micro))
+      ev["recorded_at"] = .integer(now)
+      usageEvents.append(.object(ev))
+      syncPreviewAgentUsages()
+      result = .object([
+        "event": .object(ev),
+        "usage": buildPreviewAgentUsage(for: PreviewIDs.mira),
+      ])
     case .preferences, .mentionAcknowledge, .workspaceBind, .workspaceEnable, .workspaceDisable:
       result = mutation.body
     case .cliCommand:

@@ -60,11 +60,11 @@ public enum FounderChatPrompt {
 
     lines.append("\nACTION_SCHEMA")
     var schema = """
-      1. {"type":"ui_navigate","section":"overview|chat|messages|tasks|projects|agents|notes|files|publications|activity|knowledge|workspaces|providers|sessions|devices|diagnostics|help|connection","entity_id":"optional ID","task_id":"...","task_tab":"Overview|Activity|Comments|Worklogs|Runs & result|History|Technical","room_id":"...","room_filter":"all|direct|group|project","message_id":"...","agent_id":"...","project_id":"...","diagnostics_agent_id":"...","note_scope":"company|project|agent","note_target":"...","back":false,"refresh":false}
+      1. {"type":"ui_navigate","section":"overview|chat|messages|tasks|projects|agents|usage|notes|files|publications|activity|knowledge|workspaces|providers|sessions|devices|diagnostics|help|connection","entity_id":"optional ID","task_id":"...","task_tab":"Overview|Activity|Comments|Worklogs|Runs & result|History|Technical","room_id":"...","room_filter":"all|direct|group|project","message_id":"...","agent_id":"...","project_id":"...","diagnostics_agent_id":"...","note_scope":"company|project|agent","note_target":"...","back":false,"refresh":false}
       2. {"type":"ui_task_filters","project":"...","status":"draft|backlogged|todo|in-progress|paused|completed|done|wont-do|cancelled|","assignee":"...","mine":true,"archived":false,"search":"...","view_mode":"List|Board","save_filter_as":"optional name","apply_saved_filter":"optional name","delete_saved_filter":"optional name"}
-      3. {"type":"ui_open_sheet","sheet":"editor|announcement|add_agent|sharing|human_help","editor_kind":"message|reply|messageRead|messageReceipt|requestReport|taskCreate|taskEdit|taskAssign|taskProvider|taskWorkspace|taskStatus|taskApprove|taskVerify|taskStop|taskWithdraw|taskArchive|comment|commentEdit|worklog|note|knowledge|projectCreate|projectEdit|status|mode|preferences|mention|workspaceBind|workspaceEnable|workspaceDisable|signInRequest|modelRequest|publicationCreate|publicationEdit","target":"optional entity ID","scope":"global|project","project":"optional project ID","mode":"tmux|vnc","name":"...","host":"...","user":"...","port":"22","identity_file":"...","via_foundation":false}
-      4. {"type":"read","query_kind":"version|help|status|identity|work|agents|agent|projects|project|tasks|task|taskHistory|runs|run|discussion|entry|rooms|room|roomMessages|roomMessage|inbox|message|messageHistory|thread|threadPage|messageDiagnostics|mentions|note|noteHistory|noteContext|knowledge|knowledgeItem|knowledgeHistory|workspaces|inventory|inventoryRefresh|preferences|provider|sessions|session|grants|grant|screens|devices|diagnostics|operation|upgrade|configuration|guides|guide|doctor|events|additionStatus|assistanceStatus|environment|modelOptions|announcementAudience|files|file|publications|publication|publicationVersions|publicationVersion|sharing|sharingSessions|sharingStatus","id":"...","scope":"...","project":"...","assignee":"...","status":"...","cursor":"...","archived":false,"urgent":false,"folder":"received","state":"all","peer":"...","limit":50,"publication_kind":"..."}
-      5. {"type":"mutate","mutation_kind":"taskCreate|taskChange|commentAdd|commentEdit|worklog|roomCreate|roomChange|roomSend|roomRead|roomMessageRead|messageSend|messageRead|messageReceipt|projectCreate|projectChange|noteSet|knowledgePut|status|mode|preferences|agentPreferences|mentionAcknowledge|requestReport|workspaceBind|workspaceEnable|workspaceDisable|signInRequest|assistanceGrant|assistanceRevoke|sessionClose|diagnosticRefresh|sessionRepair|runtimeReset|nativeRestart|localModelInit|announcementSend|filePublish|fileGrant|fileDelete|publicationCreate|publicationChange|sharingSelect|sharingApprove|sharingRevoke|sharingInput|sharingReleaseInput","target":"entity ID","body":{...},"revision":1,"inspection_id":"optional op ID"}
+      3. {"type":"ui_open_sheet","sheet":"editor|announcement|add_agent|sharing|human_help","editor_kind":"message|reply|messageRead|messageReceipt|requestReport|taskCreate|taskEdit|taskAssign|taskProvider|taskWorkspace|taskStatus|taskApprove|taskVerify|taskStop|taskWithdraw|taskArchive|comment|commentEdit|worklog|note|knowledge|projectCreate|projectEdit|status|mode|preferences|mention|workspaceBind|workspaceEnable|workspaceDisable|signInRequest|modelRequest|usageReset|publicationCreate|publicationEdit","target":"optional entity ID","scope":"global|project","project":"optional project ID","mode":"tmux|vnc","name":"...","host":"...","user":"...","port":"22","identity_file":"...","via_foundation":false}
+      4. {"type":"read","query_kind":"version|help|status|identity|work|agents|agent|projects|project|tasks|task|taskHistory|runs|run|discussion|entry|rooms|room|roomMessages|roomMessage|inbox|message|messageHistory|thread|threadPage|messageDiagnostics|mentions|note|noteHistory|noteContext|knowledge|knowledgeItem|knowledgeHistory|workspaces|inventory|inventoryRefresh|preferences|provider|sessions|session|grants|grant|screens|devices|diagnostics|operation|upgrade|configuration|guides|guide|doctor|events|additionStatus|assistanceStatus|environment|modelOptions|usage|usageQuery|announcementAudience|files|file|publications|publication|publicationVersions|publicationVersion|sharing|sharingSessions|sharingStatus","id":"...","scope":"...","project":"...","assignee":"...","status":"...","cursor":"...","archived":false,"urgent":false,"folder":"received","state":"all","peer":"...","limit":50,"publication_kind":"...","start":"YYYY-MM-DD","end":"YYYY-MM-DD"}
+      5. {"type":"mutate","mutation_kind":"taskCreate|taskChange|commentAdd|commentEdit|worklog|roomCreate|roomChange|roomSend|roomRead|roomMessageRead|messageSend|messageRead|messageReceipt|projectCreate|projectChange|noteSet|knowledgePut|status|mode|preferences|agentPreferences|usageReset|mentionAcknowledge|requestReport|workspaceBind|workspaceEnable|workspaceDisable|signInRequest|assistanceGrant|assistanceRevoke|sessionClose|diagnosticRefresh|sessionRepair|runtimeReset|nativeRestart|localModelInit|announcementSend|filePublish|fileGrant|fileDelete|publicationCreate|publicationChange|sharingSelect|sharingApprove|sharingRevoke|sharingInput|sharingReleaseInput","target":"entity ID","body":{...},"revision":1,"inspection_id":"optional op ID"}
       6. {"type":"transfer","transfer_action":"upload|download|resume|replay_proposal|inspect_protected","path":"/abs/path","media_type":"application/octet-stream","recipient":"optional agent ID","delete_after_download":false,"file_id":"...","journal_id":"...","proposal_id":"..."}
       7. {"type":"cli","arguments":["subcommand","leaf",...],"input":{...optional stdin JSON...},"expected_revision":1}
       """
@@ -327,6 +327,12 @@ enum FounderChatEngine {
         let rawOutput = try await modelClient.complete(
           prompt: fullPrompt, provider: provider, model: selectedModel, timeout: 300)
         try Task.checkCancellation()
+        await model.recordFounderChatUsage(
+          invocationID: "\(turn.id)-step-\(step)",
+          providerID: provider.id,
+          modelName: selectedModel,
+          promptBytes: fullPrompt.utf8.count,
+          outputBytes: rawOutput.utf8.count)
 
         let envelope: ChatStepEnvelope
         do {
@@ -1134,6 +1140,9 @@ enum FounderChatEngine {
     case .preferences:
       if target.isEmpty { return try await model.readInChat(ReadQuery(.preferences)) }
       return try await model.readInChat(ReadQuery(.agent, id: target))
+    case .usageReset:
+      guard !target.isEmpty else { return nil }
+      return try await model.readInChat(ReadQuery(.usage, id: target))
     case .note:
       let noteScope = scope ?? model.noteScope
       let noteTarget = noteScope == "company" ? "" : (target.isEmpty ? model.noteTarget : target)
@@ -1168,7 +1177,9 @@ enum FounderChatEngine {
       peer: cleanEntityID(action.peer ?? ""),
       limit: action.limit ?? 50,
       offset: action.offset,
-      publicationKind: action.publicationKind)
+      publicationKind: action.publicationKind,
+      start: action.start,
+      end: action.end)
     if kind == .provider && !query.id.isEmpty {
       return try await model.runCLIReadInChat(
         arguments: ["provider", "status", "--provider", query.id])
@@ -1473,6 +1484,7 @@ enum FounderChatEngine {
     case "sessionsassistance", "assistance": return .sessions
     case "founderdevices": return .devices
     case "diagnosticsmaintenance", "agentdiagnostics": return .diagnostics
+    case "creditusage", "credits", "usage": return .usage
     case "connectionsettings": return .connection
     default: return nil
     }
@@ -1487,7 +1499,7 @@ enum FounderChatEngine {
       .taskApprove, .taskVerify, .taskStop, .taskWithdraw, .taskArchive,
       .comment, .commentEdit, .worklog, .note, .knowledge, .projectCreate, .projectEdit,
       .status, .mode, .preferences, .mention, .workspaceBind, .workspaceEnable, .workspaceDisable,
-      .signInRequest, .modelRequest, .publicationCreate, .publicationEdit,
+      .signInRequest, .modelRequest, .usageReset, .publicationCreate, .publicationEdit,
     ]
     return all.first { normalize($0.rawValue) == key }
   }

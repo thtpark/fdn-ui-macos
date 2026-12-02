@@ -307,7 +307,7 @@ public enum DirectCLICommand {
       "build show", "release list", "release show",
       "config show", "mode show", "preferences show", "inventory show",
       "agent list", "agent show", "agent identity", "agent operation", "agent add-status",
-      "agent model-options", "agent environment",
+      "agent model-options", "agent environment", "agent usage", "agent usage-query",
       "project list", "project show", "device list", "announcement audience",
       "task list", "task show", "task history", "task runs", "task run",
       "discussion list", "discussion show", "mention list",
@@ -619,6 +619,8 @@ public struct ChatAction: Codable, Equatable, Sendable {
   public var limit: Int?
   public var offset: Int64?
   public var publicationKind: String?
+  public var start: String?
+  public var end: String?
 
   public var mutationKind: String?
   public var body: JSONValue?
@@ -643,6 +645,7 @@ public struct ChatAction: Codable, Equatable, Sendable {
   enum CodingKeys: String, CodingKey {
     case type, section, project, status, assignee, mine, archived, search, sheet, target, basis,
       scope, mode, host, user, port, name, id, cursor, urgent, folder, state, peer, limit, offset,
+      start, end,
       body, revision, path, recipient, arguments, input, back, refresh, command, directory
     case entityID = "entity_id"
     case taskID = "task_id"

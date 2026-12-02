@@ -52,6 +52,7 @@ struct WorkspaceRoute: Equatable {
   var file: String?
   var reference: EntityReference?
   var diagnostics: String?
+  var usageAgent: String
   var noteScope: String
   var noteTarget: String
   var taskFilters: TaskFilters

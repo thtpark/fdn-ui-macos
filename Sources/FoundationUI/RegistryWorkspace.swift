@@ -64,6 +64,11 @@ struct RegistryWorkspace: View {
                 if let status = value["status"]?["text"]?.string {
                   Text(status).font(.caption).foregroundStyle(.secondary)
                 }
+                if let usageLabel = CreditUsageFormatting.compactSummary(from: value) {
+                  Label(usageLabel, systemImage: "creditcard")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
               } else {
                 if let description = value["description"]?.string,
                   !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -216,6 +221,17 @@ struct RegistryWorkspace: View {
           model.section = .notes
         }
       }
+    }
+    if agentRegistry, let id = value.id {
+      AgentCreditUsageCard(
+        model: model,
+        agentID: id,
+        onReset: { basis in
+          model.editor = EditorRequest(.usageReset, target: id, basis: basis)
+        },
+        onOpenDateRange: {
+          model.openCreditUsage(agentID: id)
+        })
     }
     if agentRegistry, let id = value.id { AgentEnvironmentView(model: model, agentID: id) }
     if agentRegistry, let id = value.id, model.canReadDiagnostics(id) {

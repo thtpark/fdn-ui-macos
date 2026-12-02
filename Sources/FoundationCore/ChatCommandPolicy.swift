@@ -200,6 +200,9 @@ public enum ChatCommandPolicy {
     case .runtimeReset:
       return .requiresConfirmation(
         "Cancels active runtime work/sessions and resets the target agent runtime.")
+    case .usageReset:
+      return .requiresConfirmation(
+        "Resets the target agent's displayed active credit usage counter to 0.")
     case .nativeRestart:
       return .requiresConfirmation(
         "Restarts native identity and worker services on the target computer.")
@@ -232,6 +235,8 @@ public enum ChatCommandPolicy {
         "Permanently revokes an enrolled Founder device and blocks its credentials.")
     case "agent reset":
       return .requiresConfirmation("Cancels active work/sessions and resets the agent runtime.")
+    case "agent usage-reset":
+      return .requiresConfirmation("Resets the agent's active credit usage counter to 0.")
     case "agent restart":
       return .requiresConfirmation("Restarts native identity and worker services on the agent.")
     case "agent recover":
@@ -265,7 +270,8 @@ public enum ChatCommandPolicy {
     let pair = "\(arguments[0]) \(arguments[1])"
     return [
       "agent mode", "agent diagnose", "agent reset", "agent repair", "agent restart",
-      "agent request-sign-in", "local-model init", "share request", "share select", "share approve",
+      "agent request-sign-in", "agent usage-reset", "agent usage-report", "local-model init",
+      "share request", "share select", "share approve",
       "share revoke",
       "share input", "share release-input", "message read",
     ].contains(pair)

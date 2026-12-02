@@ -12,7 +12,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       preferences, provider
     case sessions, session, grants, grant, screens, devices, diagnostics, operation, upgrade,
       configuration, guides, guide, doctor, events, additionStatus, assistanceStatus, environment,
-      modelOptions,
+      modelOptions, usage, usageQuery,
       announcementAudience
     case files, file, fileChunk, publications, publication, publicationVersions, publicationVersion
     case sharing, sharingSessions, sharingStatus
@@ -33,9 +33,11 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   public var limit: Int
   public var offset: Int64?
   public var publicationKind: String?
+  public var start: String?
+  public var end: String?
   enum CodingKeys: String, CodingKey {
     case kind, id, scope, project, assignee, status, cursor, archived, urgent, folder, state, peer,
-      limit, offset
+      limit, offset, start, end
     case publicationKind = "publication_kind"
   }
 
@@ -43,7 +45,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     _ kind: Kind, id: String = "", scope: String = "", project: String = "", assignee: String = "",
     status: String = "", cursor: String = "", archived: Bool = false, urgent: Bool = false,
     folder: String = "received", state: String = "all", peer: String = "", limit: Int = 50,
-    offset: Int64? = nil, publicationKind: String? = nil
+    offset: Int64? = nil, publicationKind: String? = nil, start: String? = nil, end: String? = nil
   ) {
     self.kind = kind
     self.id = id
@@ -60,6 +62,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     self.limit = limit
     self.offset = offset
     self.publicationKind = publicationKind
+    self.start = start
+    self.end = end
   }
 
   public var isPaged: Bool {
@@ -91,7 +95,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       archived: value["archived"]?.boolean ?? false, urgent: value["urgent"]?.boolean ?? false,
       folder: value["folder"]?.string ?? "received", state: value["state"]?.string ?? "all",
       peer: value["peer"]?.string ?? "", limit: Int(value["limit"]?.integer ?? 50),
-      offset: value["offset"]?.integer, publicationKind: value["publication_kind"]?.string)
+      offset: value["offset"]?.integer, publicationKind: value["publication_kind"]?.string,
+      start: value["start"]?.string, end: value["end"]?.string)
   }
 
   public func arguments() throws -> [String] {
@@ -130,6 +135,20 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .agent: return try entity(["agent", "show"])
     case .environment: return try entity(["agent", "environment"])
     case .modelOptions: return try entity(["agent", "model-options"])
+    case .usage: return try entity(["agent", "usage"])
+    case .usageQuery:
+      guard let start, !start.isEmpty, !start.hasPrefix("-"), !start.contains("\0"),
+        let end, !end.isEmpty, !end.hasPrefix("-"), !end.contains("\0")
+      else {
+        throw CLIFailure.invalid("Provide valid start and end dates for usage-query.")
+      }
+      args = ["agent", "usage-query", "--start", start, "--end", end]
+      if !id.isEmpty {
+        guard !id.hasPrefix("-"), !id.contains("\0") else {
+          throw CLIFailure.invalid("Choose a valid agent ID.")
+        }
+        args += ["--agent", id]
+      }
     case .announcementAudience:
       return ["announcement", "audience", "--scope", scope]
         + (project.isEmpty ? [] : ["--project", project])
@@ -218,6 +237,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
 
   public func validate(_ data: JSONValue) throws {
     if kind == .diagnostics { _ = try AgentDiagnosticsRecord(data, agentID: id) }
+    if kind == .usage { _ = try AgentCreditUsageRecord(data, expectedAgentID: id) }
+    if kind == .usageQuery { _ = try UsageQueryResultRecord(data) }
     if kind == .operation {
       let operation = try AgentControlOperation(data)
       guard operation.id == id else {
@@ -403,7 +424,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     case taskCreate, taskChange, commentAdd, commentEdit, worklog, messageSend, messageRead,
       messageReceipt, roomCreate, roomChange, roomSend, roomRead, roomMessageRead
     case projectCreate, projectChange, noteSet, knowledgePut, status, mode, preferences,
-      agentPreferences,
+      agentPreferences, usageReset, usageReport,
       mentionAcknowledge, requestReport
     case workspaceBind, workspaceEnable, workspaceDisable
     case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
@@ -653,6 +674,11 @@ public struct Mutation: Codable, Hashable, Sendable {
     case .agentPreferences:
       prefix = ["agent", "preferences"]
       needsTarget = true
+    case .usageReset:
+      prefix = ["agent", "usage-reset"]
+      needsTarget = true
+    case .usageReport:
+      prefix = ["agent", "usage-report"]
     case .mentionAcknowledge:
       prefix = ["mention", "acknowledge"]
       needsTarget = true
@@ -777,6 +803,17 @@ public struct Mutation: Codable, Hashable, Sendable {
     } else if inspectionID != nil {
       throw CLIFailure.invalid(
         "Diagnostic inspection references are only valid for exact session recovery.")
+    }
+    if kind == .usageReset {
+      guard EntityReference(id: target)?.kind == .agent,
+        let reason = body["reason"]?.string,
+        !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        reason.utf8.count <= 8192, !reason.contains("\0"),
+        Set(body.object?.keys.map { $0 } ?? []) == ["reason"]
+      else {
+        throw CLIFailure.invalid(
+          "Usage reset requires an exact target agent and a nonempty non-secret reason.")
+      }
     }
     if kind == .sharingApprove {
       guard let requester = body["requester_id"]?.string, !requester.isEmpty,

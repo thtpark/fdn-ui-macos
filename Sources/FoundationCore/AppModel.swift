@@ -2,7 +2,8 @@ import Foundation
 import Observation
 
 public enum WorkspaceSection: String, CaseIterable, Identifiable {
-  case overview, chat, messages, tasks, projects, agents, notes, activity, knowledge, workspaces,
+  case overview, chat, messages, tasks, projects, agents, usage, notes, activity, knowledge,
+    workspaces,
     providers,
     sessions, devices, diagnostics, help, connection
   case files, publications
@@ -16,6 +17,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     case .tasks: "Tasks"
     case .projects: "Projects"
     case .agents: "Agents"
+    case .usage: "Credit usage"
     case .notes: "Notes"
     case .files: "Files"
     case .publications: "Diaries, skills & ideas"
@@ -39,6 +41,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable {
     case .tasks: "checklist"
     case .projects: "folder"
     case .agents: "person.2"
+    case .usage: "creditcard"
     case .notes: "note.text"
     case .files: "folder.badge.person.crop"
     case .publications: "square.and.pencil"
@@ -155,6 +158,7 @@ public final class AppModel {
   public var pendingChatDraftInsertion: String?
   public var selectedReference: EntityReference? { didSet { navigationChanged() } }
   public var selectedDiagnosticsAgentID: String? { didSet { navigationChanged() } }
+  public var selectedUsageAgentID = "" { didSet { navigationChanged() } }
   public var pendingAgentControl: Mutation.Kind?
   public private(set) var diagnosticCache: AgentDiagnosticsCache?
   public private(set) var diagnosticProposals: [Proposal] = []
@@ -556,6 +560,7 @@ public final class AppModel {
     selectedFileID = nil
     pendingChatDraftInsertion = nil
     selectedReference = nil
+    selectedUsageAgentID = ""
     watchError = nil
     previousRoutes.removeAll()
     currentRoute = nil
@@ -950,7 +955,8 @@ public final class AppModel {
       message: selectedMessageID,
       agent: selectedAgentID,
       project: selectedProjectID, file: selectedFileID, reference: selectedReference,
-      diagnostics: selectedDiagnosticsAgentID, noteScope: noteScope,
+      diagnostics: selectedDiagnosticsAgentID, usageAgent: selectedUsageAgentID,
+      noteScope: noteScope,
       noteTarget: noteTarget,
       taskFilters: taskFilters,
       taskTab: taskTab, roomFilter: roomFilter)
@@ -976,6 +982,7 @@ public final class AppModel {
         || currentRoute.noteScope != next.noteScope
         || currentRoute.reference != next.reference
         || currentRoute.diagnostics != next.diagnostics
+        || currentRoute.usageAgent != next.usageAgent
         || currentRoute.noteTarget != next.noteTarget || currentRoute.taskTab != next.taskTab
         || currentRoute.roomFilter != next.roomFilter
       if changedScreen { previousRoutes.append(currentRoute) }
@@ -1002,6 +1009,7 @@ public final class AppModel {
     selectedFileID = previous.file
     selectedReference = previous.reference
     selectedDiagnosticsAgentID = previous.diagnostics
+    selectedUsageAgentID = previous.usageAgent
     noteScope = previous.noteScope
     noteTarget = previous.noteTarget
     taskFilters = previous.taskFilters
@@ -1286,6 +1294,64 @@ public final class AppModel {
       response.data, agentID: agentID, requestStartedUptime: start)
   }
 
+  public func openCreditUsage(agentID: String = "") {
+    selectedUsageAgentID = agentID
+    section = .usage
+  }
+
+  public func queryUsage(
+    start: String, end: String, agentID: String = "", cursor: String = "", limit: Int = 50
+  ) async throws -> UsageQueryResultRecord {
+    guard connected, let client, settings == connectedSettings else {
+      throw CLIFailure.invalid("Connect before querying credit usages.")
+    }
+    guard actor?.founder == true else {
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "Only Founder may query credit usages by date range.")
+    }
+    let query = ReadQuery(
+      .usageQuery, id: agentID, cursor: cursor, limit: limit, start: start, end: end)
+    let response = try await client.query(query)
+    try query.validate(response.data)
+    return try UsageQueryResultRecord(response.data)
+  }
+
+  public func recordFounderChatUsage(
+    invocationID: String, providerID: String, modelName: String, promptBytes: Int, outputBytes: Int
+  ) async {
+    guard connected, !preview, let client, settings == connectedSettings,
+      availableCommands.contains("agent usage-report")
+    else { return }
+    let inTokens = Int64(max(1, (promptBytes + 3) / 4))
+    let outTokens = Int64(max(1, (outputBytes + 3) / 4))
+    let totalTokens = inTokens + outTokens
+    let isLocal = providerID == "local"
+    let microCredits: Int64 = isLocal ? 0 : (inTokens * 50 + outTokens * 250)
+    var fields: [String: JSONValue] = [
+      "invocation_id": .string(invocationID),
+      "phase": .string("chat"),
+      "provider": .string(providerID),
+      "outcome": .string("responded"),
+      "credit_source": .string(isLocal ? "local" : "estimated"),
+      "token_source": .string("estimated"),
+      "invocations": .integer(1),
+      "input_tokens": .integer(inTokens),
+      "cached_input_tokens": .integer(0),
+      "cache_write_tokens": .integer(0),
+      "output_tokens": .integer(outTokens),
+      "reasoning_tokens": .integer(0),
+      "total_tokens": .integer(totalTokens),
+      "micro_credits": .integer(microCredits),
+      "observed_at": .integer(Int64(Date().timeIntervalSince1970)),
+    ]
+    if !modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      fields["model"] = .string(modelName.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    let mutation = Mutation(.usageReport, body: .object(fields))
+    _ = try? await client.mutate(mutation, operationID: invocationID + ".usage")
+  }
+
   public func messageCapturedAt(_ id: String) -> Date? {
     resources.values.compactMap { state in
       guard state.value?.id == id || state.items.contains(where: { $0.id == id }) else {
@@ -1457,7 +1523,10 @@ public final class AppModel {
         code: "prerequisite", message: "Preview never starts SSH, login or a remote viewer.")
     }
     if mutation.isSharing || mutation.isAgentControl
-      || [.agentAdd, .signInRequest, .assistanceGrant, .assistanceRevoke, .assistanceOpen].contains(
+      || [
+        .agentAdd, .signInRequest, .usageReset, .usageReport, .assistanceGrant, .assistanceRevoke,
+        .assistanceOpen,
+      ].contains(
         mutation.kind)
     {
       let command = try mutation.arguments().prefix(2).joined(separator: " ")
@@ -1572,6 +1641,7 @@ public final class AppModel {
     guard
       fresh.mode == "manual" || original.mutation.kind == .messageRead
         || (original.mutation.isAgentControl && fresh.founder)
+        || (original.mutation.kind == .usageReset && fresh.founder)
         || (original.mutation.isSharing && fresh.founder)
         || (original.mutation.isPause && fresh.founder)
     else {
@@ -1850,6 +1920,7 @@ public final class AppModel {
     case .taskChange: query = ReadQuery(.task, id: mutation.target)
     case .projectChange: query = ReadQuery(.project, id: mutation.target)
     case .mode, .agentPreferences: query = ReadQuery(.agent, id: mutation.target)
+    case .usageReset: query = ReadQuery(.usage, id: mutation.target)
     case .announcementSend:
       query = ReadQuery(
         .announcementAudience, scope: mutation.body["scope"]?.string ?? "",
@@ -2131,6 +2202,10 @@ public final class AppModel {
       if let id = data.id {
         setResource(ReadQuery(.publication, id: id), response: response)
       }
+    case .usageReset:
+      if !mutation.target.isEmpty {
+        setResource(ReadQuery(.usage, id: mutation.target), response: response)
+      }
     case .fileFinalize, .filePublish, .fileGrant:
       if let id = data.id {
         setResource(ReadQuery(.file, id: id), response: response)
@@ -2157,6 +2232,8 @@ public final class AppModel {
       relatedKinds = [.rooms, .room, .roomMessages, .roomMessage]
     case .mode, .status, .agentPreferences, .preferences:
       relatedKinds = [.agents, .agent, .diagnostics]
+    case .usageReset, .usageReport:
+      relatedKinds = [.agents, .agent, .usage, .status]
     case .publicationCreate, .publicationChange:
       relatedKinds = [.publications, .publication, .publicationVersions]
     case .fileBegin, .fileFinalize, .filePublish, .fileGrant, .fileDelete, .fileDownloaded:

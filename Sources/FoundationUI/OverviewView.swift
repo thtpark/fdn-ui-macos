@@ -13,6 +13,12 @@ struct OverviewView: View {
         PageHeading(title: "Overview") {
           if model.actor?.founder == true {
             Button {
+              model.openCreditUsage()
+            } label: {
+              Label("Credit usage", systemImage: "creditcard")
+            }
+            .accessibilityIdentifier("overview-open-usage")
+            Button {
               model.section = .chat
             } label: {
               Label("AI Chat", systemImage: "sparkles")
@@ -127,6 +133,11 @@ struct OverviewView: View {
         LabeledContent(
           "Authentication",
           value: value["work"]?["health"]?["authentication"]?.string ?? "Not observed")
+        if let actorRaw = model.actor?.raw {
+          LabeledContent(
+            "Credit usage",
+            value: CreditUsageFormatting.compactSummary(from: actorRaw) ?? "0 credits")
+        }
         if let captured = model.resource(ReadQuery(.work)).capturedAt {
           EntityTimestamp(seconds: Int64(captured.timeIntervalSince1970), label: "Loaded")
         }

@@ -1,4 +1,12 @@
-# Foundation for macOS 0.4.27 (development)
+# Foundation for macOS 0.4.28 (development)
+
+- Update to Foundation `0.3.78`: display per-agent credit and token usage in
+  **Agents** and **Overview**, add the Founder-only **Credit usage** date-range
+  explorer (with presets, custom date pickers, agent filtering, and paginated
+  invocation ledger), and add Founder-only **Reset usage...** controls that
+  reset an agent's active counter while preserving historical date-range records.
+
+## Foundation for macOS 0.4.27 (development)
 
 - Update to Foundation `0.3.77`: open **View screen** and **View terminal** in
   a dedicated, freely resizable macOS window automatically sized to match the

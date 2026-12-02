@@ -85,6 +85,54 @@ final class AdministrationViewTests: XCTestCase {
     }
   }
 
+  func testCreditUsageDisplayAndFounderOnlyDateRangeAndResetVisibility() async throws {
+    for founder in [true, false] {
+      let model = AppModel(
+        preview: true, settings: .init(executable: "/preview"),
+        privateStore: PrivateStore(
+          root: directory.appendingPathComponent(founder ? "usage-founder" : "usage-worker")),
+        client: PreviewCLI(founder: founder))
+      model.setVisible(true)
+      await model.connect()
+      model.selectedAgentID = PreviewIDs.atlas
+      await model.load(ReadQuery(.agent, id: PreviewIDs.atlas))
+
+      let registry = NSHostingView(rootView: RegistryWorkspace(model: model, kind: .agents))
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 1200, height: 1250),
+        styleMask: [.titled], backing: .buffered, defer: false)
+      window.contentView = registry
+      registry.frame = NSRect(x: 0, y: 0, width: 1200, height: 1250)
+      registry.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(200))
+      let registryText = try renderedText(registry).lowercased()
+      XCTAssertTrue(
+        registryText.contains("credit usage") && registryText.contains("1.5"),
+        "Both Founder and non-Founder views must display agent credit usage: \(registryText)")
+      XCTAssertEqual(
+        registryText.contains("reset usage"), founder,
+        "Reset usage button must be Founder-only: \(registryText)")
+
+      let usageView = NSHostingView(rootView: CreditUsageWorkspace(model: model))
+      window.contentView = usageView
+      usageView.frame = NSRect(x: 0, y: 0, width: 1200, height: 900)
+      usageView.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(200))
+      let explorerText = try renderedText(usageView).lowercased()
+      if founder {
+        XCTAssertTrue(
+          explorerText.contains("selected period totals") && explorerText.contains("1.7"),
+          "Founder must see queried period credit usage: \(explorerText)")
+      } else {
+        XCTAssertTrue(
+          explorerText.contains("founder authority required"),
+          "Non-Founder must see Founder-only gate: \(explorerText)")
+      }
+      window.contentView = nil
+      await model.shutdown()
+    }
+  }
+
   private func renderedText(_ view: NSView) throws -> String {
     let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
     view.cacheDisplay(in: view.bounds, to: bitmap)

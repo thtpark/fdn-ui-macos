@@ -350,7 +350,8 @@ struct SharingViewer: View {
         }
       }
       guard let session = mySession, let sid = session.id else {
-        throw CLIFailure.invalid("Wait a moment for the sharing session to become active, then retry.")
+        throw CLIFailure.invalid(
+          "Wait a moment for the sharing session to become active, then retry.")
       }
       _ = try await model.perform(
         Mutation(

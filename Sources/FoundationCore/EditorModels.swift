@@ -7,11 +7,12 @@ public enum EditorKind: String, Codable, Sendable {
   case comment, commentEdit, worklog, note, knowledge, projectCreate, projectEdit, status, mode,
     preferences, mention
   case workspaceBind, workspaceEnable, workspaceDisable
-  case signInRequest, modelRequest
+  case signInRequest, modelRequest, usageReset
   case publicationCreate, publicationEdit
 
   public var title: String {
     switch self {
+    case .usageReset: "Reset agent credit usage"
     case .publicationCreate: "New publication"
     case .publicationEdit: "Edit publication"
     case .signInRequest: "Request sign-in"
@@ -79,6 +80,7 @@ public enum EditorKind: String, Codable, Sendable {
     case .workspaceDisable: "Disable tools"
     case .signInRequest: "Request sign-in"
     case .modelRequest: "Send request"
+    case .usageReset: "Reset usage"
     }
   }
 }
@@ -97,6 +99,10 @@ public struct EditorRequest: Identifiable, Codable, Sendable {
     if kind == .signInRequest { return nil }
     if kind == .preferences && !target.isEmpty {
       return basis?["preferences"]?["revision"]?.integer ?? 1
+    }
+    if kind == .usageReset {
+      return basis?["usage"]?["revision"]?.integer
+        ?? (basis?["agent_id"] != nil ? basis?["revision"]?.integer : nil) ?? 1
     }
     return basis?["revision"]?.integer
   }
@@ -461,6 +467,11 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         .workspaceBind, body: .object(["path": .string(body), "allow_tools": .bool(allowTools)]))
     case .workspaceEnable: result = Mutation(.workspaceEnable, target: request.target)
     case .workspaceDisable: result = Mutation(.workspaceDisable, target: request.target)
+    case .usageReset:
+      try text(reason, "Reason", maximum: 8192)
+      result = Mutation(
+        .usageReset, target: request.target, body: .object(["reason": .string(reason)]),
+        revision: revision)
     }
     try result.validate()
     return result

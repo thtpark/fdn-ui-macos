@@ -15,6 +15,8 @@ public enum HumanWritePolicy {
         || mutation.kind == .roomRead || mutation.kind == .roomMessageRead
         || (mutation.isAgentControl && actor.founder)
         || (mutation.kind == .signInRequest && actor.founder)
+        || (mutation.kind == .usageReset && actor.founder)
+        || mutation.kind == .usageReport
         || (mutation.isSharing && actor.founder)
         || (mutation.kind == .sessionClose && actor.founder
           && basis?["purpose"]?.string == "sharing")
@@ -32,9 +34,17 @@ public enum HumanWritePolicy {
     let projectAuthority =
       actor.founder || project?["delegates"]?.array?.contains(.string(actor.id)) == true
     if let revision = mutation.revision {
-      let basisRevision =
-        mutation.kind == .agentPreferences
-        ? basis?["preferences"]?["revision"]?.integer ?? 1 : basis?["revision"]?.integer
+      let basisRevision: Int64?
+      switch mutation.kind {
+      case .agentPreferences:
+        basisRevision = basis?["preferences"]?["revision"]?.integer ?? 1
+      case .usageReset:
+        basisRevision =
+          basis?["usage"]?["revision"]?.integer
+          ?? (basis?["agent_id"] != nil ? basis?["revision"]?.integer : nil) ?? 1
+      default:
+        basisRevision = basis?["revision"]?.integer
+      }
       guard basis != nil, basisRevision == revision else {
         throw CLIFailure(
           code: "conflict",
@@ -141,6 +151,12 @@ public enum HumanWritePolicy {
       }
     case .mode:
       guard actor.founder else { throw denied("Only Founder may change automation mode.") }
+    case .usageReset:
+      guard actor.founder else {
+        throw denied("Only Founder may reset an agent's credit usage counter.")
+      }
+    case .usageReport:
+      break
     case .agentPreferences:
       guard actor.founder || mutation.target == actor.id else {
         throw denied("Only Founder or this agent itself may change its preferred defaults.")

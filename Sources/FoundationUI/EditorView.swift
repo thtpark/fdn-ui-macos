@@ -49,7 +49,8 @@ struct EditorView: View {
       && (![.message, .reply].contains(request.kind) || draft.recipient != model.actor?.id)
       && (model.manualAvailable
         || (request.kind == .messageRead && model.messageReadAvailable)
-        || (request.kind == .signInRequest && model.founderAgentControlsAvailable)
+        || ([.signInRequest, .usageReset].contains(request.kind)
+          && model.founderAgentControlsAvailable)
         || (request.kind == .mode && draft.choice == "manual" && model.actor?.founder == true))
       && (!needsEffectAcknowledgement || acknowledgedEffects)
       && modelSelectionAllowed
@@ -115,7 +116,8 @@ struct EditorView: View {
             )
           }
           if !model.manualAvailable && request.kind != .mode && request.kind != .messageRead
-            && !(request.kind == .signInRequest && model.founderAgentControlsAvailable)
+            && !([.signInRequest, .usageReset].contains(request.kind)
+              && model.founderAgentControlsAvailable)
           {
             ErrorNotice(
               message:
@@ -448,6 +450,14 @@ struct EditorView: View {
           : "Disable the existing binding. This prevents future and bounded running admission, not a force-clear or proof of stopped processes."
       )
       .foregroundStyle(.orange)
+    case .usageReset:
+      Text("Reset active credit usage counter for \(model.name(for: request.target))")
+        .font(.headline)
+      Text(
+        "Resets this agent's displayed active credit and token counter to 0 starting from this reset. Historical invocation usage records remain preserved for Founder date-range queries."
+      )
+      .font(.callout)
+      .foregroundStyle(.secondary)
     }
   }
 
@@ -643,7 +653,7 @@ struct EditorView: View {
         .taskEdit, .taskAssign, .taskProvider, .taskWorkspace, .taskStatus, .taskApprove,
         .taskVerify,
         .taskStop, .taskWithdraw, .taskArchive, .note, .projectEdit, .mode, .requestReport,
-        .signInRequest,
+        .signInRequest, .usageReset,
         .publicationEdit,
       ].contains(request.kind)
   }
@@ -745,6 +755,10 @@ struct EditorView: View {
         model.section = .sessions
         model.showSuccess(
           "Sign-in check requested for \(model.name(for: request.target)) (\(draft.provider)). Open a sign-in terminal below to complete authentication."
+        )
+      } else if request.kind == .usageReset {
+        model.showSuccess(
+          "Reset credit usage counter for \(model.name(for: request.target)). Historical date-range records are preserved."
         )
       }
       dismiss()

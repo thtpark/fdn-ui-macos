@@ -140,7 +140,11 @@ public struct WorkspaceView: View {
             sections: [.overview]
               + (model.actor?.founder == true ? [.chat] : [])
               + [
-                .messages, .tasks, .projects, .agents, .notes, .files, .publications,
+                .messages, .tasks, .projects, .agents,
+              ]
+              + (model.actor?.founder == true ? [.usage] : [])
+              + [
+                .notes, .files, .publications,
                 .activity,
               ])
           sidebarGroup("This computer", sections: [.knowledge, .workspaces, .providers])
@@ -228,6 +232,7 @@ public struct WorkspaceView: View {
       }
     case .projects: RegistryWorkspace(model: model, kind: .projects)
     case .agents: RegistryWorkspace(model: model, kind: .agents)
+    case .usage: CreditUsageWorkspace(model: model)
     case .knowledge: KnowledgeWorkspace(model: model)
     case .sessions: AssistanceWorkspace(model: model)
     case .activity, .workspaces, .providers, .devices, .diagnostics, .help:
