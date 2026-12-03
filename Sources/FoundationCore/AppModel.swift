@@ -2219,7 +2219,7 @@ public final class AppModel {
     let relatedKinds: Set<ReadQuery.Kind>
     switch mutation.kind {
     case .taskCreate, .taskChange:
-      relatedKinds = [.tasks, .task, .taskHistory, .runs]
+      relatedKinds = [.tasks, .task, .taskRecurrence, .taskOccurrences, .taskHistory, .runs]
     case .commentAdd, .commentEdit, .worklog:
       relatedKinds = [.discussion, .task, .taskHistory, .mentions]
     case .projectCreate, .projectChange:

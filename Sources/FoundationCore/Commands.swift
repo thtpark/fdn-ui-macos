@@ -3,14 +3,15 @@ import Foundation
 public struct ReadQuery: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
     case version, help, status, identity, work, agents, agent, projects, project, tasks, task,
-      taskHistory, runs, run
+      taskRecurrence, taskOccurrences, taskHistory, runs, run
     case discussion, entry, inbox, message, messageHistory, thread, threadPage, messageDiagnostics,
       rooms, room, roomMessages, roomMessage,
       mentions, note, noteHistory,
       noteContext
     case knowledge, knowledgeItem, knowledgeHistory, workspaces, inventory, inventoryRefresh,
       preferences, provider
-    case sessions, session, grants, grant, screens, devices, diagnostics, operation, upgrade,
+    case sessions, session, grants, grant, screens, devices, diagnostics, operation, retention,
+      upgrade,
       configuration, guides, guide, doctor, events, additionStatus, assistanceStatus, environment,
       modelOptions, usage, usageQuery,
       announcementAudience
@@ -68,9 +69,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
 
   public var isPaged: Bool {
     [
-      .tasks, .inbox, .messageHistory, .threadPage, .roomMessages, .discussion, .mentions, .events,
-      .files,
-      .publications, .publicationVersions,
+      .tasks, .taskOccurrences, .inbox, .messageHistory, .threadPage, .roomMessages, .discussion,
+      .mentions, .events, .files, .publications, .publicationVersions,
     ].contains(kind)
   }
 
@@ -166,6 +166,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       if !status.isEmpty { args += ["--status", status] }
       if archived { args += ["--include-archived"] }
     case .task: return try entity(["task", "show"])
+    case .taskRecurrence: return try entity(["task", "recurrence"])
+    case .taskOccurrences: args = try entity(["task", "occurrences"])
     case .taskHistory: return try entity(["task", "history"])
     case .runs: return try entity(["task", "runs"])
     case .run: return try entity(["task", "run"])
@@ -221,6 +223,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .devices: return ["device", "list"]
     case .diagnostics: return try entity(["agent", "diagnose"])
     case .operation: return try entity(["agent", "operation"])
+    case .retention: return ["retention", "status"]
     case .upgrade: return ["upgrade", "status"]
     case .configuration: return ["config", "show"]
     case .guides: return ["guide", "list"]
@@ -239,6 +242,19 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     if kind == .diagnostics { _ = try AgentDiagnosticsRecord(data, agentID: id) }
     if kind == .usage { _ = try AgentCreditUsageRecord(data, expectedAgentID: id) }
     if kind == .usageQuery { _ = try UsageQueryResultRecord(data) }
+    if kind == .taskRecurrence {
+      guard data["task_id"]?.string == id,
+        data["configured"]?.boolean != nil,
+        data["eligible"]?.boolean != nil
+      else {
+        throw CLIFailure.protocolError("Recurrence status lacks task identity or eligibility.")
+      }
+    }
+    if kind == .retention {
+      guard data["classes"]?.array != nil, (data["observed_at"]?.integer ?? 0) > 0 else {
+        throw CLIFailure.protocolError("Retention report lacks record classes or timestamp.")
+      }
+    }
     if kind == .operation {
       let operation = try AgentControlOperation(data)
       guard operation.id == id else {
@@ -965,7 +981,8 @@ public struct Mutation: Codable, Hashable, Sendable {
     if kind == .taskChange {
       guard let change = body["kind"]?.string,
         [
-          "edit", "assign", "provider", "workspace", "status", "approve", "verify", "stop",
+          "edit", "recurrence", "recurrence-reconcile", "assign", "provider", "workspace", "status",
+          "approve", "verify", "stop",
           "withdraw", "archive",
         ].contains(change)
       else {

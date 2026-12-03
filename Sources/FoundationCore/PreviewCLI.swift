@@ -930,6 +930,65 @@ public actor PreviewCLI: AgentCLI {
             && (query.status.isEmpty || $0["status"]?.string == query.status)
         })
     case .task: data = try find(tasks, query.id)
+    case .taskRecurrence:
+      let target = try find(tasks, query.id)
+      let rule = target["recurrence"]
+      let isRep = target["repetitive"]?.boolean == true
+      let hasRule = rule != nil && rule != .null
+      var recFields: [String: JSONValue] = [
+        "task_id": .string(query.id),
+        "configured": .bool(isRep && hasRule),
+        "eligible": .bool(isRep && hasRule && target["status"]?.string == "todo"),
+        "spec_generation": target["spec_generation"] ?? .integer(1),
+        "schedule_revision": rule?["revision"] ?? .integer(hasRule ? 1 : 0),
+        "project_epoch": .integer(1),
+        "policy": target["policy"]
+          ?? .object([
+            "required_actors": .array([]),
+            "independent_readiness": .bool(false),
+            "independent_verification": .bool(false),
+          ]),
+        "server_observed_at": .integer(timestamp),
+        "pending_due_count": .integer(0),
+        "total_generated": .integer(0),
+      ]
+      if let rule, hasRule {
+        recFields["rule"] = rule
+        recFields["next_due_at"] = .integer(timestamp + 86_400)
+      } else {
+        recFields["blocked_code"] = .string(isRep ? "schedule-unconfigured" : "not-repetitive")
+        recFields["blocked_reason"] = .string(
+          isRep
+            ? "repetitive parent has no recurrence schedule configured; marker-only parents remain inert"
+            : "task is not a repetitive parent")
+      }
+      data = .object(recFields)
+    case .taskOccurrences:
+      _ = try find(tasks, query.id)
+      data = page([])
+    case .retention:
+      data = .object([
+        "observed_at": .integer(timestamp),
+        "database_bytes": .integer(1_048_576),
+        "wal_bytes": .integer(65_536),
+        "file_store_bytes": .integer(0),
+        "file_store_files": .integer(0),
+        "update_floor_sequence": .integer(0),
+        "update_max_sequence": .integer(sequence),
+        "reconcile_required_tasks": .integer(0),
+        "quarantined_identities": .integer(0),
+        "classes": .array([
+          .object([
+            "name": .string("events"), "rows": .integer(12), "payload_bytes": .integer(1536),
+            "prunable": .bool(true), "retention_policy": .string("bounded age/min-keep prune"),
+          ]),
+          .object([
+            "name": .string("task_occurrences"), "rows": .integer(0), "payload_bytes": .integer(0),
+            "prunable": .bool(false), "protected": .integer(0),
+            "retention_policy": .string("retained compact parent+period deduplication identities"),
+          ]),
+        ]),
+      ])
     case .taskHistory:
       data = .array([
         .object([

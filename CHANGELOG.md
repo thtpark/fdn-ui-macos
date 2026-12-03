@@ -1,4 +1,14 @@
-# Foundation for macOS 0.4.29 (development)
+# Foundation for macOS 0.4.30 (development)
+
+- Update to Foundation `0.3.80` (SQL15): support idle-generated recurring tasks
+  (`hourly`, `daily`, `weekly`, `monthly`, explicit IANA timezones, `skip` vs
+  bounded `catch-up`, and opt-in readiness inheritance), live recurrence status
+  and paginated occurrence inspection (including due/next periods, blocked
+  reasons, scheduling lag vs busy-slot deferral, and post-restore
+  `recurrence-reconcile`), pinned immutable `publication_version_ids` display,
+  and Founder server retention inspection.
+
+## Foundation for macOS 0.4.29 (development)
 
 - Update to Foundation `0.3.79`: pair with compressed RFB (`ZRLE`, `Hextile`,
   `Zlib`, `RRE`), WebSocket input batching, `PointerEvent` coalescing, buffered

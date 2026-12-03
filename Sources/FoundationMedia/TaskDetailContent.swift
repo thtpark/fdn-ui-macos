@@ -130,6 +130,13 @@ private struct TaskMainColumn: View {
         AttachmentContent(
           model: model, record: task, field: "acceptance_criteria", showFiles: false)
       }
+      if let pins = task["publication_pins"]?.array, !pins.isEmpty {
+        TaskPinnedPublicationsSection(pins: pins)
+      }
+      if task["repetitive"]?.boolean == true {
+        TaskRecurrenceSection(
+          model: model, task: task, taskID: id, actionsEnabled: actionsEnabled)
+      }
       if let result = task["result"], result != .null {
         TaskResultSection(result: result)
       }
@@ -256,6 +263,13 @@ private struct TaskInspectorActions: View {
         action(
           "Approve specification...", .taskApprove, allowed: independentAllowed(verification: false)
         )
+        if task["repetitive"]?.boolean == true {
+          Divider()
+          action("Configure recurrence...", .taskRecurrence)
+          if task["recurrence"]?["reconcile_required"]?.boolean == true {
+            action("Reconcile restored schedule...", .taskRecurrenceReconcile)
+          }
+        }
         Divider()
         action("Request stop...", .taskStop)
         action("Withdraw decisions...", .taskWithdraw)
@@ -316,4 +330,144 @@ private struct TaskHistoryRecords: View {
 private struct TaskHistorySnapshot: Identifiable {
   let id: Int64
   let record: JSONValue
+}
+
+private struct TaskPinnedPublicationsSection: View {
+  let pins: [JSONValue]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Label("Pinned shared publications (read-only versions)", systemImage: "pin")
+        .font(.headline)
+      ForEach(Array(pins.enumerated()), id: \.offset) { _, pin in
+        HStack(alignment: .top, spacing: 10) {
+          VStack(alignment: .leading, spacing: 3) {
+            EntityLink(
+              pin["publication_id"]?.string,
+              title: pin["title"]?.string ?? pin["version_id"]?.string ?? "Publication"
+            ).font(.subheadline.weight(.medium))
+            Text(
+              "\((pin["kind"]?.string ?? "publication").capitalized) · rev \(pin["revision"]?.display ?? "?") · \(pin["version_id"]?.string ?? "")"
+            )
+            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+          }
+          Spacer()
+        }
+      }
+    }
+  }
+}
+
+private struct TaskRecurrenceSection: View {
+  let model: AppModel
+  let task: JSONValue
+  let taskID: String
+  let actionsEnabled: Bool
+  private var statusQuery: ReadQuery { ReadQuery(.taskRecurrence, id: taskID) }
+  private var occurrencesQuery: ReadQuery { ReadQuery(.taskOccurrences, id: taskID, limit: 10) }
+
+  var body: some View {
+    let recState = model.resource(statusQuery)
+    let occState = model.resource(occurrencesQuery)
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Label("Recurring schedule & occurrences", systemImage: "repeat")
+          .font(.headline)
+        Spacer()
+        TaskEditorButton(
+          model: model, title: "Configure schedule", symbol: "calendar.badge.clock",
+          request: .init(.taskRecurrence, target: taskID, basis: task),
+          enabled: actionsEnabled)
+        if task["recurrence"]?["reconcile_required"]?.boolean == true
+          || recState.value?["reconcile_required"]?.boolean == true
+        {
+          TaskEditorButton(
+            model: model, title: "Reconcile", symbol: "checkmark.arrow.trianglehead.counterclockwise",
+            request: .init(.taskRecurrenceReconcile, target: taskID, basis: task),
+            enabled: actionsEnabled)
+        }
+      }
+      TaskReadStatus(state: recState)
+      if let status = recState.value {
+        if let rule = status["rule"], rule != .null {
+          let cadence = rule["cadence"]?.string ?? "weekly"
+          let interval = rule["interval"]?.integer ?? 1
+          let tz = rule["timezone"]?.string ?? "UTC"
+          let hh = String(format: "%02lld", rule["hour"]?.integer ?? 0)
+          let mm = String(format: "%02lld", rule["minute"]?.integer ?? 0)
+          let missed = rule["missed_policy"]?.string ?? "skip"
+          let inherit = rule["inherit_readiness"]?.boolean == true ? "inherit readiness" : "per-child approval"
+          Text(
+            "Every \(interval) \(cadence) at \(hh):\(mm) (\(tz)) · missed: \(missed) · \(inherit) · schedule rev \(status["schedule_revision"]?.display ?? "1")"
+          )
+          .font(.callout)
+        }
+        if status["eligible"]?.boolean == true {
+          if let due = status["due_period"], due != .null {
+            Label(
+              "Due now: \(due["period_key"]?.string ?? "") (awaiting idle worker evaluation)",
+              systemImage: "clock.badge.exclamationmark"
+            ).font(.callout).foregroundStyle(.orange)
+          } else if let nextAt = status["next_due_at"]?.integer, nextAt > 0 {
+            TaskTimestamp(seconds: nextAt, label: "Next eligible boundary")
+          }
+        } else if let reason = status["blocked_reason"]?.string, !reason.isEmpty {
+          Label("Blocked (\(status["blocked_code"]?.string ?? "blocked")): \(reason)", systemImage: "exclamationmark.triangle")
+            .font(.callout).foregroundStyle(.orange)
+        }
+        HStack(spacing: 18) {
+          Text("Generated children: \(status["total_generated"]?.display ?? "0")")
+            .font(.caption).foregroundStyle(.secondary)
+          if let last = status["last_occurrence"], last != .null,
+            let childID = last["child_task_id"]?.string, !childID.isEmpty
+          {
+            HStack(spacing: 6) {
+              Text("Last:").font(.caption).foregroundStyle(.secondary)
+              EntityLink(childID, title: last["period_key"]?.string ?? childID).font(.caption)
+              if let childStatus = status["last_child_status"]?.string, !childStatus.isEmpty {
+                Text("(\(childStatus))").font(.caption).foregroundStyle(.secondary)
+              }
+            }
+          }
+        }
+      }
+      let items = occState.items
+      if !items.isEmpty {
+        DisclosureGroup("Recent occurrences (\(items.count))") {
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, occ in
+              HStack {
+                if let childID = occ["child_task_id"]?.string, !childID.isEmpty {
+                  EntityLink(childID, title: occ["period_key"]?.string ?? childID)
+                    .font(.caption.weight(.medium))
+                } else {
+                  Text("\(occ["period_key"]?.string ?? "period") (reconciled skip)")
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(
+                  "lag \(occ["scheduling_lag_seconds"]?.display ?? "0")s (busy \(occ["busy_deferred_seconds"]?.display ?? "0")s)"
+                )
+                .font(.caption2).foregroundStyle(.secondary)
+              }
+            }
+          }.padding(.top, 6)
+        }.font(.callout)
+      }
+    }
+    .padding(14)
+    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    .task(id: taskID) {
+      await model.load(statusQuery)
+      await model.load(occurrencesQuery)
+    }
+    .onAppear {
+      model.retainObservation(statusQuery)
+      model.retainObservation(occurrencesQuery)
+    }
+    .onDisappear {
+      model.releaseObservation(statusQuery)
+      model.releaseObservation(occurrencesQuery)
+    }
+  }
 }

@@ -2,7 +2,8 @@ import Foundation
 
 public enum EditorKind: String, Codable, Sendable {
   case message, reply, messageRead, messageReceipt, requestReport
-  case taskCreate, taskEdit, taskAssign, taskProvider, taskWorkspace, taskStatus, taskApprove,
+  case taskCreate, taskEdit, taskRecurrence, taskRecurrenceReconcile, taskAssign, taskProvider,
+    taskWorkspace, taskStatus, taskApprove,
     taskVerify, taskStop, taskWithdraw, taskArchive
   case comment, commentEdit, worklog, note, knowledge, projectCreate, projectEdit, status, mode,
     preferences, mention
@@ -24,6 +25,8 @@ public enum EditorKind: String, Codable, Sendable {
     case .requestReport: "Report request state"
     case .taskCreate: "Create task"
     case .taskEdit: "Edit task details"
+    case .taskRecurrence: "Configure recurrence schedule"
+    case .taskRecurrenceReconcile: "Reconcile restored schedule"
     case .taskAssign: "Assign task"
     case .taskProvider: "Choose task provider"
     case .taskWorkspace: "Set workspace"
@@ -57,9 +60,10 @@ public enum EditorKind: String, Codable, Sendable {
     case .messageReceipt: "Update disposition"
     case .requestReport: "Send update"
     case .taskCreate: "Create task"
-    case .taskEdit, .commentEdit, .knowledge, .projectEdit, .status, .preferences,
+    case .taskEdit, .taskRecurrence, .commentEdit, .knowledge, .projectEdit, .status, .preferences,
       .publicationEdit:
       "Save changes"
+    case .taskRecurrenceReconcile: "Reconcile schedule"
     case .taskAssign: "Assign task"
     case .taskProvider: "Save provider"
     case .taskWorkspace: "Set workspace"
@@ -137,6 +141,23 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var allowProjectEdits: Bool?
   public var catalogBinding: JSONValue?
   public var relatedTaskID: String?
+  public var repetitive = false
+  public var configureRecurrence = false
+  public var recurrenceCadence = "weekly"
+  public var recurrenceInterval = 1
+  public var recurrenceTimezone = "UTC"
+  public var recurrenceHour = 9
+  public var recurrenceMinute = 0
+  public var recurrenceWeekdays: [Int] = [1]
+  public var recurrenceMonthDay = 1
+  public var recurrenceFirstEligibleAt: Int64 = 0
+  public var recurrenceMissedPolicy = "skip"
+  public var recurrenceMaxCatchUp = 2
+  public var recurrenceInheritReadiness = false
+  public var recurrenceRequirePriorTerminal = false
+  public var recurrencePaused = false
+  public var reconcileEffectiveFromAt: Int64 = 0
+  public var reconcileSkipPeriodKeys = ""
 
   public init(request: EditorRequest, actorID: String) {
     let basis = request.basis
@@ -167,6 +188,31 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     knowledgeKind = basis?["kind"]?.string ?? "memory"
     selected = basis?["selected"]?.boolean ?? false
     archived = basis?["archived"]?.boolean ?? false
+    repetitive = basis?["repetitive"]?.boolean ?? false
+    let nowUnix = Int64(Date().timeIntervalSince1970)
+    let defaultTz = TimeZone.current.identifier.isEmpty ? "UTC" : TimeZone.current.identifier
+    if let rec = basis?["recurrence"], rec != .null {
+      configureRecurrence = true
+      recurrenceCadence = rec["cadence"]?.string ?? "weekly"
+      recurrenceInterval = max(1, Int(rec["interval"]?.integer ?? 1))
+      recurrenceTimezone = rec["timezone"]?.string ?? defaultTz
+      recurrenceHour = Int(rec["hour"]?.integer ?? 9)
+      recurrenceMinute = Int(rec["minute"]?.integer ?? 0)
+      recurrenceWeekdays =
+        rec["weekdays"]?.array?.compactMap { $0.integer.map(Int.init) } ?? [1]
+      recurrenceMonthDay = max(1, Int(rec["month_day"]?.integer ?? 1))
+      recurrenceFirstEligibleAt = rec["first_eligible_at"]?.integer ?? nowUnix
+      recurrenceMissedPolicy = rec["missed_policy"]?.string ?? "skip"
+      recurrenceMaxCatchUp = max(1, Int(rec["max_catch_up"]?.integer ?? 2))
+      recurrenceInheritReadiness = rec["inherit_readiness"]?.boolean ?? false
+      recurrenceRequirePriorTerminal = rec["require_prior_terminal"]?.boolean ?? false
+      recurrencePaused = rec["paused"]?.boolean ?? false
+      reconcileEffectiveFromAt = max(rec["restored_at"]?.integer ?? nowUnix, nowUnix)
+    } else {
+      recurrenceTimezone = defaultTz
+      recurrenceFirstEligibleAt = nowUnix
+      reconcileEffectiveFromAt = nowUnix
+    }
     switch request.kind {
     case .signInRequest:
       let candidate =
@@ -205,6 +251,55 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     default: []
     }
   }
+
+    public func buildRecurrenceRuleJSON() throws -> JSONValue {
+      guard ["hourly", "daily", "weekly", "monthly"].contains(recurrenceCadence) else {
+        throw CLIFailure.invalid("Choose hourly, daily, weekly or monthly cadence.")
+      }
+      guard (1...366).contains(recurrenceInterval) else {
+        throw CLIFailure.invalid("Recurrence interval must be 1-366.")
+      }
+      let tz = recurrenceTimezone.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !tz.isEmpty, tz.lowercased() != "local", TimeZone(identifier: tz) != nil else {
+        throw CLIFailure.invalid("Choose a valid canonical IANA timezone such as UTC or America/Los_Angeles.")
+      }
+      guard (0...23).contains(recurrenceHour), (0...59).contains(recurrenceMinute) else {
+        throw CLIFailure.invalid("Hour must be 0-23 and minute 0-59.")
+      }
+      let firstAt = recurrenceFirstEligibleAt > 0 ? recurrenceFirstEligibleAt : Int64(Date().timeIntervalSince1970)
+      var rule: [String: JSONValue] = [
+        "cadence": .string(recurrenceCadence),
+        "interval": .integer(Int64(recurrenceInterval)),
+        "timezone": .string(tz),
+        "hour": .integer(Int64(recurrenceCadence == "hourly" ? 0 : recurrenceHour)),
+        "minute": .integer(Int64(recurrenceMinute)),
+        "first_eligible_at": .integer(firstAt),
+        "missed_policy": .string(recurrenceMissedPolicy),
+        "edit_effect": .string("next-period"),
+        "inherit_readiness": .bool(recurrenceInheritReadiness),
+        "require_prior_terminal": .bool(recurrenceRequirePriorTerminal),
+        "paused": .bool(recurrencePaused),
+      ]
+      if recurrenceCadence == "weekly" {
+        let days = Array(Set(recurrenceWeekdays.filter { (1...7).contains($0) })).sorted()
+        guard !days.isEmpty else {
+          throw CLIFailure.invalid("Select at least one weekday (Monday=1 ... Sunday=7).")
+        }
+        rule["weekdays"] = .array(days.map { .integer(Int64($0)) })
+      } else if recurrenceCadence == "monthly" {
+        guard (1...31).contains(recurrenceMonthDay) else {
+          throw CLIFailure.invalid("Monthly day must be 1-31.")
+        }
+        rule["month_day"] = .integer(Int64(recurrenceMonthDay))
+      }
+      if recurrenceMissedPolicy == "catch-up" {
+        guard (1...32).contains(recurrenceMaxCatchUp) else {
+          throw CLIFailure.invalid("Catch-up limit must be 1-32 periods.")
+        }
+        rule["max_catch_up"] = .integer(Int64(recurrenceMaxCatchUp))
+      }
+      return .object(rule)
+    }
 
   public func mutation(for request: EditorRequest) throws -> Mutation {
     let revision = request.reviewedRevision
@@ -272,6 +367,12 @@ public struct EditorDraft: Codable, Hashable, Sendable {
           fields["provider"] = .string(provider)
           fields["model"] = .string(model)
         }
+        if repetitive {
+          fields["repetitive"] = .bool(true)
+          if configureRecurrence {
+            fields["recurrence"] = try buildRecurrenceRuleJSON()
+          }
+        }
         result = Mutation(.taskCreate, body: .object(fields))
       } else {
         try text(reason, "Reason", maximum: 8192)
@@ -308,6 +409,35 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         result = Mutation(
           .taskChange, target: request.target, body: .object(fields), revision: revision)
       }
+    case .taskRecurrence:
+      try text(reason, "Reason", maximum: 8192)
+      let rule = try buildRecurrenceRuleJSON()
+      result = Mutation(
+        .taskChange, target: request.target,
+        body: .object(["kind": .string("recurrence"), "recurrence": rule, "reason": .string(reason)]),
+        revision: revision)
+    case .taskRecurrenceReconcile:
+      try text(reason, "Reason", maximum: 8192)
+      guard reconcileEffectiveFromAt > 0 else {
+        throw CLIFailure.invalid("Provide a positive UTC Unix timestamp for effective_from_at.")
+      }
+      let skipKeys =
+        reconcileSkipPeriodKeys
+        .split(whereSeparator: { $0 == "," || $0.isNewline })
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+      var recBody: [String: JSONValue] = ["effective_from_at": .integer(reconcileEffectiveFromAt)]
+      if !skipKeys.isEmpty {
+        recBody["skip_period_keys"] = .array(skipKeys.map(JSONValue.string))
+      }
+      result = Mutation(
+        .taskChange, target: request.target,
+        body: .object([
+          "kind": .string("recurrence-reconcile"),
+          "reconcile": .object(recBody),
+          "reason": .string(reason),
+        ]),
+        revision: revision)
     case .taskAssign, .taskProvider, .taskWorkspace, .taskStatus, .taskApprove, .taskVerify,
       .taskStop, .taskWithdraw, .taskArchive:
       let kinds: [EditorKind: String] = [

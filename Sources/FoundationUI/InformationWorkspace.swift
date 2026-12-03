@@ -20,7 +20,7 @@ struct InformationWorkspace: View {
       [
         ReadQuery(.work), ReadQuery(.status), ReadQuery(.identity), ReadQuery(.configuration),
         ReadQuery(.upgrade),
-      ]
+      ] + (model.actor?.founder == true ? [ReadQuery(.retention)] : [])
     case .help: [ReadQuery(.guides)]
     default: []
     }
@@ -307,6 +307,7 @@ struct InformationWorkspace: View {
     case .status: "Authoritative actor and local snapshot"
     case .identity: "Current public identity binding"
     case .configuration: "Local configuration (private paths; no export)"
+    case .retention: "Server storage & retention classes (Founder)"
     case .upgrade: "Local upgrade receipts/status"
     default: kind.rawValue.capitalized
     }

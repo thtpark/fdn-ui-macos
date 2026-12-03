@@ -194,7 +194,8 @@ public enum HumanWritePolicy {
       if basis?["project_id"]?.string == "project_adhoc" && !ownAdhoc && !projectAuthority {
         throw denied("Only the Adhoc task's creator/assignee or project authority may change it.")
       }
-      if ["assign", "provider", "approve", "verify"].contains(change) && !projectAuthority
+      if ["assign", "provider", "approve", "verify", "recurrence", "recurrence-reconcile"]
+        .contains(change) && !projectAuthority
         && !(change == "approve" && ownAdhoc)
       {
         throw denied("This task decision requires current project authority.")

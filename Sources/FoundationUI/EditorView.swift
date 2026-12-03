@@ -283,6 +283,8 @@ struct EditorView: View {
         "Reports progress only; no work is started."
       ).foregroundStyle(.orange)
     case .taskCreate, .taskEdit: taskFields
+    case .taskRecurrence: recurrenceFields
+    case .taskRecurrenceReconcile: recurrenceReconcileFields
     case .taskAssign:
       agentPicker("Assignee", selection: $draft.assignee)
       providerFields
@@ -505,6 +507,13 @@ struct EditorView: View {
           text: Binding(
             get: { draft.relatedTaskID ?? "" },
             set: { draft.relatedTaskID = $0.isEmpty ? nil : $0 }))
+        Toggle("Repetitive parent task", isOn: $draft.repetitive)
+        if draft.repetitive {
+          Toggle("Configure recurring schedule now", isOn: $draft.configureRecurrence)
+          if draft.configureRecurrence {
+            recurrenceControls
+          }
+        }
         DisclosureGroup("Preferred provider & model (optional)") { providerFields }
       }
       HStack {
@@ -650,7 +659,8 @@ struct EditorView: View {
   private var needsReason: Bool {
     (request.kind == .preferences && !request.target.isEmpty)
       || [
-        .taskEdit, .taskAssign, .taskProvider, .taskWorkspace, .taskStatus, .taskApprove,
+        .taskEdit, .taskRecurrence, .taskRecurrenceReconcile, .taskAssign, .taskProvider,
+        .taskWorkspace, .taskStatus, .taskApprove,
         .taskVerify,
         .taskStop, .taskWithdraw, .taskArchive, .note, .projectEdit, .mode, .requestReport,
         .signInRequest, .usageReset,
@@ -673,6 +683,100 @@ struct EditorView: View {
         .accessibilityLabel(label)
     }
   }
+  private var recurrenceFields: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      Text("Configure recurring schedule for \(request.basis?["title"]?.string ?? request.target)")
+        .font(.headline)
+      recurrenceControls
+      Text(
+        "Schedule changes increment the schedule revision and invalidate readiness so the updated template receives explicit sign-off."
+      )
+      .font(.callout).foregroundStyle(.orange)
+    }
+  }
+
+  private var recurrenceControls: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 16) {
+        Picker("Cadence", selection: $draft.recurrenceCadence) {
+          ForEach(["hourly", "daily", "weekly", "monthly"], id: \.self) {
+            Text($0.capitalized).tag($0)
+          }
+        }
+        Stepper("Every \(draft.recurrenceInterval)", value: $draft.recurrenceInterval, in: 1...366)
+      }
+      field("IANA timezone (e.g. UTC, America/Los_Angeles)", text: $draft.recurrenceTimezone)
+      HStack(spacing: 16) {
+        if draft.recurrenceCadence != "hourly" {
+          Stepper("Hour: \(draft.recurrenceHour)", value: $draft.recurrenceHour, in: 0...23)
+        }
+        Stepper("Minute: \(draft.recurrenceMinute)", value: $draft.recurrenceMinute, in: 0...59)
+      }
+      if draft.recurrenceCadence == "weekly" {
+        HStack(spacing: 8) {
+          ForEach(
+            [(1, "Mon"), (2, "Tue"), (3, "Wed"), (4, "Thu"), (5, "Fri"), (6, "Sat"), (7, "Sun")],
+            id: \.0
+          ) { day, label in
+            Toggle(
+              label,
+              isOn: Binding(
+                get: { draft.recurrenceWeekdays.contains(day) },
+                set: { on in
+                  if on {
+                    if !draft.recurrenceWeekdays.contains(day) {
+                      draft.recurrenceWeekdays.append(day)
+                      draft.recurrenceWeekdays.sort()
+                    }
+                  } else if draft.recurrenceWeekdays.count > 1 {
+                    draft.recurrenceWeekdays.removeAll { $0 == day }
+                  }
+                })
+            ).toggleStyle(.button)
+          }
+        }
+      } else if draft.recurrenceCadence == "monthly" {
+        Stepper(
+          "Day of month: \(draft.recurrenceMonthDay)", value: $draft.recurrenceMonthDay, in: 1...31)
+      }
+      Picker("Missed periods", selection: $draft.recurrenceMissedPolicy) {
+        Text("Skip historical missed periods (default)").tag("skip")
+        Text("Bounded catch-up").tag("catch-up")
+      }
+      if draft.recurrenceMissedPolicy == "catch-up" {
+        Stepper(
+          "Max catch-up periods: \(draft.recurrenceMaxCatchUp)",
+          value: $draft.recurrenceMaxCatchUp, in: 1...32)
+      }
+      Toggle(
+        "Inherit readiness approval under current template policy",
+        isOn: $draft.recurrenceInheritReadiness)
+      Toggle(
+        "Require prior child task to reach terminal state first",
+        isOn: $draft.recurrenceRequirePriorTerminal)
+      Toggle("Pause schedule", isOn: $draft.recurrencePaused)
+    }
+  }
+
+  private var recurrenceReconcileFields: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("Reconcile restored recurring template").font(.headline)
+      Text(
+        "After restoring from an encrypted backup, verify whether any period already produced external side effects before clearing the reconcile_required fence."
+      )
+      .font(.callout).foregroundStyle(.orange)
+      DatePicker(
+        "Effective from (UTC)",
+        selection: Binding(
+          get: { Date(timeIntervalSince1970: TimeInterval(draft.reconcileEffectiveFromAt)) },
+          set: { draft.reconcileEffectiveFromAt = Int64($0.timeIntervalSince1970) }),
+        displayedComponents: [.date, .hourAndMinute])
+      multiline(
+        "Skip period keys (optional, comma or newline separated, e.g. daily:2026-12-02)",
+        text: $draft.reconcileSkipPeriodKeys, height: 90)
+    }
+  }
+
   private func choice(_ label: String, options: [String]) -> some View {
     Picker(label, selection: $draft.choice) { ForEach(options, id: \.self) { Text($0).tag($0) } }
   }
