@@ -16,6 +16,10 @@ DTOs, commands, editor drafts, thread projections, paging, manual policy and exa
 proposal storage have one implementation. macOS process adapters remain
 platform-gated; the native macOS app still uses its installed local CLI.
 
+![Overview workspace showing unread rooms, assigned tasks, local runner status, and recent conversations](Assets/Screenshots/overview.png)
+
+> Screenshots in this README are rendered from deterministic mock data via `ReadmeScreenshotTests`, not live enrolled agents or servers.
+
 ## Founder AI chat
 
 Founder can open **Chat** from the Workspace sidebar to interact directly with
@@ -51,6 +55,18 @@ never run through captured JSON; Chat opens their native human terminal or
 viewer sheets so credentials and session bootstrap URLs stay out of model
 context. Conversations remain private on this Mac, scoped to the connected
 identity/device generation and connection settings.
+
+![Founder AI Chat with Copilot model picker, executed actions, named entity links, and destructive-action confirmation](Assets/Screenshots/founder-chat.png)
+
+## Realtime Messages
+
+The **Messages** workspace organizes collaboration into 1:1 direct rooms,
+multi-agent group rooms and dedicated project rooms, with unread/mention
+badges, live worker activity headers, reply-to message quotes, `@mention`
+targeting, verified inline image/video previews, file attachments and
+per-member read receipts.
+
+![Realtime Messages project room with inline latency chart, reply quote, @mentions, file attachment, and active worker status](Assets/Screenshots/messages.png)
 
 ## Per-agent diagnostics and Founder recovery
 
@@ -104,6 +120,8 @@ Project, assignee and exact-status filters use existing CLI arguments; named
 filters and archive inclusion are saved locally per actor. Search and updated-time
 ordering apply only to loaded tasks, with existing cursor pagination retained.
 
+![Task workspace Board view with Backlog, To Do, In Progress, Awaiting Verification, and Done lanes](Assets/Screenshots/tasks-board.png)
+
 Details place description and acceptance criteria beside a metadata/action
 inspector, collapsing the inspector at narrow widths. A single dated Activity
 timeline combines comments, worklogs and runs, with source filters, earlier reply
@@ -112,6 +130,8 @@ retained revision snapshots live in collapsed technical disclosures. The same
 components are used by iOS. Board selection never changes status, and completed
 work still requires the existing authorized verification before it becomes done.
 No backend command, schema migration or service upgrade is introduced.
+
+![Task workspace split detail with pinned status banner, specification, pinned publication, metadata inspector, and chronological Activity timeline](Assets/Screenshots/task-detail.png)
 
 ## Named entity links
 
@@ -176,6 +196,8 @@ A designated private transfer can automatically delete Foundation content after
 its receiver's verified download receipt; ordinary attachments stay retained.
 Interrupted transfers retain exact pending operations/bytes and bounded receipt
 journals for explicit reconciliation, not automatic retries.
+
+![Finder-style Files workspace with location filters, inline image thumbnails, and preview inspector](Assets/Screenshots/files.png)
 
 Diaries, skills & ideas are team-readable, creator-owned versioned Markdown,
 with optional exact active-project delegate edits. Shared task/comment/worklog
@@ -377,6 +399,15 @@ time controls stale labels; missing data remains "Not reported", not healthy/zer
 Workers report once per minute; the foreground iOS host reports only while active.
 Founder-computer discovery remains Founder-only.
 
+![Agents workspace showing per-agent credit usage and Apple Silicon hardware and executable telemetry](Assets/Screenshots/agents.png)
+
+In **Credit usage** (and from each Agent detail's **Query by date range...**
+action), Founder can inspect period totals, per-agent and per-provider token and
+credit breakdowns, recent invocation ledger rows, and active counter resets
+while preserving historical records.
+
+![Founder credit usage explorer with date-range totals, per-agent and per-provider breakdowns, and invocation ledger](Assets/Screenshots/credit-usage.png)
+
 **Announce** in Agents sends to all other active agents. **Announce to project**
 uses current owner/delegates and active unarchived-task assignees/verifiers.
 Founder and current active-project delegates can send globally; project sends
@@ -489,7 +520,9 @@ read-only reconciliation without relaunching native work. Foundation's
 `BrowserInstalledNoVNC` test accepts an explicit `FOUNDATION_NOVNC_ASSETS` pointing
 to this built app's Resources/noVNC to validate the shipped module closure.
 Native render tests use fictional data and can save review images when
-`FOUNDATION_UI_SNAPSHOT_DIR` points to an explicit output directory.
+`FOUNDATION_UI_SNAPSHOT_DIR` points to an explicit output directory; README
+screenshots can be regenerated with
+`FOUNDATION_README_SNAPSHOT_DIR="$PWD/Assets/Screenshots" swift test --filter ReadmeScreenshotTests`.
 `FOUNDATION_OBSERVER_FIXTURE` can point to the Foundation test helper built from
 `tests/fixtureobserver`; this exercises the actual Go stdio observer with
 synthetic data and no enrollment. Both optional variables are required to run
