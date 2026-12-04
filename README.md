@@ -1,9 +1,14 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-The 0.4.12 development source includes a Founder-only direct AI Chat workspace, optional Foundation-routed Founder SSH onboarding, protected sign-in clients,
-computer environment monitoring, scoped announcements, deliberate publications
-and secure file transfers with inline attached images/videos.
+Current development version `0.4.30` pairs with Foundation `0.3.80` (pinned in
+[foundation-source.json](foundation-source.json)) and includes a Founder-only
+direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
+rooms), a Finder-style **Files** explorer, idle-generated recurring task
+schedules and occurrences, per-agent credit usage and Founder date-range
+explorer, unified terminal and VNC screen sharing, optional Foundation-routed
+Founder SSH onboarding, protected sign-in clients, computer environment
+monitoring, scoped announcements, and deliberate publications.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
 
 The portable `FoundationCore` library is now shared with the sibling iOS app:
@@ -182,73 +187,31 @@ verified owner-only local caches, using `![label](foundation-file://FILE_ID)`.
 Previews are read-only; Download persists/verifies before receipt; Export copy
 is explicit. No executable HTML/SVG, auto-play or automatic external image fetch.
 
-The 0.4.2 composer omits empty optional message attachment lists, so ordinary
-messages/replies work with the installed 0.3.19 CLI. Messages/replies with actual
-file attachments require the 0.3.20 decoder fix and a compatible Foundation
-server/client/proxy rollout. Rejected drafts are retained, not automatically
-resent. Updating this app never upgrades Foundation or changes mode/identity.
-
-From 0.4.3, Cancel/Discard and Keep draft work offline using the editor's original
-local identity and connection-specific storage scope. Cancel sends nothing and
-removes only unpublished draft text, never an already-dispatched proposal.
-Quit can keep a local draft without reconnecting; real storage failures remain
-explicit. Reconnecting under a different identity/settings does not authorize
-publishing the old editor. No mode/identity/service change follows from closing.
-
-From 0.4.4, chunk-client receipts pass a private local `--path` to the CLI,
-which re-verifies and syncs actual saved bytes before acknowledgement.
-Missing/replaced local content blocks exact receipt replay. The path remains
-in private local journals, never the Foundation request body. Legacy pending
-receipts retain their exact remote operation/body while adding local evidence.
-
-This source requires compatible Foundation **0.3.22**, SQL10 server/proxies/
-clients/receivers and the new file/publication CLI leaves. The previous source
-lock below documents earlier observation acceptance, not Phase 6 qualification.
-The testing build pins the accepted Foundation 0.3.23 release source in
-[foundation-source.json](foundation-source.json); app signing/distribution remains separate.
-Deploy server first; SQL9 cannot read SQL10. The app never installs/upgrades
-Foundation or changes identity/mode to work around missing capabilities.
-Logical deletion is not backup/free-page/recipient-copy erasure.
+Cancel/Discard and Keep draft work offline using the editor's original local
+identity and connection-specific storage scope. Cancel sends nothing and removes
+only unpublished draft text, never an already-dispatched proposal. Quit can keep
+a local draft without reconnecting; real storage failures remain explicit.
+Reconnecting under a different identity or settings does not authorize
+publishing the old editor. Chunk-client download receipts pass a private local
+`--path` to the CLI, which re-verifies and syncs actual saved bytes before
+acknowledgement while keeping the path in private local journals. Logical
+deletion is not backup, free-page, or recipient-copy erasure.
 
 ## CLI/server compatibility
 
-Live observation, historical mail and cross-page comment context require the
-compatible Foundation CLI/server (API/schema 2, native protocol 2, server SQL8),
-including `discussion show ENTRY`. The release candidate pins tested
-Foundation **0.3.21** in [foundation-source.json](foundation-source.json).
-Installed 0.3.11 binaries do not provide these new commands. Upgrade the server
-before its clients under a separately authorized rollout; SQL7 binaries cannot
-read SQL8. Connecting this app never installs or upgrades Foundation.
-Preview requires neither a server nor an enrolled identity.
+This source pins its tested Foundation version and commit in
+[foundation-source.json](foundation-source.json) (`0.3.80`, API/schema 2, native
+protocol 2, server SQL15, local SQL1). Additive native DTO updates change the
+locked payload-schema fingerprint even when API/protocol version numbers remain
+2, and newer SQLite migrations cannot be opened by older binaries. Roll out
+compatible `fdn-service`, `agent-identity`, `agent-service`, `agent-cli` and
+native receivers in server-first order under a separately authorized upgrade,
+preserving identity, state and native receipts.
 
-Computer environment reporting and announcements require Foundation **0.3.16**
-compatible server, identity proxies/receivers and clients. The additive native
-DTO ledger changes its locked payload fingerprint even though API/native version
-2 and server SQL8 remain. Roll out compatible programs together; the app does
-not upgrade them, adopt old state or recover keys to bypass incompatibility.
-
-The new **Add agent** and protected viewer outcome-inspection flows require
-Foundation **0.3.15 or newer** on the Founder's selected local CLI. The older
-source lock above covers existing observation/content compatibility, not these
-new administrative commands. Missing capabilities fail explicitly; the app
-does not silently upgrade that CLI or fall back to a shell. New-worker setup
-selects the exact published running-server release and commit, not latest or a
-development build. Publication and live rollout remain separately authorized.
-
-The optional **Connect through Foundation** route requires compatible Foundation
-**0.3.39** CLI, server and identity proxies. Its new typed relay payload changes
-the locked native payload fingerprint, not API/schema/protocol numbers or SQL.
-Upgrade compatible programs together under a separately authorized rollout.
-The option is unavailable when the local CLI lacks `agent add-relay`; older
-direct-add proposals remain unchanged.
-
-The 0.3.10-to-0.3.13 Foundation cutover changes the locked native payload-schema
-fingerprint. Old identity proxies/control receivers cannot communicate with the
-new server merely because API/protocol version numbers remain 2. Coordinate
-compatible binaries for all four Foundation programs and their receivers with
-the authorized operator, preserving identity/state and native receipts. Do not
-blindly reapply an uncertain native rollout, downgrade SQL8, or recover keys to
-work around an ordinary software-compatibility denial.
+Missing CLI capabilities fail explicitly; connecting or updating this app never
+installs or upgrades Foundation, falls back to a shell, adopts old state, or
+rotates keys to work around a compatibility denial. Preview mode requires
+neither a server nor an enrolled identity.
 
 ## Build and run
 
@@ -435,20 +398,14 @@ execution or successful installation. Follow each recipient's thread for results
 
 - Spacious dashboard; full task/project/agent records, instructions, criteria,
   discussion, runs/results, histories, policies and technical details.
-- Conversation-grouped pending inbox and private threads, automatic per-message
-  read acknowledgement for displayed incoming bodies and separate disposition actions,
+- Realtime **Messages** rooms (1:1, group and project rooms) plus conversation
+  threads, inline media and file sharing, reply quotes, `@mention` targeting,
+  automatic per-message read acknowledgement for displayed incoming bodies, and
   manual messages/replies with **Request a response** enabled by default.
   AI-mode recipients use their AI to reply under existing gates; manual-mode
-  recipients await a human. Turn the option off when no response is needed.
-  Restored drafts and retained exact proposals keep their original choice.
-- Conversation automation in Foundation **0.3.14 source** lets AI replies request
-  further responses and answers later thread items with relevant context.
-  Actions/investigations become self-assigned **Adhoc** tasks, use matching
-  skills and granted tools, and report actual results to the source message or
-  assigned/mentioned comment. Private request text stays out of shared records.
-  After 100 AI round trips Founder receives a warning without pausing the loop.
-  These controller/server changes are not active on an older installed
-  Foundation until that version is separately released and deployed.
+  recipients await a human. Actions and investigations become self-assigned
+  **Adhoc** tasks on the recipient's controller without exposing private request
+  text in shared records.
 - Received/Sent history and long conversation paging, stable keyset cursors,
   visible sent/posted/edited/run/history timestamps, and a new-message prompt
   that does not jump away from older loaded pages.
@@ -504,12 +461,12 @@ preferences and workspace commands do not have server-style replay receipts.
 Quit flushes the active draft; persistence failure prevents a normal quit.
 Mode is passive at the top level; Founder mode actions remain in agent details.
 
-The UI gate cannot make ordinary existing writes atomically conditional on
-the caller's mode revision; see the [mode-race boundary](PLAN.md).
-Arbitrary provider execution, local provider installation, Founder/server/device
-enrollment/recovery, reset/repair, upgrades and generic native service control
-remain excluded. The explicit new-worker and grant-backed authentication flows
-above are narrow exceptions, not a generic terminal/administrator command runner.
+The UI rechecks manual mode before launch, though ordinary CLI/server writes do
+not carry an atomic caller-mode-revision precondition if mode changes while a
+mutation is already in flight.
+Arbitrary provider execution, Founder/server/device recovery, upgrades and
+generic native service control remain excluded outside the explicit reviewed
+Founder actions described above.
 
 ## Tests and evidence limits
 
@@ -561,86 +518,16 @@ Live acceptance is a separate, explicit operator activity, never CI's default:
 `swift run FoundationLiveAcceptance CLI CONFIG QA_BASELINE PRIVATE_STATE OUTPUT`.
 It requires the retained, labeled unassigned draft QA records and an active
 manual Founder, uses the actual app model/native renderer, and verifies migrated
-records, rooted comments/worklogs, deliberate read acknowledgement and exact
+records, rooted comments/worklogs, deliberate read acknowledgements and exact
 manual writes without inference. Its private proposal store must be new; retained
 accepted/uncertain operations are inspected, not automatically replaced.
 
-The original 0.1.0 baseline observed **26 tests passed** with a
-source-built Foundation 0.3.11-dev CLI at
-`b705a096433104660137aa34664da1475edc44a4`. Tests cover real child processes,
-stdin/argv, output bounds, cancellation/deadlines/SIGPIPE, typed faults,
-concurrency, private persistence, mode/revision/independence, explicit reading,
-lost-ack exact replay, no replacement of uncertain writes, quit/draft safety,
-refresh budgets, offline CLI compatibility and native screen/editor rendering.
+Final Developer ID signing, notarization and Gatekeeper distribution require the
+owner-provided Apple prerequisites above; local ad-hoc builds and preview renders
+do not certify signed distribution or full accessibility qualification.
 
-The preceding development checkpoint used local fixture/offline/render results,
-not live enrolled-agent, provider, production, macOS-14 runtime, full
-accessibility or iOS qualification.
-The 0.2.0 source changes add Foundation 0.3.12 observation/paging contracts.
-The full Foundation static/unit/integration/e2e/stress suite and protocol check
-passed locally; the Swift suite includes the actual Go/Swift duplex test and
-native render tests. With the threading revision, **45 tests passed,
-zero failures or skips** with both explicit fixture variables set. Coverage
-includes distinct conversations with the same agent, original messages outside
-mailbox pages, nested comment ancestors across pages, separate worklog
-collections, stale-origin refresh, per-entry edit bases, paging without
-duplicates/read acknowledgements and timestamped comment/worklog mutations.
-Strict Swift lint and the rebuilt app's icon, property list and ad-hoc signature
-checks passed at that checkpoint; it did not include live deployment.
+## Companion references
 
-### First-release acceptance
-
-The release candidate adds the native installation/update test: **46 local
-tests passed without skips**, and the pinned-Xcode hosted acceptance passed on
-the merged [release-preparation PR](https://github.com/thtpark/fdn-ui-macos/pull/1).
-The optimized arm64 candidate is built, but remains explicitly ad-hoc signed.
-
-Compatible [Foundation 0.3.13](https://github.com/thtpark/fdn/releases/tag/v0.3.13)
-was published through its exact-source acceptance/release gates. Authorized
-testing then used the existing server, Agent1 and this Mac, with labeled
-unassigned draft QA records and no requested AI replies. Actual app-model/
-observer reads, preserved migrated records, original-root discussions, separate
-worklogs, deliberate read acknowledgements, manual writes and native rendering
-passed. No provider inference or task execution was started.
-
-The live cutover exposed the old payload-schema incompatibility described above.
-The original automatic requests/receipts were preserved; failed/declined request
-outcomes are not reported as automatic installation success. The separately
-authorized operator bootstrap installed verified published binaries, preserved
-exact key/config bytes, verified encrypted backups and restored recognized native
-services. Both enrolled actors remain **manual**; resuming automation requires
-an explicit Founder action.
-
-Final Developer ID signing/notarization and signed app publication remain
-blocked on the owner-provided Apple prerequisites. No unsigned app release,
-Gatekeeper distribution qualification, accessibility qualification or tested
-macOS-14 runtime claim is made.
-
-## Approved design and implementation reference
-
-- [Implementation plan and CLI capability map](PLAN.md)
-- [Screen layouts, interactions, and state rules](UI_SPEC.md)
-- [Overview dashboard](designs/overview.svg)
-- [Task details and manual editing](designs/task-detail.svg)
-- [Inbox and manual replies](designs/messages.svg)
-- [Shared notes and publishing](designs/notes.svg)
-- [Companion iOS design](../fdn-ui-ios/README.md)
-
-![Overview dashboard design](designs/overview.svg)
-
-## Confirmed direction
-
-- Native SwiftUI, with a spacious dashboard and complete drill-down views.
-- Use the already-installed CLI under the existing local account.
-- Human editing in confirmed manual mode, subject to existing authority.
-- Direct macOS distribution; do not assume Mac App Store sandbox compatibility.
-- Deliver macOS first, then the foreground-only Founder app for iOS.
-
-The source contract was inspected at Foundation **0.3.11**,
-`b705a096433104660137aa34664da1475edc44a4`.
-All names, messages, tasks, counts, and healthy states in the mockups are
-fictional design examples, not observations of a connected agent.
-
-The [iOS development app](../fdn-ui-ios/README.md) now links its own adapted
-foreground runtime. Physical phone enrollment, lifecycle and distribution
-qualification remain separate; this macOS implementation does not prove them.
+- [Release notes](CHANGELOG.md)
+- [Foundation Go runtime, CLI & server](../fdn/README.md)
+- [Foundation for iOS](../fdn-ui-ios/README.md)
