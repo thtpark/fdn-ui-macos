@@ -673,21 +673,22 @@ enum FounderChatEngine {
                   }
                   runningTasks.append((offset, childTask))
                 }
+                let tasksToRun = runningTasks
                 do {
                   try await withTaskCancellationHandler {
-                    for (offset, childTask) in runningTasks {
+                    for (offset, childTask) in tasksToRun {
                       try Task.checkCancellation()
                       let finishedStep = await childTask.value
                       batchExecuted[offset] = finishedStep
                       turn.actions[baseRecordIndex + offset] = finishedStep.record
                     }
                   } onCancel: {
-                    for (_, childTask) in runningTasks {
+                    for (_, childTask) in tasksToRun {
                       childTask.cancel()
                     }
                   }
                 } catch {
-                  for (_, childTask) in runningTasks {
+                  for (_, childTask) in tasksToRun {
                     childTask.cancel()
                   }
                   throw error
