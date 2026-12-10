@@ -287,6 +287,12 @@ struct EditorView: View {
     case .taskRecurrenceReconcile: recurrenceReconcileFields
     case .taskAssign:
       agentPicker("Assignee", selection: $draft.assignee)
+      if let warning = model.assigneeAvailabilityWarning(for: draft.assignee) {
+        Label(warning, systemImage: "exclamationmark.triangle.fill")
+          .font(.callout)
+          .foregroundStyle(.orange)
+          .accessibilityIdentifier("editor-assignee-warning")
+      }
       providerFields
     case .taskProvider: providerFields
     case .taskWorkspace:
@@ -302,6 +308,13 @@ struct EditorView: View {
         "In-progress, completed and done require their dedicated controller/result/verification operations."
       ).foregroundStyle(.secondary)
     case .taskApprove:
+      if let warning = model.assigneeAvailabilityWarning(for: request.basis?["assignee_id"]?.string)
+      {
+        Label(warning, systemImage: "exclamationmark.triangle.fill")
+          .font(.callout)
+          .foregroundStyle(.orange)
+          .accessibilityIdentifier("editor-assignee-warning")
+      }
       Text(
         "Approve only this exact specification after reviewing instructions, acceptance criteria, current discussion, assignment, provider, blockers and policy. Workspace setup is handled automatically by the assignee."
       )

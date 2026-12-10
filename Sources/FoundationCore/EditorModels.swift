@@ -252,54 +252,57 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     }
   }
 
-    public func buildRecurrenceRuleJSON() throws -> JSONValue {
-      guard ["hourly", "daily", "weekly", "monthly"].contains(recurrenceCadence) else {
-        throw CLIFailure.invalid("Choose hourly, daily, weekly or monthly cadence.")
-      }
-      guard (1...366).contains(recurrenceInterval) else {
-        throw CLIFailure.invalid("Recurrence interval must be 1-366.")
-      }
-      let tz = recurrenceTimezone.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !tz.isEmpty, tz.lowercased() != "local", TimeZone(identifier: tz) != nil else {
-        throw CLIFailure.invalid("Choose a valid canonical IANA timezone such as UTC or America/Los_Angeles.")
-      }
-      guard (0...23).contains(recurrenceHour), (0...59).contains(recurrenceMinute) else {
-        throw CLIFailure.invalid("Hour must be 0-23 and minute 0-59.")
-      }
-      let firstAt = recurrenceFirstEligibleAt > 0 ? recurrenceFirstEligibleAt : Int64(Date().timeIntervalSince1970)
-      var rule: [String: JSONValue] = [
-        "cadence": .string(recurrenceCadence),
-        "interval": .integer(Int64(recurrenceInterval)),
-        "timezone": .string(tz),
-        "hour": .integer(Int64(recurrenceCadence == "hourly" ? 0 : recurrenceHour)),
-        "minute": .integer(Int64(recurrenceMinute)),
-        "first_eligible_at": .integer(firstAt),
-        "missed_policy": .string(recurrenceMissedPolicy),
-        "edit_effect": .string("next-period"),
-        "inherit_readiness": .bool(recurrenceInheritReadiness),
-        "require_prior_terminal": .bool(recurrenceRequirePriorTerminal),
-        "paused": .bool(recurrencePaused),
-      ]
-      if recurrenceCadence == "weekly" {
-        let days = Array(Set(recurrenceWeekdays.filter { (1...7).contains($0) })).sorted()
-        guard !days.isEmpty else {
-          throw CLIFailure.invalid("Select at least one weekday (Monday=1 ... Sunday=7).")
-        }
-        rule["weekdays"] = .array(days.map { .integer(Int64($0)) })
-      } else if recurrenceCadence == "monthly" {
-        guard (1...31).contains(recurrenceMonthDay) else {
-          throw CLIFailure.invalid("Monthly day must be 1-31.")
-        }
-        rule["month_day"] = .integer(Int64(recurrenceMonthDay))
-      }
-      if recurrenceMissedPolicy == "catch-up" {
-        guard (1...32).contains(recurrenceMaxCatchUp) else {
-          throw CLIFailure.invalid("Catch-up limit must be 1-32 periods.")
-        }
-        rule["max_catch_up"] = .integer(Int64(recurrenceMaxCatchUp))
-      }
-      return .object(rule)
+  public func buildRecurrenceRuleJSON() throws -> JSONValue {
+    guard ["hourly", "daily", "weekly", "monthly"].contains(recurrenceCadence) else {
+      throw CLIFailure.invalid("Choose hourly, daily, weekly or monthly cadence.")
     }
+    guard (1...366).contains(recurrenceInterval) else {
+      throw CLIFailure.invalid("Recurrence interval must be 1-366.")
+    }
+    let tz = recurrenceTimezone.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !tz.isEmpty, tz.lowercased() != "local", TimeZone(identifier: tz) != nil else {
+      throw CLIFailure.invalid(
+        "Choose a valid canonical IANA timezone such as UTC or America/Los_Angeles.")
+    }
+    guard (0...23).contains(recurrenceHour), (0...59).contains(recurrenceMinute) else {
+      throw CLIFailure.invalid("Hour must be 0-23 and minute 0-59.")
+    }
+    let firstAt =
+      recurrenceFirstEligibleAt > 0
+      ? recurrenceFirstEligibleAt : Int64(Date().timeIntervalSince1970)
+    var rule: [String: JSONValue] = [
+      "cadence": .string(recurrenceCadence),
+      "interval": .integer(Int64(recurrenceInterval)),
+      "timezone": .string(tz),
+      "hour": .integer(Int64(recurrenceCadence == "hourly" ? 0 : recurrenceHour)),
+      "minute": .integer(Int64(recurrenceMinute)),
+      "first_eligible_at": .integer(firstAt),
+      "missed_policy": .string(recurrenceMissedPolicy),
+      "edit_effect": .string("next-period"),
+      "inherit_readiness": .bool(recurrenceInheritReadiness),
+      "require_prior_terminal": .bool(recurrenceRequirePriorTerminal),
+      "paused": .bool(recurrencePaused),
+    ]
+    if recurrenceCadence == "weekly" {
+      let days = Array(Set(recurrenceWeekdays.filter { (1...7).contains($0) })).sorted()
+      guard !days.isEmpty else {
+        throw CLIFailure.invalid("Select at least one weekday (Monday=1 ... Sunday=7).")
+      }
+      rule["weekdays"] = .array(days.map { .integer(Int64($0)) })
+    } else if recurrenceCadence == "monthly" {
+      guard (1...31).contains(recurrenceMonthDay) else {
+        throw CLIFailure.invalid("Monthly day must be 1-31.")
+      }
+      rule["month_day"] = .integer(Int64(recurrenceMonthDay))
+    }
+    if recurrenceMissedPolicy == "catch-up" {
+      guard (1...32).contains(recurrenceMaxCatchUp) else {
+        throw CLIFailure.invalid("Catch-up limit must be 1-32 periods.")
+      }
+      rule["max_catch_up"] = .integer(Int64(recurrenceMaxCatchUp))
+    }
+    return .object(rule)
+  }
 
   public func mutation(for request: EditorRequest) throws -> Mutation {
     let revision = request.reviewedRevision
@@ -414,7 +417,9 @@ public struct EditorDraft: Codable, Hashable, Sendable {
       let rule = try buildRecurrenceRuleJSON()
       result = Mutation(
         .taskChange, target: request.target,
-        body: .object(["kind": .string("recurrence"), "recurrence": rule, "reason": .string(reason)]),
+        body: .object([
+          "kind": .string("recurrence"), "recurrence": rule, "reason": .string(reason),
+        ]),
         revision: revision)
     case .taskRecurrenceReconcile:
       try text(reason, "Reason", maximum: 8192)

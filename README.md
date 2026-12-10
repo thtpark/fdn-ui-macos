@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Current development version `0.4.30` pairs with Foundation `0.3.80` (pinned in
+Current development version `0.4.31` pairs with Foundation `0.3.81` (pinned in
 [foundation-source.json](foundation-source.json)) and includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
 rooms), a Finder-style **Files** explorer, idle-generated recurring task
@@ -222,7 +222,7 @@ deletion is not backup, free-page, or recipient-copy erasure.
 ## CLI/server compatibility
 
 This source pins its tested Foundation version and commit in
-[foundation-source.json](foundation-source.json) (`0.3.80`, API/schema 2, native
+[foundation-source.json](foundation-source.json) (`0.3.81`, API/schema 2, native
 protocol 2, server SQL15, local SQL1). Additive native DTO updates change the
 locked payload-schema fingerprint even when API/protocol version numbers remain
 2, and newer SQLite migrations cannot be opened by older binaries. Roll out
