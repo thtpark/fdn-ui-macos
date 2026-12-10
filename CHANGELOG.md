@@ -1,4 +1,15 @@
-# Foundation for macOS 0.4.30 (development)
+# Foundation for macOS 0.4.31 (development)
+
+- Update to Foundation `0.3.81`: keep one stateful Antigravity ACP session per
+  Founder chat turn with compact incremental observation deltas instead of
+  rebuilding full prompts every step; parse quotes and heredocs accurately in
+  `ChatCommandPolicy.isReadOnlyInspectionShell`; bound interactive chat turns to
+  24 steps with automatic final synthesis and cross-turn action details; harden
+  `ChatStepEnvelope` JSON decoding (lenient scalar parsing, control-character
+  repair, empty-action reply salvage, and detailed `DecodingError` paths); and
+  warn when assigning or approving tasks for offline or paused (`manual`) agents.
+
+## Foundation for macOS 0.4.30 (development)
 
 - Update to Foundation `0.3.80` (SQL15): support idle-generated recurring tasks
   (`hourly`, `daily`, `weekly`, `monthly`, explicit IANA timezones, `skip` vs

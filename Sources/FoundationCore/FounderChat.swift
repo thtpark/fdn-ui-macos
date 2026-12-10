@@ -138,6 +138,7 @@ public struct ChatConversation: Codable, Hashable, Identifiable, Sendable {
   public var title: String
   public var provider: String
   public var model: String
+  public var userPinnedModel: Bool
   public let createdAt: Int64
   public var updatedAt: Int64
   public var turns: [ChatTurn]
@@ -145,7 +146,7 @@ public struct ChatConversation: Codable, Hashable, Identifiable, Sendable {
   public init(
     id: String = "chat_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
     binding: IdentityBinding, settings: ConnectionSettings, title: String = "New chat",
-    provider: String = "copilot", model: String = "",
+    provider: String = "copilot", model: String = "", userPinnedModel: Bool = false,
     createdAt: Int64 = Int64(Date().timeIntervalSince1970),
     updatedAt: Int64? = nil, turns: [ChatTurn] = []
   ) {
@@ -155,9 +156,28 @@ public struct ChatConversation: Codable, Hashable, Identifiable, Sendable {
     self.title = title
     self.provider = provider
     self.model = model
+    self.userPinnedModel = userPinnedModel
     self.createdAt = createdAt
     self.updatedAt = updatedAt ?? createdAt
     self.turns = turns
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, binding, settings, title, provider, model, userPinnedModel, createdAt, updatedAt, turns
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    id = try container.decode(String.self, forKey: .id)
+    binding = try container.decode(IdentityBinding.self, forKey: .binding)
+    settings = try container.decode(ConnectionSettings.self, forKey: .settings)
+    title = try container.decode(String.self, forKey: .title)
+    provider = try container.decode(String.self, forKey: .provider)
+    model = try container.decodeIfPresent(String.self, forKey: .model) ?? ""
+    userPinnedModel = try container.decodeIfPresent(Bool.self, forKey: .userPinnedModel) ?? false
+    createdAt = try container.decode(Int64.self, forKey: .createdAt)
+    updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? createdAt
+    turns = try container.decodeIfPresent([ChatTurn].self, forKey: .turns) ?? []
   }
 
   public static func derivedTitle(from prompt: String) -> String {
@@ -681,6 +701,169 @@ public struct ChatAction: Codable, Equatable, Sendable {
   }
 
   public init(type: String) { self.type = type }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    type = try Self.decodeRequiredString(c, forKey: .type)
+    section = try Self.decodeFlexibleString(c, forKey: .section)
+    entityID = try Self.decodeFlexibleString(c, forKey: .entityID)
+    taskID = try Self.decodeFlexibleString(c, forKey: .taskID)
+    taskTab = try Self.decodeFlexibleString(c, forKey: .taskTab)
+    roomID = try Self.decodeFlexibleString(c, forKey: .roomID)
+    roomFilter = try Self.decodeFlexibleString(c, forKey: .roomFilter)
+    messageID = try Self.decodeFlexibleString(c, forKey: .messageID)
+    inboxFolder = try Self.decodeFlexibleString(c, forKey: .inboxFolder)
+    inboxUrgent = try Self.decodeFlexibleBool(c, forKey: .inboxUrgent)
+    agentID = try Self.decodeFlexibleString(c, forKey: .agentID)
+    projectID = try Self.decodeFlexibleString(c, forKey: .projectID)
+    diagnosticsAgentID = try Self.decodeFlexibleString(c, forKey: .diagnosticsAgentID)
+    noteScope = try Self.decodeFlexibleString(c, forKey: .noteScope)
+    noteTarget = try Self.decodeFlexibleString(c, forKey: .noteTarget)
+    back = try Self.decodeFlexibleBool(c, forKey: .back)
+    refresh = try Self.decodeFlexibleBool(c, forKey: .refresh)
+
+    project = try Self.decodeFlexibleString(c, forKey: .project)
+    status = try Self.decodeFlexibleString(c, forKey: .status)
+    assignee = try Self.decodeFlexibleString(c, forKey: .assignee)
+    mine = try Self.decodeFlexibleBool(c, forKey: .mine)
+    archived = try Self.decodeFlexibleBool(c, forKey: .archived)
+    search = try Self.decodeFlexibleString(c, forKey: .search)
+    viewMode = try Self.decodeFlexibleString(c, forKey: .viewMode)
+    saveFilterAs = try Self.decodeFlexibleString(c, forKey: .saveFilterAs)
+    applySavedFilter = try Self.decodeFlexibleString(c, forKey: .applySavedFilter)
+    deleteSavedFilter = try Self.decodeFlexibleString(c, forKey: .deleteSavedFilter)
+
+    sheet = try Self.decodeFlexibleString(c, forKey: .sheet)
+    editorKind = try Self.decodeFlexibleString(c, forKey: .editorKind)
+    target = try Self.decodeFlexibleString(c, forKey: .target)
+    basis = try c.decodeIfPresent(JSONValue.self, forKey: .basis)
+    scope = try Self.decodeFlexibleString(c, forKey: .scope)
+    mode = try Self.decodeFlexibleString(c, forKey: .mode)
+    host = try Self.decodeFlexibleString(c, forKey: .host)
+    user = try Self.decodeFlexibleString(c, forKey: .user)
+    port = try Self.decodeFlexibleString(c, forKey: .port)
+    name = try Self.decodeFlexibleString(c, forKey: .name)
+    identityFile = try Self.decodeFlexibleString(c, forKey: .identityFile)
+    viaFoundation = try Self.decodeFlexibleBool(c, forKey: .viaFoundation)
+
+    queryKind = try Self.decodeFlexibleString(c, forKey: .queryKind)
+    id = try Self.decodeFlexibleString(c, forKey: .id)
+    cursor = try Self.decodeFlexibleString(c, forKey: .cursor)
+    urgent = try Self.decodeFlexibleBool(c, forKey: .urgent)
+    folder = try Self.decodeFlexibleString(c, forKey: .folder)
+    state = try Self.decodeFlexibleString(c, forKey: .state)
+    peer = try Self.decodeFlexibleString(c, forKey: .peer)
+    limit = try Self.decodeFlexibleInt(c, forKey: .limit)
+    offset = try Self.decodeFlexibleInt64(c, forKey: .offset)
+    publicationKind = try Self.decodeFlexibleString(c, forKey: .publicationKind)
+    start = try Self.decodeFlexibleString(c, forKey: .start)
+    end = try Self.decodeFlexibleString(c, forKey: .end)
+
+    mutationKind = try Self.decodeFlexibleString(c, forKey: .mutationKind)
+    body = try c.decodeIfPresent(JSONValue.self, forKey: .body)
+    revision = try Self.decodeFlexibleInt64(c, forKey: .revision)
+    inspectionID = try Self.decodeFlexibleString(c, forKey: .inspectionID)
+
+    transferAction = try Self.decodeFlexibleString(c, forKey: .transferAction)
+    path = try Self.decodeFlexibleString(c, forKey: .path)
+    mediaType = try Self.decodeFlexibleString(c, forKey: .mediaType)
+    recipient = try Self.decodeFlexibleString(c, forKey: .recipient)
+    deleteAfterDownload = try Self.decodeFlexibleBool(c, forKey: .deleteAfterDownload)
+    fileID = try Self.decodeFlexibleString(c, forKey: .fileID)
+    journalID = try Self.decodeFlexibleString(c, forKey: .journalID)
+    proposalID = try Self.decodeFlexibleString(c, forKey: .proposalID)
+
+    arguments = try Self.decodeFlexibleStringArray(c, forKey: .arguments)
+    input = try c.decodeIfPresent(JSONValue.self, forKey: .input)
+    expectedRevision = try Self.decodeFlexibleInt64(c, forKey: .expectedRevision)
+    command = try Self.decodeFlexibleString(c, forKey: .command)
+    directory = try Self.decodeFlexibleString(c, forKey: .directory)
+  }
+
+  private static func decodeRequiredString(
+    _ c: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys
+  ) throws -> String {
+    if let str = try? c.decode(String.self, forKey: key) { return str }
+    return try c.decode(String.self, forKey: key)
+  }
+
+  private static func decodeFlexibleString(
+    _ c: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys
+  ) throws -> String? {
+    guard c.contains(key), (try? c.decodeNil(forKey: key)) != true else { return nil }
+    if let s = try? c.decode(String.self, forKey: key) { return s }
+    if let i = try? c.decode(Int64.self, forKey: key) { return String(i) }
+    if let d = try? c.decode(Double.self, forKey: key) { return String(d) }
+    if let b = try? c.decode(Bool.self, forKey: key) { return b ? "true" : "false" }
+    return try c.decode(String.self, forKey: key)
+  }
+
+  private static func decodeFlexibleInt(
+    _ c: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys
+  ) throws -> Int? {
+    guard c.contains(key), (try? c.decodeNil(forKey: key)) != true else { return nil }
+    if let i = try? c.decode(Int.self, forKey: key) { return i }
+    if let s = try? c.decode(String.self, forKey: key),
+      let parsed = Int(s.trimmingCharacters(in: .whitespacesAndNewlines))
+    {
+      return parsed
+    }
+    return try c.decode(Int.self, forKey: key)
+  }
+
+  private static func decodeFlexibleInt64(
+    _ c: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys
+  ) throws -> Int64? {
+    guard c.contains(key), (try? c.decodeNil(forKey: key)) != true else { return nil }
+    if let i = try? c.decode(Int64.self, forKey: key) { return i }
+    if let s = try? c.decode(String.self, forKey: key),
+      let parsed = Int64(s.trimmingCharacters(in: .whitespacesAndNewlines))
+    {
+      return parsed
+    }
+    return try c.decode(Int64.self, forKey: key)
+  }
+
+  private static func decodeFlexibleBool(
+    _ c: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys
+  ) throws -> Bool? {
+    guard c.contains(key), (try? c.decodeNil(forKey: key)) != true else { return nil }
+    if let b = try? c.decode(Bool.self, forKey: key) { return b }
+    if let s = try? c.decode(String.self, forKey: key) {
+      switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+      case "true", "1", "yes": return true
+      case "false", "0", "no": return false
+      default: break
+      }
+    }
+    if let i = try? c.decode(Int.self, forKey: key), i == 0 || i == 1 {
+      return i == 1
+    }
+    return try c.decode(Bool.self, forKey: key)
+  }
+
+  private static func decodeFlexibleStringArray(
+    _ c: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys
+  ) throws -> [String]? {
+    guard c.contains(key), (try? c.decodeNil(forKey: key)) != true else { return nil }
+    if let arr = try? c.decode([String].self, forKey: key) { return arr }
+    if let values = try? c.decode([JSONValue].self, forKey: key) {
+      return values.map { val in
+        switch val {
+        case .string(let s): return s
+        case .integer(let i): return String(i)
+        case .number(let n): return String(n)
+        case .bool(let b): return b ? "true" : "false"
+        default: return val.display
+        }
+      }
+    }
+    if let single = try? c.decode(String.self, forKey: key) {
+      let parts = single.split(whereSeparator: \.isWhitespace).map(String.init)
+      return parts.isEmpty ? nil : parts
+    }
+    return try c.decode([String].self, forKey: key)
+  }
 }
 
 public struct ChatStepEnvelope: Codable, Equatable, Sendable {
@@ -700,9 +883,35 @@ public struct ChatStepEnvelope: Codable, Equatable, Sendable {
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    reply = try container.decodeIfPresent(String.self, forKey: .reply) ?? ""
+    if container.contains(.reply), (try? container.decodeNil(forKey: .reply)) != true {
+      if let s = try? container.decode(String.self, forKey: .reply) {
+        reply = s
+      } else if let v = try? container.decode(JSONValue.self, forKey: .reply),
+        let encoded = try? v.encoded()
+      {
+        reply = String(decoding: encoded, as: UTF8.self)
+      } else {
+        reply = try container.decode(String.self, forKey: .reply)
+      }
+    } else {
+      reply = ""
+    }
     actions = try container.decodeIfPresent([ChatAction].self, forKey: .actions) ?? []
-    done = try container.decodeIfPresent(Bool.self, forKey: .done)
+    if container.contains(.done), (try? container.decodeNil(forKey: .done)) != true {
+      if let b = try? container.decode(Bool.self, forKey: .done) {
+        done = b
+      } else if let s = try? container.decode(String.self, forKey: .done) {
+        switch s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "1", "yes": done = true
+        case "false", "0", "no": done = false
+        default: done = try container.decode(Bool.self, forKey: .done)
+        }
+      } else {
+        done = try container.decode(Bool.self, forKey: .done)
+      }
+    } else {
+      done = nil
+    }
   }
 
   public static func parse(_ raw: String) throws -> ChatStepEnvelope {
@@ -721,8 +930,7 @@ public struct ChatStepEnvelope: Codable, Equatable, Sendable {
   }
 
   private static func decodeValidatedEnvelope(_ jsonText: String) throws -> ChatStepEnvelope {
-    do {
-      let envelope = try JSONDecoder().decode(ChatStepEnvelope.self, from: Data(jsonText.utf8))
+    func validate(_ envelope: ChatStepEnvelope) throws -> ChatStepEnvelope {
       if envelope.actions.isEmpty
         && envelope.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       {
@@ -736,12 +944,156 @@ public struct ChatStepEnvelope: Codable, Equatable, Sendable {
           message: "The AI model requested more than 12 actions in a single step.")
       }
       return envelope
+    }
+
+    do {
+      let envelope = try JSONDecoder().decode(ChatStepEnvelope.self, from: Data(jsonText.utf8))
+      return try validate(envelope)
     } catch let failure as CLIFailure {
       throw failure
-    } catch {
+    } catch let initialError {
+      let escapedControls = escapeRawControlCharactersInJSONStrings(jsonText)
+      if escapedControls != jsonText,
+        let repaired = try? JSONDecoder().decode(
+          ChatStepEnvelope.self, from: Data(escapedControls.utf8))
+      {
+        return try validate(repaired)
+      }
+      if let salvaged = salvageEmptyActionsFinalReply(from: escapedControls) {
+        return try validate(salvaged)
+      }
       throw CLIFailure(
         code: "provider-failed",
-        message: "The AI model returned malformed structured JSON: \(error.localizedDescription)")
+        message:
+          "The AI model returned malformed structured JSON: \(describeDecodingError(initialError, in: jsonText))"
+      )
+    }
+  }
+
+  private static func escapeRawControlCharactersInJSONStrings(_ text: String) -> String {
+    var out = String()
+    out.reserveCapacity(text.count)
+    var inString = false
+    var escaped = false
+    for scalar in text.unicodeScalars {
+      if inString {
+        if escaped {
+          out.unicodeScalars.append(scalar)
+          escaped = false
+        } else if scalar == "\\" {
+          out.unicodeScalars.append(scalar)
+          escaped = true
+        } else if scalar == "\"" {
+          out.unicodeScalars.append(scalar)
+          inString = false
+        } else if scalar.value < 0x20 {
+          switch scalar.value {
+          case 0x0A: out.append("\\n")
+          case 0x0D: out.append("\\r")
+          case 0x09: out.append("\\t")
+          default: out.append(String(format: "\\u%04x", scalar.value))
+          }
+        } else {
+          out.unicodeScalars.append(scalar)
+        }
+      } else {
+        if scalar == "\"" {
+          inString = true
+        }
+        out.unicodeScalars.append(scalar)
+      }
+    }
+    return out
+  }
+
+  /// Salvages a pure final-answer JSON envelope (`"actions": []`) when a long Markdown `"reply"`
+  /// contains unescaped interior quotes that broke strict JSON string tokenization, while never
+  /// executing or salvaging envelopes that attempt to emit non-empty actions or truncated payloads.
+  private static func salvageEmptyActionsFinalReply(from text: String) -> ChatStepEnvelope? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}") else { return nil }
+    guard
+      let emptyActionsRange = trimmed.range(
+        of: #",\s*"actions"\s*:\s*\[\s*\](?:\s*,\s*"done"\s*:\s*(true|false))?\s*\}$"#,
+        options: .regularExpression),
+      let replyPrefixRange = trimmed.range(
+        of: #"^\{\s*"reply"\s*:\s*""#, options: .regularExpression),
+      replyPrefixRange.upperBound < emptyActionsRange.lowerBound
+    else {
+      return nil
+    }
+    let beforeActions = trimmed[replyPrefixRange.upperBound..<emptyActionsRange.lowerBound]
+    let replyRawSlice = beforeActions.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard replyRawSlice.hasSuffix("\"") else { return nil }
+    let body = String(replyRawSlice.dropLast())
+    let unescaped =
+      body
+      .replacingOccurrences(of: "\\n", with: "\n")
+      .replacingOccurrences(of: "\\r", with: "\r")
+      .replacingOccurrences(of: "\\t", with: "\t")
+      .replacingOccurrences(of: "\\\"", with: "\"")
+      .replacingOccurrences(of: "\\\\", with: "\\")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !unescaped.isEmpty else { return nil }
+    let tail = String(trimmed[emptyActionsRange])
+    let done: Bool? =
+      tail.contains("true") ? true : (tail.contains("false") ? false : nil)
+    return ChatStepEnvelope(reply: unescaped, actions: [], done: done)
+  }
+
+  private static func describeDecodingError(_ error: any Error, in jsonText: String) -> String {
+    func formatPath(_ keys: [any CodingKey]) -> String {
+      guard !keys.isEmpty else { return "<root>" }
+      var result = ""
+      for key in keys {
+        if let idx = key.intValue {
+          result += "[\(idx)]"
+        } else if result.isEmpty {
+          result = key.stringValue
+        } else {
+          result += ".\(key.stringValue)"
+        }
+      }
+      return result
+    }
+
+    func contextDetail(_ context: DecodingError.Context) -> String {
+      var parts: [String] = []
+      let path = formatPath(context.codingPath)
+      if path != "<root>" { parts.append("at '\(path)'") }
+      if !context.debugDescription.isEmpty {
+        parts.append(context.debugDescription)
+      }
+      if let nsErr = context.underlyingError as NSError? {
+        if let debug = nsErr.userInfo[NSDebugDescriptionErrorKey] as? String, !debug.isEmpty {
+          parts.append(debug)
+        }
+        if let byteIdx = (nsErr.userInfo["NSJSONSerializationErrorIndex"] as? Int) {
+          let utf8 = Array(jsonText.utf8)
+          if byteIdx >= 0 && byteIdx < utf8.count {
+            let lo = max(0, byteIdx - 60)
+            let hi = min(utf8.count, byteIdx + 60)
+            let snippet = String(decoding: utf8[lo..<hi], as: UTF8.self)
+              .replacingOccurrences(of: "\n", with: "\\n")
+            parts.append("near byte \(byteIdx) (\"...\(snippet)...\")")
+          }
+        }
+      }
+      return parts.joined(separator: " — ")
+    }
+
+    switch error {
+    case DecodingError.typeMismatch(let expected, let ctx):
+      return "type mismatch (expected \(expected)) \(contextDetail(ctx))"
+    case DecodingError.valueNotFound(let expected, let ctx):
+      return "missing value (expected \(expected)) \(contextDetail(ctx))"
+    case DecodingError.keyNotFound(let key, let ctx):
+      return "missing required key '\(key.stringValue)' \(contextDetail(ctx))"
+    case DecodingError.dataCorrupted(let ctx):
+      let detail = contextDetail(ctx)
+      return detail.isEmpty ? error.localizedDescription : detail
+    default:
+      return error.localizedDescription
     }
   }
 
@@ -866,12 +1218,38 @@ public struct ChatStepEnvelope: Codable, Equatable, Sendable {
   }
 }
 
+public struct ChatCompletionResult: Sendable {
+  public let output: String
+  public let promptBytesSent: Int
+
+  public init(output: String, promptBytesSent: Int) {
+    self.output = output
+    self.promptBytesSent = promptBytesSent
+  }
+}
+
+public protocol ChatTurnSession: Sendable {
+  var isStateful: Bool { get }
+  func send(fullPrompt: String, incrementalPrompt: String?, timeout: Int) async throws
+    -> ChatCompletionResult
+  func close() async
+}
+
 public protocol ChatModelClient: Sendable {
   func discoverProviders(cli: any AgentCLI, settings: ConnectionSettings) async
     -> [ChatProviderOption]
   func complete(
     prompt: String, provider: ChatProviderOption, model: String, timeout: Int
   ) async throws -> String
+  func openTurnSession(provider: ChatProviderOption, model: String) async -> (any ChatTurnSession)?
+}
+
+extension ChatModelClient {
+  public func openTurnSession(provider: ChatProviderOption, model: String) async
+    -> (any ChatTurnSession)?
+  {
+    nil
+  }
 }
 
 public struct PreviewChatModelClient: ChatModelClient {
@@ -1284,6 +1662,51 @@ public enum CopilotEventParser {
       }
     }
 
+    public func openTurnSession(provider: ChatProviderOption, model: String) async
+      -> (any ChatTurnSession)?
+    {
+      guard provider.id == "antigravity",
+        provider.ready,
+        provider.path.hasPrefix("/"),
+        !provider.path.contains("\0")
+      else {
+        return nil
+      }
+      if !model.isEmpty
+        && model.range(
+          of: "^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,255}$", options: .regularExpression) == nil
+      {
+        return nil
+      }
+      let home = FileManager.default.homeDirectoryForCurrentUser
+      let scratchBase = home.appendingPathComponent(
+        "Library/Application Support/FoundationDesktop/.chat-invocations", isDirectory: true)
+      guard (try? Self.ensurePrivateDirectory(scratchBase)) != nil else { return nil }
+      let invocationDir = scratchBase.appendingPathComponent(
+        "inv_" + UUID().uuidString.lowercased(), isDirectory: true)
+      guard
+        (try? FileManager.default.createDirectory(
+          at: invocationDir, withIntermediateDirectories: false,
+          attributes: [.posixPermissions: 0o700])) != nil
+      else {
+        return nil
+      }
+      let contextWindow = ChatModelContextWindow.resolve(providerID: provider.id, model: model)
+      do {
+        return try AntigravityACPClient.openTurnSession(
+          executable: provider.path,
+          model: model,
+          home: home,
+          invocationDir: invocationDir,
+          stateDir: provider.stateDir,
+          maxPromptBytes: contextWindow.maxPromptBytes,
+          ownsInvocationDir: true)
+      } catch {
+        try? FileManager.default.removeItem(at: invocationDir)
+        return nil
+      }
+    }
+
     private static let capabilityLock = NSLock()
     nonisolated(unsafe) private static var copilotContextFlagCache: [String: Bool] = [:]
 
@@ -1526,10 +1949,19 @@ public enum CopilotEventParser {
       "google_accounts.json", "oauth_creds.json",
     ]
 
-    public static func complete(
-      executable: String, prompt: String, model: String, home: URL, invocationDir: URL,
-      stateDir: String = "", timeout: Int
-    ) async throws -> String {
+    fileprivate struct PreparedEnvironment: Sendable {
+      let executable: String
+      let warmBase: URL
+      let settingsDir: URL
+      let oauthSourceDir: URL?
+      let apiKey: String?
+      let poolKey: String
+      let args: [String]
+    }
+
+    private static func prepareEnvironment(
+      executable: String, home: URL, invocationDir: URL, stateDir: String
+    ) throws -> PreparedEnvironment {
       let homePath = home.standardizedFileURL.path
       let invPath = invocationDir.standardizedFileURL.path
       guard invPath.hasPrefix(homePath + "/") else {
@@ -1622,11 +2054,6 @@ public enum CopilotEventParser {
           }
         }
       }
-      defer {
-        if let oauthSourceDir {
-          syncRefreshedOAuthToken(from: settingsDir, to: oauthSourceDir)
-        }
-      }
 
       let execSig = fileStatSignature(executable)
       let poolKey = "\(executable)|\(execSig)|\(geminiPath)|\(authKeyMaterial)"
@@ -1634,16 +2061,49 @@ public enum CopilotEventParser {
         "acp", "--stdio", "--include-default-customizations=false", "--disable-telemetry",
         "--gemini-dir", geminiPath, "--agent", agentName,
       ]
+      return PreparedEnvironment(
+        executable: executable,
+        warmBase: warmBase,
+        settingsDir: settingsDir,
+        oauthSourceDir: oauthSourceDir,
+        apiKey: apiKey,
+        poolKey: poolKey,
+        args: args)
+    }
+
+    public static func openTurnSession(
+      executable: String, model: String, home: URL, invocationDir: URL,
+      stateDir: String = "", maxPromptBytes: Int = 8 * 1024 * 1024,
+      ownsInvocationDir: Bool = false
+    ) throws -> any ChatTurnSession {
+      let env = try prepareEnvironment(
+        executable: executable, home: home, invocationDir: invocationDir, stateDir: stateDir)
+      return AntigravityTurnSession(
+        env: env, model: model, invocationDir: invocationDir,
+        maxPromptBytes: maxPromptBytes, ownsInvocationDir: ownsInvocationDir)
+    }
+
+    public static func complete(
+      executable: String, prompt: String, model: String, home: URL, invocationDir: URL,
+      stateDir: String = "", timeout: Int
+    ) async throws -> String {
+      let env = try prepareEnvironment(
+        executable: executable, home: home, invocationDir: invocationDir, stateDir: stateDir)
+      defer {
+        if let oauthSourceDir = env.oauthSourceDir {
+          syncRefreshedOAuthToken(from: env.settingsDir, to: oauthSourceDir)
+        }
+      }
       let activeBox = ActiveACPRunnerBox()
       return try await withTaskCancellationHandler {
         try await Task.detached(priority: .userInitiated) {
-          if let warm = WarmACPRunnerPool.shared.checkout(key: poolKey) {
+          if let warm = WarmACPRunnerPool.shared.checkout(key: env.poolKey) {
             activeBox.set(warm)
             do {
               let result = try warm.runSession(
                 prompt: prompt, model: model, sessionDirectory: invocationDir, timeout: timeout)
               if !Task.isCancelled && warm.isReusable {
-                WarmACPRunnerPool.shared.checkin(key: poolKey, runner: warm)
+                WarmACPRunnerPool.shared.checkin(key: env.poolKey, runner: warm)
               } else {
                 warm.shutdown()
               }
@@ -1660,14 +2120,15 @@ public enum CopilotEventParser {
             }
           }
           let fresh = ACPSessionProcess(
-            executable: executable, arguments: args, directory: warmBase, apiKey: apiKey)
+            executable: env.executable, arguments: env.args, directory: env.warmBase,
+            apiKey: env.apiKey)
           activeBox.set(fresh)
           do {
             try fresh.startAndAuthenticate(timeout: min(max(timeout, 15), 30))
             let result = try fresh.runSession(
               prompt: prompt, model: model, sessionDirectory: invocationDir, timeout: timeout)
             if !Task.isCancelled && fresh.isReusable {
-              WarmACPRunnerPool.shared.checkin(key: poolKey, runner: fresh)
+              WarmACPRunnerPool.shared.checkin(key: env.poolKey, runner: fresh)
             } else {
               fresh.shutdown()
             }
@@ -1682,6 +2143,188 @@ public enum CopilotEventParser {
         }.value
       } onCancel: {
         activeBox.cancel(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
+      }
+    }
+
+    fileprivate final class AntigravityTurnSession: ChatTurnSession, @unchecked Sendable {
+      private let lock = NSLock()
+      private let env: PreparedEnvironment
+      private let model: String
+      private let invocationDir: URL
+      private let maxPromptBytes: Int
+      private let ownsInvocationDir: Bool
+      private var runner: ACPSessionProcess?
+      private var sessionID: String?
+      private var closed = false
+
+      init(
+        env: PreparedEnvironment, model: String, invocationDir: URL, maxPromptBytes: Int,
+        ownsInvocationDir: Bool
+      ) {
+        self.env = env
+        self.model = model
+        self.invocationDir = invocationDir
+        self.maxPromptBytes = maxPromptBytes
+        self.ownsInvocationDir = ownsInvocationDir
+      }
+
+      var isStateful: Bool { true }
+
+      func send(fullPrompt: String, incrementalPrompt: String?, timeout: Int) async throws
+        -> ChatCompletionResult
+      {
+        let activeBox = ActiveACPRunnerBox()
+        return try await withTaskCancellationHandler {
+          try await Task.detached(priority: .userInitiated) {
+            try self.sendBlocking(
+              fullPrompt: fullPrompt, incrementalPrompt: incrementalPrompt, timeout: timeout,
+              activeBox: activeBox)
+          }.value
+        } onCancel: {
+          activeBox.cancel(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
+        }
+      }
+
+      private func sendBlocking(
+        fullPrompt: String, incrementalPrompt: String?, timeout: Int,
+        activeBox: ActiveACPRunnerBox
+      ) throws -> ChatCompletionResult {
+        let existing: (ACPSessionProcess, String)? = try lock.withLock {
+          if closed {
+            throw CLIFailure(code: "cancelled", message: "Chat turn session is already closed.")
+          }
+          if let r = runner, let sid = sessionID, r.isReusable {
+            return (r, sid)
+          }
+          runner = nil
+          sessionID = nil
+          return nil
+        }
+
+        if let (activeRunner, sid) = existing, let delta = incrementalPrompt {
+          guard delta.utf8.count <= maxPromptBytes else {
+            throw CLIFailure.invalid(
+              "The chat step prompt exceeded the \(maxPromptBytes / (1024 * 1024)) MiB context limit."
+            )
+          }
+          activeBox.set(activeRunner)
+          do {
+            let reply = try activeRunner.promptSession(
+              sessionID: sid, prompt: delta, timeout: timeout)
+            return ChatCompletionResult(output: reply, promptBytesSent: delta.utf8.count)
+          } catch {
+            let fault = error as? CLIFailure
+            activeRunner.shutdown()
+            lock.withLock {
+              if runner === activeRunner {
+                runner = nil
+                sessionID = nil
+              }
+            }
+            if Task.isCancelled || fault?.code == "cancelled" {
+              throw fault ?? error
+            }
+            if fault?.code != "transport" {
+              throw error
+            }
+            // Subprocess closed mid-turn; fall through to open a fresh session with fullPrompt.
+          }
+        }
+
+        guard fullPrompt.utf8.count <= maxPromptBytes else {
+          throw CLIFailure.invalid(
+            "The chat prompt exceeded the \(maxPromptBytes / (1024 * 1024)) MiB context limit for Antigravity CLI."
+          )
+        }
+
+        if let warm = WarmACPRunnerPool.shared.checkout(key: env.poolKey) {
+          activeBox.set(warm)
+          do {
+            let sid = try warm.openSession(
+              model: model, sessionDirectory: invocationDir, timeout: timeout)
+            let reply = try warm.promptSession(
+              sessionID: sid, prompt: fullPrompt, timeout: timeout)
+            let keep = lock.withLock { () -> Bool in
+              if closed { return false }
+              runner = warm
+              sessionID = sid
+              return true
+            }
+            if !keep { warm.shutdown() }
+            return ChatCompletionResult(output: reply, promptBytesSent: fullPrompt.utf8.count)
+          } catch let prePrompt as ACPPrePromptFailure {
+            warm.shutdown()
+            if prePrompt.underlying.code == "cancelled" || Task.isCancelled {
+              throw prePrompt.underlying
+            }
+          } catch {
+            warm.shutdown()
+            throw error
+          }
+        }
+
+        let fresh = ACPSessionProcess(
+          executable: env.executable, arguments: env.args, directory: env.warmBase,
+          apiKey: env.apiKey)
+        activeBox.set(fresh)
+        do {
+          try fresh.startAndAuthenticate(timeout: min(max(timeout, 15), 30))
+          let sid = try fresh.openSession(
+            model: model, sessionDirectory: invocationDir, timeout: timeout)
+          let reply = try fresh.promptSession(
+            sessionID: sid, prompt: fullPrompt, timeout: timeout)
+          let keep = lock.withLock { () -> Bool in
+            if closed { return false }
+            runner = fresh
+            sessionID = sid
+            return true
+          }
+          if !keep { fresh.shutdown() }
+          return ChatCompletionResult(output: reply, promptBytesSent: fullPrompt.utf8.count)
+        } catch let prePrompt as ACPPrePromptFailure {
+          fresh.shutdown()
+          throw prePrompt.underlying
+        } catch {
+          fresh.shutdown()
+          throw error
+        }
+      }
+
+      func close() async {
+        let (activeRunner, sid): (ACPSessionProcess?, String?) = lock.withLock {
+          if closed { return (nil, nil) }
+          closed = true
+          let r = runner
+          let s = sessionID
+          runner = nil
+          sessionID = nil
+          return (r, s)
+        }
+        await Task.detached(priority: .utility) {
+          if let activeRunner {
+            if let sid, activeRunner.isReusable {
+              do {
+                try activeRunner.closeSession(sessionID: sid, timeout: 10)
+                if !Task.isCancelled && activeRunner.isReusable {
+                  WarmACPRunnerPool.shared.checkin(key: self.env.poolKey, runner: activeRunner)
+                } else {
+                  activeRunner.shutdown()
+                }
+              } catch {
+                activeRunner.shutdown()
+              }
+            } else {
+              activeRunner.shutdown()
+            }
+          }
+          if let oauthSourceDir = self.env.oauthSourceDir {
+            AntigravityACPClient.syncRefreshedOAuthToken(
+              from: self.env.settingsDir, to: oauthSourceDir)
+          }
+          if self.ownsInvocationDir {
+            try? FileManager.default.removeItem(at: self.invocationDir)
+          }
+        }.value
       }
     }
 
@@ -1808,7 +2451,7 @@ public enum CopilotEventParser {
         ".gemini/antigravity-cli", isDirectory: true)
     }
 
-    private static func syncRefreshedOAuthToken(from settingsDir: URL, to sourceDir: URL) {
+    fileprivate static func syncRefreshedOAuthToken(from settingsDir: URL, to sourceDir: URL) {
       let dstToken = settingsDir.appendingPathComponent("antigravity-oauth-token")
       var st = stat()
       guard Darwin.lstat(dstToken.path, &st) == 0,
@@ -2043,9 +2686,7 @@ public enum CopilotEventParser {
       }
     }
 
-    func runSession(prompt: String, model: String, sessionDirectory: URL, timeout: Int) throws
-      -> String
-    {
+    func openSession(model: String, sessionDirectory: URL, timeout: Int) throws -> String {
       let (reader, writer, token): (FileHandle, FileHandle, UInt64) = try lock.withLock {
         if let failure { throw ACPPrePromptFailure(underlying: failure) }
         guard !finished, let child = process, child.isRunning,
@@ -2101,6 +2742,22 @@ public enum CopilotEventParser {
           params: .object(["sessionId": .string(sessionID), "modelId": .string(resolvedModel)]),
           reader: reader, writer: writer, onNotify: nil)
       }
+      return sessionID
+    }
+
+    func promptSession(sessionID: String, prompt: String, timeout: Int) throws -> String {
+      let (reader, writer, token): (FileHandle, FileHandle, UInt64) = try lock.withLock {
+        if let failure { throw failure }
+        guard !finished, let child = process, child.isRunning,
+          let outPipe, let inPipe
+        else {
+          throw CLIFailure(code: "transport", message: "Antigravity ACP process exited.")
+        }
+        activeCallToken &+= 1
+        return (outPipe.fileHandleForReading, inPipe.fileHandleForWriting, activeCallToken)
+      }
+      scheduleWatchdog(token: token, timeout: timeout)
+      defer { clearWatchdog(token: token) }
 
       var allCollected = ""
       var currentSegment = ""
@@ -2160,11 +2817,6 @@ public enum CopilotEventParser {
         throw CLIFailure(
           code: "provider-failed", message: "Antigravity turn did not finish cleanly.")
       }
-      let closeID = allocateID()
-      _ = try call(
-        id: closeID, method: "session/close",
-        params: .object(["sessionId": .string(sessionID)]),
-        reader: reader, writer: writer, onNotify: nil)
 
       lock.lock()
       let failed = failure
@@ -2188,6 +2840,36 @@ public enum CopilotEventParser {
         throw CLIFailure(code: "provider-failed", message: "Antigravity returned an empty reply.")
       }
       return trimmed
+    }
+
+    func closeSession(sessionID: String, timeout: Int) throws {
+      let (reader, writer, token): (FileHandle, FileHandle, UInt64) = try lock.withLock {
+        if let failure { throw failure }
+        guard !finished, let child = process, child.isRunning,
+          let outPipe, let inPipe
+        else {
+          throw CLIFailure(code: "transport", message: "Antigravity ACP process exited.")
+        }
+        activeCallToken &+= 1
+        return (outPipe.fileHandleForReading, inPipe.fileHandleForWriting, activeCallToken)
+      }
+      scheduleWatchdog(token: token, timeout: timeout)
+      defer { clearWatchdog(token: token) }
+      let closeID = allocateID()
+      _ = try call(
+        id: closeID, method: "session/close",
+        params: .object(["sessionId": .string(sessionID)]),
+        reader: reader, writer: writer, onNotify: nil)
+    }
+
+    func runSession(prompt: String, model: String, sessionDirectory: URL, timeout: Int) throws
+      -> String
+    {
+      let sessionID = try openSession(
+        model: model, sessionDirectory: sessionDirectory, timeout: timeout)
+      let reply = try promptSession(sessionID: sessionID, prompt: prompt, timeout: timeout)
+      try closeSession(sessionID: sessionID, timeout: min(max(timeout, 5), 15))
+      return reply
     }
 
     private func allocateID() -> Int64 {

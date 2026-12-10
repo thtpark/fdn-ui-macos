@@ -877,6 +877,237 @@ final class FounderChatTests: XCTestCase {
         .split(whereSeparator: \.isNewline)
       XCTAssertEqual(
         bootLines.count, 1, "Expected warm ACP runner to boot once across steps: \(bootLines)")
+
+      // 6. Verify AntigravityTurnSession keeps ONE ACP sessionId across multiple steps in a turn and sends incremental delta prompts.
+      let turnLogFile = fakeHome.appendingPathComponent("turn-session-events.txt")
+      let multiTurnScript = """
+        #!/usr/bin/env python3
+        import json, sys
+        log_path = \(String(reflecting: turnLogFile.path))
+        session_seq = 0
+        prompt_seq = 0
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            req = json.loads(raw)
+            mid = req["id"]
+            method = req["method"]
+            with open(log_path, "a") as fp:
+                fp.write(method + "\\n")
+            if method == "initialize":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+            elif method == "session/new":
+                session_seq += 1
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": f"turn_sess_{session_seq}"}}), flush=True)
+            elif method == "session/prompt":
+                prompt_seq += 1
+                sid = req["params"]["sessionId"]
+                text = req["params"]["prompt"][0]["text"]
+                txt = json.dumps({"reply": f"{sid}:p{prompt_seq}:len={len(text)}", "actions": [], "done": True})
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": txt}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+            elif method == "session/close":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+        """
+      try Data(multiTurnScript.utf8).write(to: managedAgy)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: managedAgy.path)
+      let turnInv = fakeHome.appendingPathComponent("inv_turn_multi", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: turnInv, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let turnSession = try AntigravityACPClient.openTurnSession(
+        executable: managedAgy.path, model: "", home: fakeHome, invocationDir: turnInv,
+        stateDir: customState.path, ownsInvocationDir: true)
+      let step1Full = String(repeating: "INITIAL_CONTRACT_", count: 200)
+      let res1 = try await turnSession.send(
+        fullPrompt: step1Full, incrementalPrompt: nil, timeout: 15)
+      let step2Delta = "LATEST_EXECUTED_STEP_OBSERVATION_JSON\n{\"step\":1}"
+      let res2 = try await turnSession.send(
+        fullPrompt: step1Full + "\n" + step2Delta, incrementalPrompt: step2Delta, timeout: 15)
+      await turnSession.close()
+
+      XCTAssertEqual(res1.promptBytesSent, step1Full.utf8.count)
+      XCTAssertEqual(res2.promptBytesSent, step2Delta.utf8.count)
+      XCTAssertLessThan(res2.promptBytesSent, res1.promptBytesSent / 10)
+      XCTAssertTrue(res1.output.contains("turn_sess_1:p1:"), res1.output)
+      XCTAssertTrue(res2.output.contains("turn_sess_1:p2:"), res2.output)
+      let rpcEvents = try String(contentsOf: turnLogFile, encoding: .utf8)
+        .split(whereSeparator: \.isNewline).map(String.init)
+      XCTAssertEqual(rpcEvents.filter { $0 == "session/new" }.count, 1)
+      XCTAssertEqual(rpcEvents.filter { $0 == "session/prompt" }.count, 2)
+      XCTAssertEqual(rpcEvents.filter { $0 == "session/close" }.count, 1)
     }
   #endif
+
+  func testReadOnlyInspectionShellHandlesHeredocComparisonsAndRejectsMutations() {
+    let readOnlyCommands = [
+      """
+      python3 - << 'PY'
+      import json
+      count = 5
+      if count > 0 and 10 >> 1 > 2:
+          print("read-only comparison")
+      PY
+      """,
+      "git -C /Users/thpark/workspace/foundation/fdn show HEAD --stat",
+      "gh api repos/thtpark/fdn/commits/main --jq .sha",
+      "gcloud compute instances list --project=agents-202609 2>/dev/null",
+      "sed -n '1,40p' README.md",
+      "rg -n 'maintainOwner' internal/ 2>&1",
+    ]
+    for cmd in readOnlyCommands {
+      XCTAssertTrue(
+        ChatCommandPolicy.isReadOnlyInspectionShell(cmd, directory: directory.path),
+        "Expected read-only classification for: \(cmd)")
+    }
+
+    let mutatingCommands = [
+      "echo 'hello' > new-output.txt",
+      "echo 'hello' >> existing.txt",
+      "git commit -m 'mutate'",
+      "gh pr create --title 'x' --body 'y'",
+      "sed -i.bak 's/a/b/g' file.txt",
+      "python3 -c \"open('out.txt', 'w').write('x')\"",
+      "gcloud compute ssh fdn-agent2-1 --command 'systemctl --user restart fdn-identity-agent2'",
+    ]
+    for cmd in mutatingCommands {
+      XCTAssertFalse(
+        ChatCommandPolicy.isReadOnlyInspectionShell(cmd, directory: directory.path),
+        "Expected non-read-only classification for: \(cmd)")
+    }
+  }
+
+  func testStepEnvelopeLenientScalarsControlCharRepairFinalReplySalvageAndDetailedErrors() throws {
+    let lenientJSON = """
+      {
+        "reply": "Checking tasks",
+        "actions": [
+          {"type": "read", "query_kind": "tasks", "limit": "25", "archived": "false"},
+          {"type": "ui_open_sheet", "sheet": "add_agent", "host": "10.0.0.2", "port": 22},
+          {"type": "mutate", "mutation_kind": "taskChange", "target": "task_1", "revision": "7"}
+        ],
+        "done": "false"
+      }
+      """
+    let lenient = try ChatStepEnvelope.parse(lenientJSON)
+    XCTAssertEqual(lenient.done, false)
+    XCTAssertEqual(lenient.actions[0].limit, 25)
+    XCTAssertEqual(lenient.actions[0].archived, false)
+    XCTAssertEqual(lenient.actions[1].port, "22")
+    XCTAssertEqual(lenient.actions[2].revision, 7)
+
+    // Raw literal newline & tab inside a JSON string literal should auto-repair cleanly.
+    let rawNewlineJSON = "{\"reply\": \"Line 1\n\tLine 2\", \"actions\": [], \"done\": true}"
+    let repaired = try ChatStepEnvelope.parse(rawNewlineJSON)
+    XCTAssertEqual(repaired.reply, "Line 1\n\tLine 2")
+    XCTAssertEqual(repaired.done, true)
+
+    // Unescaped interior quotes inside a pure final report ("actions": []) should salvage cleanly.
+    let unescapedFinalReport =
+      #"{"reply": "Root cause: log showed {"code":"permission-denied"} on host.", "actions": [], "done": true}"#
+    let salvaged = try ChatStepEnvelope.parse(unescapedFinalReport)
+    XCTAssertTrue(salvaged.actions.isEmpty)
+    XCTAssertEqual(salvaged.done, true)
+    XCTAssertTrue(salvaged.reply.contains(#"{"code":"permission-denied"}"#))
+
+    // Non-empty malformed actions must NOT salvage and must report actionable path/context.
+    do {
+      _ = try ChatStepEnvelope.parse(
+        #"{"reply": "Running", "actions": [{"type": 123, "limit": "not-an-int"}]}"#)
+      XCTFail("Expected invalid action field type to fail")
+    } catch {
+      let msg = (error as? CLIFailure)?.message ?? error.localizedDescription
+      XCTAssertTrue(msg.contains("actions[0]"), "Expected exact coding path in error: \(msg)")
+    }
+  }
+
+  func testAssigneeAvailabilityWarningAndCrossTurnHistoryDetails() async throws {
+    actor StubAgentsCLI: AgentCLI {
+      let base = PreviewCLI()
+      let agentsData: JSONValue
+      init(agentsData: JSONValue) { self.agentsData = agentsData }
+      func query(_ q: ReadQuery) async throws -> CLIResponse {
+        if q.kind == .agents {
+          return CLIResponse(data: agentsData, operationID: nil, warnings: [])
+        }
+        return try await base.query(q)
+      }
+      func mutate(_ m: Mutation, operationID: String) async throws -> CLIResponse {
+        try await base.mutate(m, operationID: operationID)
+      }
+      func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+        await base.watch(since: since)
+      }
+      func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+        await base.observations()
+      }
+      func setSubscriptions(_ queries: [ReadQuery]) async throws {
+        try await base.setSubscriptions(queries)
+      }
+      func close() async { await base.close() }
+    }
+
+    let agentsArray: JSONValue = .array([
+      .object([
+        "id": .string("agent_founder"), "name": .string("Founder"), "founder": .bool(true),
+        "mode": .string("manual"),
+      ]),
+      .object([
+        "id": .string("agent_healthy"), "name": .string("Agent1"), "founder": .bool(false),
+        "mode": .string("ai"), "status": .object(["stale": .bool(false)]),
+      ]),
+      .object([
+        "id": .string("agent_offline"), "name": .string("Agent2"), "founder": .bool(false),
+        "mode": .string("ai"), "status": .object(["stale": .bool(true)]),
+      ]),
+      .object([
+        "id": .string("agent_paused"), "name": .string("Agent3"), "founder": .bool(false),
+        "mode": .string("manual"), "status": .object(["stale": .bool(false)]),
+      ]),
+    ])
+    let model = AppModel(
+      preview: true, settings: .init(executable: "/preview-only"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("state")),
+      client: StubAgentsCLI(agentsData: agentsArray))
+    await model.connect()
+    await model.load(ReadQuery(.agents))
+    XCTAssertNil(model.assigneeAvailabilityWarning(for: "agent_founder"))
+    XCTAssertNil(model.assigneeAvailabilityWarning(for: "agent_healthy"))
+    XCTAssertTrue(
+      model.assigneeAvailabilityWarning(for: "agent_offline")?.contains("offline") == true)
+    XCTAssertTrue(
+      model.assigneeAvailabilityWarning(for: "agent_paused")?.contains("manual mode") == true)
+
+    let actor = try AgentSnapshot(
+      .object([
+        "id": .string("agent_founder"), "name": .string("Founder"),
+        "founder": .bool(true), "active": .bool(true), "mode": .string("manual"),
+        "revision": .integer(1),
+      ]))
+    let binding = try IdentityBinding(
+      .object([
+        "instance_id": .string("inst_1"), "agent_id": .string("agent_founder"),
+        "device_id": .string("dev_1"), "generation": .integer(1),
+      ]))
+    var priorTurn = ChatTurn(
+      userPrompt: "Looks like Agent2 is offline",
+      provider: "antigravity", model: "gemini-4-neon-high", state: .cancelled,
+      actions: [
+        ChatActionRecord(
+          step: 1, category: "shell", summary: "Run shell: inspect agent2", state: "succeeded",
+          detail: .object(["stdout": .string("PRIOR_TURN_STDOUT_EVIDENCE_031121")]))
+      ],
+      assistantReply: "Checked logs")
+    priorTurn.completedAt = 100
+    let conv = ChatConversation(
+      binding: binding, settings: .init(executable: "/bin/cli", configuration: "/cfg/a.json"),
+      provider: "antigravity", model: "gemini-4-neon-high", turns: [priorTurn])
+    let prompt = try FounderChatPrompt.build(
+      actor: actor, uiSnapshot: .object([:]), availableCommands: ["status"],
+      conversation: conv, currentPrompt: "Continue", stepObservations: [])
+    XCTAssertTrue(
+      prompt.contains("PRIOR_TURN_STDOUT_EVIDENCE_031121"),
+      "Continue turn must retain sanitized action details from the preceding turn.")
+  }
 }

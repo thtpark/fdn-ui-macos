@@ -128,6 +128,7 @@ public final class AppModel {
   public var selectedChatProvider = "copilot"
   public var selectedChatModel = ""
   @ObservationIgnored private var userPinnedChatProvider = false
+  @ObservationIgnored private var userPinnedChatModel = false
   public private(set) var chatBusy = false {
     didSet {
       if oldValue != chatBusy {
@@ -456,12 +457,14 @@ public final class AppModel {
           selectedChatProvider = activeChat.provider
           selectedChatModel = activeChat.model
           userPinnedChatProvider = true
+          userPinnedChatModel = activeChat.userPinnedModel
         } else if let preferred = newActor.raw["preferences"]?["provider"]?.string,
           ["copilot", "codex", "antigravity", "local"].contains(preferred)
         {
           selectedChatProvider = preferred
           let rawPreferredModel = newActor.raw["preferences"]?["model"]?.string ?? ""
           selectedChatModel = ChatConversation.preferredInteractiveModel(from: rawPreferredModel)
+          userPinnedChatModel = false
         }
       } else {
         chats = []
@@ -2418,23 +2421,35 @@ extension AppModel {
     userPinnedChatProvider = true
     guard selectedChatProvider != id else { return }
     selectedChatProvider = id
+    userPinnedChatModel = false
     let available = chatProviders.first(where: { $0.id == id })?.models ?? []
-    if !available.contains(selectedChatModel) { selectedChatModel = "" }
+    if !available.contains(selectedChatModel) {
+      let fallback = available.first ?? ""
+      selectedChatModel = ChatConversation.preferredInteractiveModel(
+        from: fallback, availableModels: available)
+    }
     if let chatID = selectedChatID, let idx = chats.firstIndex(where: { $0.id == chatID }) {
       chats[idx].provider = id
       chats[idx].model = selectedChatModel
+      chats[idx].userPinnedModel = false
       let updated = chats[idx]
       Task { try? await privateStore.saveChat(updated) }
     }
   }
 
   public func selectChatModel(_ modelID: String) {
-    guard selectedChatModel != modelID else { return }
-    selectedChatModel = modelID
+    let isPinned = !modelID.isEmpty
+    userPinnedChatModel = isPinned
     if let chatID = selectedChatID, let idx = chats.firstIndex(where: { $0.id == chatID }) {
+      if selectedChatModel == modelID && chats[idx].userPinnedModel == isPinned { return }
+      selectedChatModel = modelID
       chats[idx].model = modelID
+      chats[idx].userPinnedModel = isPinned
       let updated = chats[idx]
       Task { try? await privateStore.saveChat(updated) }
+    } else {
+      guard selectedChatModel != modelID else { return }
+      selectedChatModel = modelID
     }
   }
 
@@ -2447,12 +2462,19 @@ extension AppModel {
     guard session == attempt, founderChatAvailable else { return }
     chatProviders = discovered
     localProviders = discovered
+    let isModelPinned =
+      userPinnedChatModel
+      || (selectedChatID.flatMap { id in chats.first(where: { $0.id == id })?.userPinnedModel }
+        ?? false)
     if let current = discovered.first(where: { $0.id == selectedChatProvider }) {
       if current.ready {
         if !selectedChatModel.isEmpty && !current.models.isEmpty
           && !current.models.contains(selectedChatModel)
         {
           selectedChatModel = ""
+        } else if !isModelPinned && !selectedChatModel.isEmpty && !current.models.isEmpty {
+          selectedChatModel = ChatConversation.preferredInteractiveModel(
+            from: selectedChatModel, availableModels: current.models)
         }
         return
       }
@@ -2464,7 +2486,11 @@ extension AppModel {
     if let ready = discovered.first(where: \.ready) {
       selectedChatProvider = ready.id
       if !ready.models.contains(selectedChatModel) {
-        selectedChatModel = ready.models.first ?? ""
+        selectedChatModel = ChatConversation.preferredInteractiveModel(
+          from: ready.models.first ?? "", availableModels: ready.models)
+      } else if !isModelPinned && !ready.models.isEmpty {
+        selectedChatModel = ChatConversation.preferredInteractiveModel(
+          from: selectedChatModel, availableModels: ready.models)
       }
     }
   }
@@ -2486,16 +2512,27 @@ extension AppModel {
       localProviders = discovered
       if founderChatAvailable {
         chatProviders = discovered
+        let isModelPinned =
+          userPinnedChatModel
+          || (selectedChatID.flatMap { id in chats.first(where: { $0.id == id })?.userPinnedModel }
+            ?? false)
         if let current = discovered.first(where: { $0.id == selectedChatProvider }), current.ready {
           if !selectedChatModel.isEmpty && !current.models.isEmpty
             && !current.models.contains(selectedChatModel)
           {
             selectedChatModel = ""
+          } else if !isModelPinned && !selectedChatModel.isEmpty && !current.models.isEmpty {
+            selectedChatModel = ChatConversation.preferredInteractiveModel(
+              from: selectedChatModel, availableModels: current.models)
           }
         } else if !userPinnedChatProvider, let ready = discovered.first(where: \.ready) {
           selectedChatProvider = ready.id
           if !ready.models.contains(selectedChatModel) {
-            selectedChatModel = ready.models.first ?? ""
+            selectedChatModel = ChatConversation.preferredInteractiveModel(
+              from: ready.models.first ?? "", availableModels: ready.models)
+          } else if !isModelPinned && !ready.models.isEmpty {
+            selectedChatModel = ChatConversation.preferredInteractiveModel(
+              from: selectedChatModel, availableModels: ready.models)
           }
         }
       }
@@ -2531,7 +2568,7 @@ extension AppModel {
     }
     let conversation = ChatConversation(
       binding: binding, settings: settings, provider: selectedChatProvider,
-      model: selectedChatModel)
+      model: selectedChatModel, userPinnedModel: userPinnedChatModel)
     do {
       try await privateStore.saveChat(conversation)
       chats.insert(conversation, at: 0)
@@ -2557,6 +2594,35 @@ extension AppModel {
 
   public var chatShellSupported: Bool {
     shellExecutor.isSupported
+  }
+
+  public func assigneeAvailabilityWarning(for rawAgentID: String?) -> String? {
+    guard let agentID = rawAgentID?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !agentID.isEmpty,
+      let agent = agents.first(where: { $0.id == agentID }),
+      agent["founder"]?.boolean != true
+    else {
+      return nil
+    }
+    let displayName = agent["name"]?.string ?? agentID
+    let isManual = agent["mode"]?.string == "manual"
+    let statusStale = agent["status"]?["stale"]?.boolean == true
+    let diagState = resource(ReadQuery(.diagnostics, id: agentID)).value?["state"]?.string
+    let isOffline = statusStale || diagState == "offline"
+
+    switch (isOffline, isManual) {
+    case (true, true):
+      return
+        "\(displayName) appears offline (stale heartbeats) and is paused in manual mode. Assigned tasks will stay queued until \(displayName) reconnects and is resumed."
+    case (true, false):
+      return
+        "\(displayName) appears offline (stale heartbeats). Assigned tasks will stay queued until \(displayName) reconnects—check Agent Diagnostics."
+    case (false, true):
+      return
+        "\(displayName) is paused in manual mode and will not run tasks automatically until resumed."
+    case (false, false):
+      return nil
+    }
   }
 
   public func stopChat() {
@@ -2644,7 +2710,8 @@ extension AppModel {
       conversation = ChatConversation(
         binding: binding, settings: settings,
         title: ChatConversation.derivedTitle(from: trimmed),
-        provider: provider.id, model: chosenModel)
+        provider: provider.id, model: chosenModel,
+        userPinnedModel: userPinnedChatModel)
       chats.insert(conversation, at: 0)
       selectedChatID = conversation.id
     }
@@ -2653,6 +2720,9 @@ extension AppModel {
     }
     conversation.provider = provider.id
     conversation.model = chosenModel
+    if userPinnedChatModel {
+      conversation.userPinnedModel = true
+    }
     conversation.updatedAt = Int64(Date().timeIntervalSince1970)
     upsertChatInMemory(conversation)
     try? await privateStore.saveChat(conversation)

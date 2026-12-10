@@ -85,7 +85,11 @@ public struct TaskDetailContent<ScrollBackground: View>: View {
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
       .safeAreaInset(edge: .top, spacing: 0) {
-        if let task = state.value { TaskStatusBanner(task: task) }
+        if let task = state.value {
+          TaskStatusBanner(
+            task: task,
+            assigneeWarning: model.assigneeAvailabilityWarning(for: task["assignee_id"]?.string))
+        }
       }
       .onChange(of: showHistory) { _, value in if value { historyExpanded = true } }
       .onChange(of: showTechnical) { _, value in if value { technicalExpanded = true } }
@@ -382,7 +386,8 @@ private struct TaskRecurrenceSection: View {
           || recState.value?["reconcile_required"]?.boolean == true
         {
           TaskEditorButton(
-            model: model, title: "Reconcile", symbol: "checkmark.arrow.trianglehead.counterclockwise",
+            model: model, title: "Reconcile",
+            symbol: "checkmark.arrow.trianglehead.counterclockwise",
             request: .init(.taskRecurrenceReconcile, target: taskID, basis: task),
             enabled: actionsEnabled)
         }
@@ -396,7 +401,8 @@ private struct TaskRecurrenceSection: View {
           let hh = String(format: "%02lld", rule["hour"]?.integer ?? 0)
           let mm = String(format: "%02lld", rule["minute"]?.integer ?? 0)
           let missed = rule["missed_policy"]?.string ?? "skip"
-          let inherit = rule["inherit_readiness"]?.boolean == true ? "inherit readiness" : "per-child approval"
+          let inherit =
+            rule["inherit_readiness"]?.boolean == true ? "inherit readiness" : "per-child approval"
           Text(
             "Every \(interval) \(cadence) at \(hh):\(mm) (\(tz)) · missed: \(missed) · \(inherit) · schedule rev \(status["schedule_revision"]?.display ?? "1")"
           )
@@ -412,8 +418,11 @@ private struct TaskRecurrenceSection: View {
             TaskTimestamp(seconds: nextAt, label: "Next eligible boundary")
           }
         } else if let reason = status["blocked_reason"]?.string, !reason.isEmpty {
-          Label("Blocked (\(status["blocked_code"]?.string ?? "blocked")): \(reason)", systemImage: "exclamationmark.triangle")
-            .font(.callout).foregroundStyle(.orange)
+          Label(
+            "Blocked (\(status["blocked_code"]?.string ?? "blocked")): \(reason)",
+            systemImage: "exclamationmark.triangle"
+          )
+          .font(.callout).foregroundStyle(.orange)
         }
         HStack(spacing: 18) {
           Text("Generated children: \(status["total_generated"]?.display ?? "0")")

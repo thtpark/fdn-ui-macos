@@ -75,11 +75,15 @@ struct ChatWorkspace: View {
           guard let id,
             let chat = model.chats.first(where: { $0.id == id })
           else { return }
-          if model.chatProviders.contains(where: {
+          if let matched = model.chatProviders.first(where: {
             $0.id == chat.provider && $0.ready
           }) {
             model.selectedChatProvider = chat.provider
-            model.selectedChatModel = chat.model
+            model.selectedChatModel =
+              chat.userPinnedModel
+              ? chat.model
+              : ChatConversation.preferredInteractiveModel(
+                from: chat.model, availableModels: matched.models)
           }
         }
         .confirmationDialog(

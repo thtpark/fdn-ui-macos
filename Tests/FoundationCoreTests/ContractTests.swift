@@ -388,8 +388,12 @@ final class ContractTests: XCTestCase {
     let retReport = try await preview.query(ReadQuery(.retention)).data
     XCTAssertNoThrow(try ReadQuery(.retention).validate(retReport))
 
-    let basis: JSONValue = .object(["id": .string(PreviewIDs.task), "revision": .integer(4), "repetitive": .bool(true)])
-    var draft = EditorDraft(request: .init(.taskRecurrence, target: PreviewIDs.task, basis: basis), actorID: PreviewIDs.mira)
+    let basis: JSONValue = .object([
+      "id": .string(PreviewIDs.task), "revision": .integer(4), "repetitive": .bool(true),
+    ])
+    var draft = EditorDraft(
+      request: .init(.taskRecurrence, target: PreviewIDs.task, basis: basis),
+      actorID: PreviewIDs.mira)
     draft.recurrenceCadence = "weekly"
     draft.recurrenceTimezone = "UTC"
     draft.recurrenceWeekdays = [1, 4]
@@ -397,17 +401,21 @@ final class ContractTests: XCTestCase {
     draft.recurrenceMaxCatchUp = 3
     draft.recurrenceInheritReadiness = true
     draft.reason = "Configure biweekly audit schedule"
-    let recMutation = try draft.mutation(for: .init(.taskRecurrence, target: PreviewIDs.task, basis: basis))
+    let recMutation = try draft.mutation(
+      for: .init(.taskRecurrence, target: PreviewIDs.task, basis: basis))
     XCTAssertNoThrow(try recMutation.validate())
     XCTAssertEqual(recMutation.kind, .taskChange)
     XCTAssertEqual(recMutation.body["kind"]?.string, "recurrence")
     XCTAssertEqual(recMutation.body["recurrence"]?["max_catch_up"]?.integer, 3)
 
-    var recReconcile = EditorDraft(request: .init(.taskRecurrenceReconcile, target: PreviewIDs.task, basis: basis), actorID: PreviewIDs.mira)
+    var recReconcile = EditorDraft(
+      request: .init(.taskRecurrenceReconcile, target: PreviewIDs.task, basis: basis),
+      actorID: PreviewIDs.mira)
     recReconcile.reconcileEffectiveFromAt = 1_796_200_000
     recReconcile.reconcileSkipPeriodKeys = "weekly:2026-12-07, weekly:2026-12-10"
     recReconcile.reason = "Skip externally executed pre-restore periods"
-    let reconcileMut = try recReconcile.mutation(for: .init(.taskRecurrenceReconcile, target: PreviewIDs.task, basis: basis))
+    let reconcileMut = try recReconcile.mutation(
+      for: .init(.taskRecurrenceReconcile, target: PreviewIDs.task, basis: basis))
     XCTAssertNoThrow(try reconcileMut.validate())
     XCTAssertEqual(reconcileMut.body["kind"]?.string, "recurrence-reconcile")
     XCTAssertEqual(reconcileMut.body["reconcile"]?["skip_period_keys"]?.array?.count, 2)

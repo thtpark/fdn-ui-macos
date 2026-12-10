@@ -10,6 +10,7 @@ public enum FounderChatPrompt {
     stepObservations: [JSONValue],
     shellSupported: Bool = true,
     repairError: String? = nil,
+    repairOutputExcerpt: String? = nil,
     continuationReminder: String? = nil,
     providerID: String? = nil,
     model: String? = nil,
@@ -143,18 +144,27 @@ public enum FounderChatPrompt {
           selectedTurns.insert(originTurn, at: 0)
         }
         sections.append("\nRECENT_CHAT_HISTORY_JSON")
-        let history: [JSONValue] = selectedTurns.map { turn in
-          .object([
+        let totalSelected = selectedTurns.count
+        let history: [JSONValue] = selectedTurns.enumerated().map { idx, turn in
+          let includeActionDetails = idx >= totalSelected - 2 && historyTier.actions >= 6
+          let tailActions = Array(turn.actions.suffix(historyTier.actions))
+          let detailStart = max(0, tailActions.count - 8)
+          return .object([
             "user": .string(String(turn.userPrompt.prefix(historyTier.userChars))),
             "assistant": .string(String(turn.assistantReply.prefix(historyTier.assistantChars))),
             "state": .string(turn.state.rawValue),
             "actions": .array(
-              turn.actions.suffix(historyTier.actions).map {
-                .object([
-                  "category": .string($0.category),
-                  "summary": .string($0.summary),
-                  "state": .string($0.state),
-                ])
+              tailActions.enumerated().map { actOffset, act in
+                var fields: [String: JSONValue] = [
+                  "category": .string(act.category),
+                  "summary": .string(act.summary),
+                  "state": .string(act.state),
+                ]
+                if includeActionDetails, actOffset >= detailStart, let detail = act.detail {
+                  fields["detail"] = ChatRedactor.sanitize(
+                    detail, maxArrayItems: 10, maxStringBytes: 1_200)
+                }
+                return .object(fields)
               }),
           ])
         }
@@ -202,9 +212,12 @@ public enum FounderChatPrompt {
       }
       if let repairError {
         sections.append("\nFORMAT_CORRECTION_REQUIRED")
-        sections.append(
-          "Your previous output failed JSON parsing (\(repairError)). Emit ONLY a valid JSON object {\"reply\":\"...\",\"actions\":[...],\"done\":false|true}."
-        )
+        var message =
+          "Your previous output failed JSON parsing (\(repairError)). Emit ONLY a valid JSON object {\"reply\":\"...\",\"actions\":[...],\"done\":false|true} with properly escaped quotes and newlines inside string literals."
+        if let repairOutputExcerpt, !repairOutputExcerpt.isEmpty {
+          message += "\nREJECTED_OUTPUT_EXCERPT\n" + repairOutputExcerpt
+        }
+        sections.append(message)
       }
       if let continuationReminder {
         sections.append("\nCONTINUATION_REQUIRED")
@@ -236,11 +249,50 @@ public enum FounderChatPrompt {
     }
     return try assemble(historyTier: compactHistory, obsTier: nil)
   }
+
+  public static func buildIncremental(
+    uiSnapshot: JSONValue,
+    latestStepObservation: JSONValue?,
+    completedSteps: Int,
+    maxSteps: Int,
+    repairError: String? = nil,
+    continuationReminder: String? = nil
+  ) throws -> String {
+    var sections: [String] = []
+    if let repairError {
+      sections.append("FORMAT_CORRECTION_REQUIRED")
+      sections.append(
+        "Your previous output failed JSON parsing (\(repairError)). Fix the JSON error from your immediately preceding reply and emit ONLY one valid JSON object {\"reply\":\"...\",\"actions\":[...],\"done\":false|true} with properly escaped quotes and control characters."
+      )
+      return sections.joined(separator: "\n")
+    }
+    sections.append("CURRENT_UI_CONTEXT_JSON")
+    sections.append(
+      String(
+        decoding: try ChatRedactor.sanitize(
+          uiSnapshot, maxArrayItems: 60, maxStringBytes: 8_192
+        ).encoded(), as: UTF8.self))
+    if let latestStepObservation {
+      sections.append("\nLATEST_EXECUTED_STEP_OBSERVATION_JSON")
+      let sanitized = ChatRedactor.sanitize(
+        latestStepObservation, maxArrayItems: 200, maxStringBytes: 48_000)
+      sections.append(String(decoding: try sanitized.encoded(), as: UTF8.self))
+      sections.append("\nSTEP_EXECUTION_PROGRESS")
+      sections.append(
+        "Completed \(completedSteps) action step(s) so far in this turn (step \(completedSteps) of \(maxSteps)). Do NOT repeat read, CLI, or shell commands that already succeeded in this session; synthesize your findings and return \"actions\": [] with \"done\": true as soon as all needed facts or actions are complete."
+      )
+    }
+    if let continuationReminder {
+      sections.append("\nCONTINUATION_REQUIRED")
+      sections.append(continuationReminder)
+    }
+    return sections.joined(separator: "\n")
+  }
 }
 
 @MainActor
 enum FounderChatEngine {
-  static let maxSteps = 64
+  static let maxSteps = 24
 
   private static func looksLikeIncompleteProgressReply(_ text: String) -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -270,6 +322,58 @@ enum FounderChatEngine {
     modelClient: any ChatModelClient,
     onUpdate: @MainActor (ChatTurn) -> Void
   ) async -> ChatTurn {
+    let turnSession = await modelClient.openTurnSession(provider: provider, model: selectedModel)
+    let finished = await runTurnBody(
+      prompt: prompt,
+      provider: provider,
+      selectedModel: selectedModel,
+      conversationID: conversationID,
+      model: model,
+      modelClient: modelClient,
+      turnSession: turnSession,
+      onUpdate: onUpdate)
+    if let turnSession {
+      await turnSession.close()
+    }
+    return finished
+  }
+
+  private static func excerptForRepair(_ rawOutput: String, maxChars: Int = 2_400) -> String {
+    let trimmed = rawOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count > maxChars else { return trimmed }
+    let head = String(trimmed.prefix(maxChars / 2))
+    let tail = String(trimmed.suffix(maxChars / 2))
+    return head + "\n...[truncated middle]...\n" + tail
+  }
+
+  private static func invokeModel(
+    fullPrompt: String,
+    incrementalPrompt: String?,
+    provider: ChatProviderOption,
+    selectedModel: String,
+    timeout: Int,
+    modelClient: any ChatModelClient,
+    turnSession: (any ChatTurnSession)?
+  ) async throws -> ChatCompletionResult {
+    if let turnSession {
+      return try await turnSession.send(
+        fullPrompt: fullPrompt, incrementalPrompt: incrementalPrompt, timeout: timeout)
+    }
+    let output = try await modelClient.complete(
+      prompt: fullPrompt, provider: provider, model: selectedModel, timeout: timeout)
+    return ChatCompletionResult(output: output, promptBytesSent: fullPrompt.utf8.count)
+  }
+
+  private static func runTurnBody(
+    prompt: String,
+    provider: ChatProviderOption,
+    selectedModel: String,
+    conversationID: String,
+    model: AppModel,
+    modelClient: any ChatModelClient,
+    turnSession: (any ChatTurnSession)?,
+    onUpdate: @MainActor (ChatTurn) -> Void
+  ) async -> ChatTurn {
     var turn = ChatTurn(
       userPrompt: prompt, provider: provider.id, model: selectedModel, state: .running)
     onUpdate(turn)
@@ -285,7 +389,10 @@ enum FounderChatEngine {
       }
 
       var stepObservations: [JSONValue] = []
+      var lastSentObservationIndex = 0
+      var hasSentInitialSessionPrompt = false
       var repairError: String?
+      var repairOutputExcerpt: String?
       var consecutiveRepairs = 0
       var continuationReminder: String?
       var continuationNudges = 0
@@ -311,38 +418,73 @@ enum FounderChatEngine {
             settings: model.settings,
             provider: provider.id,
             model: selectedModel)
+        let uiSnapshot = model.chatUISnapshot()
         let fullPrompt = try FounderChatPrompt.build(
           actor: currentActor,
-          uiSnapshot: model.chatUISnapshot(),
+          uiSnapshot: uiSnapshot,
           availableCommands: model.availableCommands,
           conversation: conversation,
           currentPrompt: prompt,
           stepObservations: stepObservations,
           shellSupported: model.chatShellSupported,
           repairError: repairError,
+          repairOutputExcerpt: repairOutputExcerpt,
           continuationReminder: continuationReminder,
           providerID: provider.id,
           model: selectedModel)
 
-        let rawOutput = try await modelClient.complete(
-          prompt: fullPrompt, provider: provider, model: selectedModel, timeout: 300)
+        let incrementalPrompt: String?
+        if turnSession?.isStateful == true && hasSentInitialSessionPrompt {
+          let newObs: JSONValue? =
+            stepObservations.count > lastSentObservationIndex ? stepObservations.last : nil
+          incrementalPrompt = try FounderChatPrompt.buildIncremental(
+            uiSnapshot: uiSnapshot,
+            latestStepObservation: newObs,
+            completedSteps: stepObservations.count,
+            maxSteps: maxSteps,
+            repairError: repairError,
+            continuationReminder: continuationReminder)
+        } else {
+          incrementalPrompt = nil
+        }
+
+        let completion = try await Self.invokeModel(
+          fullPrompt: fullPrompt,
+          incrementalPrompt: incrementalPrompt,
+          provider: provider,
+          selectedModel: selectedModel,
+          timeout: 300,
+          modelClient: modelClient,
+          turnSession: turnSession)
+        hasSentInitialSessionPrompt = true
+        lastSentObservationIndex = stepObservations.count
+        let rawOutput = completion.output
         try Task.checkCancellation()
+
+        var usageInvocationID = "\(turn.id)-step-\(step)"
+        if consecutiveRepairs > 0 {
+          usageInvocationID += "-repair-\(consecutiveRepairs)"
+        } else if continuationNudges > 0 && stepObservations.isEmpty {
+          usageInvocationID += "-cont-\(continuationNudges)"
+        }
         await model.recordFounderChatUsage(
-          invocationID: "\(turn.id)-step-\(step)",
+          invocationID: usageInvocationID,
           providerID: provider.id,
           modelName: selectedModel,
-          promptBytes: fullPrompt.utf8.count,
+          promptBytes: completion.promptBytesSent,
           outputBytes: rawOutput.utf8.count)
 
         let envelope: ChatStepEnvelope
         do {
           envelope = try ChatStepEnvelope.parse(rawOutput)
           repairError = nil
+          repairOutputExcerpt = nil
           consecutiveRepairs = 0
         } catch {
           if consecutiveRepairs < 2 {
             consecutiveRepairs += 1
             repairError = error.localizedDescription
+            repairOutputExcerpt = Self.excerptForRepair(rawOutput)
             continue
           }
           throw error
@@ -421,25 +563,51 @@ enum FounderChatEngine {
             step += 1
             continue
           } else {
-            // Break out cleanly with a final synthesis request instead of looping to 64 steps.
+            // Break out cleanly with a final synthesis request instead of looping.
+            let finalReminder =
+              "FINAL RESPONSE REQUIRED: Stop all inspection loops now. Return \"actions\": [] and \"done\": true with a clear, complete summary of what you found, why any prerequisite blocked progress, and the exact next step for Founder."
+            let finalUI = model.chatUISnapshot()
             let finalPrompt = try FounderChatPrompt.build(
               actor: currentActor,
-              uiSnapshot: model.chatUISnapshot(),
+              uiSnapshot: finalUI,
               availableCommands: model.availableCommands,
               conversation: conversation,
               currentPrompt: prompt,
               stepObservations: stepObservations,
               shellSupported: model.chatShellSupported,
-              continuationReminder:
-                "FINAL RESPONSE REQUIRED: Stop all inspection loops now. Return \"actions\": [] and \"done\": true with a clear, complete summary of what you found, why any prerequisite blocked progress, and the exact next step for Founder.",
+              continuationReminder: finalReminder,
               providerID: provider.id,
               model: selectedModel)
-            if let finalRaw = try? await modelClient.complete(
-              prompt: finalPrompt, provider: provider, model: selectedModel, timeout: 180),
-              let finalEnv = try? ChatStepEnvelope.parse(finalRaw),
-              !finalEnv.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let finalIncremental: String? =
+              (turnSession?.isStateful == true && hasSentInitialSessionPrompt)
+              ? (try? FounderChatPrompt.buildIncremental(
+                uiSnapshot: finalUI,
+                latestStepObservation: stepObservations.count > lastSentObservationIndex
+                  ? stepObservations.last : nil,
+                completedSteps: stepObservations.count,
+                maxSteps: maxSteps,
+                continuationReminder: finalReminder))
+              : nil
+            if let finalComp = try? await Self.invokeModel(
+              fullPrompt: finalPrompt,
+              incrementalPrompt: finalIncremental,
+              provider: provider,
+              selectedModel: selectedModel,
+              timeout: 180,
+              modelClient: modelClient,
+              turnSession: turnSession)
             {
-              turn.assistantReply = finalEnv.reply
+              await model.recordFounderChatUsage(
+                invocationID: "\(turn.id)-final-loop-synthesis",
+                providerID: provider.id,
+                modelName: selectedModel,
+                promptBytes: finalComp.promptBytesSent,
+                outputBytes: finalComp.output.utf8.count)
+              if let finalEnv = try? ChatStepEnvelope.parse(finalComp.output),
+                !finalEnv.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              {
+                turn.assistantReply = finalEnv.reply
+              }
             }
             turn.state = .completed
             turn.completedAt = Int64(Date().timeIntervalSince1970)
@@ -583,6 +751,70 @@ enum FounderChatEngine {
         step += 1
       }
 
+      if let currentActor = model.actor, currentActor.active, currentActor.founder, model.connected,
+        let binding = try? model.requireChatBinding()
+      {
+        let conversation =
+          model.chats.first(where: { $0.id == conversationID })
+          ?? ChatConversation(
+            id: conversationID,
+            binding: binding,
+            settings: model.settings,
+            provider: provider.id,
+            model: selectedModel)
+        let budgetReminder =
+          "FINAL RESPONSE REQUIRED: Reached the \(maxSteps)-step turn budget. Do NOT emit any actions. Return \"actions\": [] and \"done\": true with a concise, complete summary of all confirmed facts, root cause or work completed so far, and any remaining next step."
+        let finalUI = model.chatUISnapshot()
+        if let finalPrompt = try? FounderChatPrompt.build(
+          actor: currentActor,
+          uiSnapshot: finalUI,
+          availableCommands: model.availableCommands,
+          conversation: conversation,
+          currentPrompt: prompt,
+          stepObservations: stepObservations,
+          shellSupported: model.chatShellSupported,
+          continuationReminder: budgetReminder,
+          providerID: provider.id,
+          model: selectedModel)
+        {
+          let finalIncremental: String? =
+            (turnSession?.isStateful == true && hasSentInitialSessionPrompt)
+            ? (try? FounderChatPrompt.buildIncremental(
+              uiSnapshot: finalUI,
+              latestStepObservation: stepObservations.count > lastSentObservationIndex
+                ? stepObservations.last : nil,
+              completedSteps: stepObservations.count,
+              maxSteps: maxSteps,
+              continuationReminder: budgetReminder))
+            : nil
+          if let finalComp = try? await Self.invokeModel(
+            fullPrompt: finalPrompt,
+            incrementalPrompt: finalIncremental,
+            provider: provider,
+            selectedModel: selectedModel,
+            timeout: 180,
+            modelClient: modelClient,
+            turnSession: turnSession)
+          {
+            await model.recordFounderChatUsage(
+              invocationID: "\(turn.id)-final-budget-synthesis",
+              providerID: provider.id,
+              modelName: selectedModel,
+              promptBytes: finalComp.promptBytesSent,
+              outputBytes: finalComp.output.utf8.count)
+            if let finalEnv = try? ChatStepEnvelope.parse(finalComp.output),
+              !finalEnv.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+              turn.assistantReply = finalEnv.reply
+              turn.state = .completed
+              turn.completedAt = Int64(Date().timeIntervalSince1970)
+              onUpdate(turn)
+              return turn
+            }
+          }
+        }
+      }
+
       turn.state = .cancelled
       turn.completedAt = Int64(Date().timeIntervalSince1970)
       turn.error =
@@ -719,7 +951,9 @@ enum FounderChatEngine {
       return "cli|" + args.joined(separator: "\u{1f}")
     case "shell", "command", "bash":
       let cmd = (action.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !cmd.isEmpty, isLikelyReadOnlyShell(cmd) else { return nil }
+      guard !cmd.isEmpty, isLikelyReadOnlyShell(cmd, directory: action.directory) else {
+        return nil
+      }
       let dir = (action.directory ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       return "shell|\(dir)|\(cmd)"
     default:
@@ -738,7 +972,7 @@ enum FounderChatEngine {
       guard shellSupported,
         let raw = action.command?.trimmingCharacters(in: .whitespacesAndNewlines),
         !raw.isEmpty,
-        isLikelyReadOnlyShell(raw),
+        isLikelyReadOnlyShell(raw, directory: action.directory),
         let risk = try? ChatCommandPolicy.classifyShell(command: raw, directory: action.directory),
         case .nonDestructive = risk
       else { return false }
@@ -767,16 +1001,8 @@ enum FounderChatEngine {
       ]))
   }
 
-  private static func isLikelyReadOnlyShell(_ command: String) -> Bool {
-    let mutatingTokens = [
-      "git commit", "git push", "git add", "git checkout", "git switch", "git merge",
-      "git rebase", "git reset", "git clean", "git stash", "gh pr create", "gh pr merge",
-      "gh pr edit", "gh pr close", "gh issue create", "mkdir ", "mv ", "cp ", "rm ",
-      "touch ", "chmod ", "chown ", "install ", "swift build", "xcodebuild", "go build",
-      "npm ", " > ", " >> ", "tee ",
-    ]
-    let lower = command.lowercased()
-    return !mutatingTokens.contains { lower.contains($0) }
+  private static func isLikelyReadOnlyShell(_ command: String, directory: String? = nil) -> Bool {
+    ChatCommandPolicy.isReadOnlyInspectionShell(command, directory: directory)
   }
 
   private static func mayMutateState(_ action: ChatAction) -> Bool {
@@ -788,7 +1014,7 @@ enum FounderChatEngine {
       return (try? DirectCLICommand.classify(arguments: args)) != .read
     case "shell", "command", "bash":
       let cmd = (action.command ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      return !isLikelyReadOnlyShell(cmd)
+      return !isLikelyReadOnlyShell(cmd, directory: action.directory)
     default:
       return false
     }

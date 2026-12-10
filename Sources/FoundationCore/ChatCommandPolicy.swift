@@ -288,6 +288,7 @@ public enum ChatCommandPolicy {
   private struct ParsedSegment {
     var tokens: [String]
     var truncatingRedirects: [RedirectTarget]
+    var appendRedirects: [RedirectTarget] = []
   }
 
   private struct ParsedShell {
@@ -296,12 +297,16 @@ public enum ChatCommandPolicy {
     var truncatingRedirects: [RedirectTarget] {
       segments.flatMap(\.truncatingRedirects)
     }
+    var appendRedirects: [RedirectTarget] {
+      segments.flatMap(\.appendRedirects)
+    }
   }
 
   private static func parseShellSegments(_ command: String) throws -> ParsedShell {
     var segments: [ParsedSegment] = []
     var currentTokens: [String] = []
     var currentRedirects: [RedirectTarget] = []
+    var currentAppendRedirects: [RedirectTarget] = []
     var substitutions: [String] = []
     var pendingHeredocs: [(delimiter: String, stripTabs: Bool, quoted: Bool)] = []
     var current = ""
@@ -323,11 +328,15 @@ public enum ChatCommandPolicy {
 
     func flushSegment() {
       flushToken()
-      if !currentTokens.isEmpty || !currentRedirects.isEmpty {
+      if !currentTokens.isEmpty || !currentRedirects.isEmpty || !currentAppendRedirects.isEmpty {
         segments.append(
-          ParsedSegment(tokens: currentTokens, truncatingRedirects: currentRedirects))
+          ParsedSegment(
+            tokens: currentTokens,
+            truncatingRedirects: currentRedirects,
+            appendRedirects: currentAppendRedirects))
         currentTokens = []
         currentRedirects = []
+        currentAppendRedirects = []
       }
     }
 
@@ -596,10 +605,14 @@ public enum ChatCommandPolicy {
             next += 1
           }
           let target = try readRedirectWord(chars, from: next, substitutions: &substitutions)
-          if !isAppend && target.word != "/dev/null" {
-            currentRedirects.append(
-              RedirectTarget(
-                target: target.word, forceClobber: false, isDynamic: target.isDynamic))
+          if target.word != "/dev/null" {
+            let redir = RedirectTarget(
+              target: target.word, forceClobber: false, isDynamic: target.isDynamic)
+            if isAppend {
+              currentAppendRedirects.append(redir)
+            } else {
+              currentRedirects.append(redir)
+            }
           }
           index = target.nextIndex
         } else {
@@ -630,10 +643,14 @@ public enum ChatCommandPolicy {
           continue
         }
         let target = try readRedirectWord(chars, from: next, substitutions: &substitutions)
-        if !isAppend && target.word != "/dev/null" {
-          currentRedirects.append(
-            RedirectTarget(
-              target: target.word, forceClobber: forceClobber, isDynamic: target.isDynamic))
+        if target.word != "/dev/null" {
+          let redir = RedirectTarget(
+            target: target.word, forceClobber: forceClobber, isDynamic: target.isDynamic)
+          if isAppend {
+            currentAppendRedirects.append(redir)
+          } else {
+            currentRedirects.append(redir)
+          }
         }
         index = target.nextIndex
       case "<":
@@ -1817,6 +1834,401 @@ public enum ChatCommandPolicy {
       return .requiresConfirmation("Executes destructive Google Cloud command ('\(verb)').")
     }
     return .nonDestructive
+  }
+
+  public static func isReadOnlyInspectionShell(_ command: String, directory: String? = nil) -> Bool
+  {
+    isReadOnlyInspectionShellInternal(command, directory: directory, depth: 0)
+  }
+
+  private static func isReadOnlyInspectionShellInternal(
+    _ command: String, directory: String?, depth: Int
+  ) -> Bool {
+    if depth > 6 { return false }
+    let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty,
+      (try? classifyShell(command: trimmed, directory: directory)) == .nonDestructive,
+      let parsed = try? parseShellSegments(trimmed),
+      parsed.truncatingRedirects.isEmpty,
+      parsed.appendRedirects.isEmpty
+    else {
+      return false
+    }
+    for sub in parsed.substitutions {
+      let subTrimmed = sub.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !subTrimmed.isEmpty
+        && !isReadOnlyInspectionShellInternal(subTrimmed, directory: directory, depth: depth + 1)
+      {
+        return false
+      }
+    }
+    for segment in parsed.segments {
+      if !isReadOnlySegment(
+        segment.tokens, fullCommand: trimmed, directory: directory, depth: depth)
+      {
+        return false
+      }
+    }
+    return true
+  }
+
+  private static func isReadOnlySegment(
+    _ rawTokens: [String], fullCommand: String, directory: String?, depth: Int
+  ) -> Bool {
+    var tokens = rawTokens[...]
+    while let first = tokens.first {
+      if first == "env" || first == "time" {
+        tokens = tokens.dropFirst()
+        continue
+      }
+      if isEnvAssignment(first) {
+        tokens = tokens.dropFirst()
+        continue
+      }
+      break
+    }
+    guard let rawExe = tokens.first else { return true }
+    let exe = URL(fileURLWithPath: rawExe).lastPathComponent
+    let args = Array(tokens.dropFirst())
+
+    if ["cd", "export", "test", "[", "[[", ":", "shift"].contains(exe) {
+      return true
+    }
+    if exe == "command" {
+      if args.first == "-v" || args.first == "-V" || args.isEmpty { return true }
+      return isReadOnlySegment(
+        args, fullCommand: fullCommand, directory: directory, depth: depth + 1)
+    }
+    if simpleReadExecutables.contains(exe) { return true }
+
+    switch exe {
+    case "tail", "sort", "awk":
+      return !args.joined(separator: " ").contains("system(")
+    case "sed":
+      return !args.contains(where: {
+        $0 == "-i" || $0.hasPrefix("--in-place")
+          || ($0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("i"))
+      })
+    case "find":
+      return !args.contains("-delete") && !args.contains("-exec") && !args.contains("-execdir")
+        && !args.contains("-ok") && !args.contains("-okdir")
+    case "fd":
+      return !args.contains(where: { ["-x", "--exec", "-X", "--exec-batch"].contains($0) })
+    case "xargs":
+      var i = 0
+      let flagsWithArg: Set<String> = [
+        "-I", "-J", "-L", "-n", "-P", "-s", "-E", "-d", "--delimiter", "--max-args", "--max-procs",
+        "--replace",
+      ]
+      while i < args.count {
+        let tok = args[i]
+        if tok == "--" {
+          i += 1
+          break
+        }
+        if flagsWithArg.contains(tok) {
+          i += 2
+          continue
+        }
+        if tok.hasPrefix("-") {
+          i += 1
+          continue
+        }
+        break
+      }
+      guard i < args.count else { return true }
+      return isReadOnlySegment(
+        Array(args[i...]), fullCommand: fullCommand, directory: directory, depth: depth + 1)
+    case "sh", "bash", "zsh":
+      guard let script = inlineShellScript(args) else { return false }
+      return isReadOnlyInspectionShellInternal(script, directory: directory, depth: depth + 1)
+    case "git":
+      return isReadOnlyGit(args)
+    case "gh":
+      return isReadOnlyGH(args)
+    case "curl":
+      return isReadOnlyCurl(args)
+    case "gcloud":
+      return isReadOnlyGcloud(args, fullCommand: fullCommand)
+    case "python", "python3":
+      return isReadOnlyPython(args: args, fullCommand: fullCommand)
+    case "go":
+      let sub = args.first(where: { !$0.hasPrefix("-") }) ?? ""
+      return ["version", "env", "list", "doc"].contains(sub)
+    case "swift":
+      if args.contains("--version") || args.contains("-version") { return true }
+      return args.prefix(2) == ["package", "describe"]
+        || args.prefix(2) == ["package", "dump-package"]
+        || args.prefix(2) == ["package", "show-dependencies"]
+    case "xcodebuild":
+      return args.contains("-version") || args.contains("-showsdks") || args.contains("-list")
+    case "dpkg":
+      return args.contains(where: { ["-l", "--list", "-s", "--status", "-L"].contains($0) })
+    case "systemctl":
+      let sub = args.first(where: { !$0.hasPrefix("-") }) ?? ""
+      return ["status", "is-active", "is-enabled", "list-units", "list-unit-files", "show", "cat"]
+        .contains(sub)
+    case "journalctl":
+      return !args.contains(where: {
+        [
+          "--rotate", "--vacuum-time", "--vacuum-size", "--vacuum-files", "--flush",
+          "--relinquish-var",
+        ]
+        .contains($0) || $0.hasPrefix("--vacuum-")
+      })
+    case "launchctl":
+      let sub = args.first(where: { !$0.hasPrefix("-") }) ?? ""
+      return ["list", "print", " blame", "error"].map { $0.trimmingCharacters(in: .whitespaces) }
+        .contains(sub)
+    case "kill":
+      return args.first == "-0" || (args.count >= 2 && args[0] == "-s" && args[1] == "0")
+    case "tar":
+      return args.contains("-t") || args.contains("--list")
+        || args.contains(where: { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("t") })
+    case "mkdir", "rmdir", "touch", "chmod", "chown", "chgrp", "trash", "mv", "cp", "ditto", "ln",
+      "rsync", "dd", "tee", "install", "mktemp", "patch", "npm", "pnpm", "yarn", "pip", "pip3",
+      "brew", "apt", "apt-get", "gem", "cargo":
+      return false
+    case "perl", "ruby":
+      return !args.contains(where: {
+        $0 == "-i" || ($0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("i"))
+      })
+    default:
+      return true
+    }
+  }
+
+  private static func isReadOnlyGit(_ args: [String]) -> Bool {
+    var i = 0
+    while i < args.count {
+      let tok = args[i]
+      if ["-C", "-c", "--git-dir", "--work-tree", "--namespace"].contains(tok) {
+        i += 2
+        continue
+      }
+      if tok.hasPrefix("-C") && tok.count > 2 {
+        i += 1
+        continue
+      }
+      if tok.hasPrefix("--git-dir=") || tok.hasPrefix("--work-tree=")
+        || tok.hasPrefix("--namespace=")
+        || ["--no-pager", "-P", "--paginate", "--bare"].contains(tok)
+      {
+        i += 1
+        continue
+      }
+      if ["--version", "-v", "--help", "-h"].contains(tok) { return true }
+      break
+    }
+    guard i < args.count else { return true }
+    let sub = args[i]
+    let rest = Array(args[(i + 1)...])
+    if rest.contains("--help") || rest.contains("-h") { return true }
+    let pureReads: Set<String> = [
+      "status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "ls-remote",
+      "cat-file", "for-each-ref", "describe", "shortlog", "blame", "grep", "name-rev",
+      "check-ignore", "verify-commit", "verify-tag",
+    ]
+    if pureReads.contains(sub) { return true }
+    switch sub {
+    case "branch":
+      return rest.allSatisfy {
+        [
+          "-a", "--all", "-r", "--remotes", "-v", "-vv", "--list", "--show-current", "--contains",
+          "--merged", "--no-merged",
+        ]
+        .contains($0)
+      }
+    case "tag":
+      return rest.isEmpty || rest.contains("-l") || rest.contains("--list")
+    case "remote":
+      let rsub = rest.first(where: { !$0.hasPrefix("-") }) ?? ""
+      return rsub.isEmpty || rsub == "get-url" || rsub == "show"
+    case "config":
+      return rest.contains(where: {
+        ["--get", "--get-all", "--get-regexp", "-l", "--list"].contains($0)
+      })
+    case "stash":
+      return (rest.first ?? "list") == "list" || rest.first == "show"
+    case "worktree":
+      return rest.first == "list"
+    default:
+      return false
+    }
+  }
+
+  private static func isReadOnlyGH(_ args: [String]) -> Bool {
+    if args.isEmpty || args.contains("--help") || args.contains("-h")
+      || ["--version", "version", "status"].contains(args.first ?? "")
+    {
+      return true
+    }
+    var filtered: [String] = []
+    var i = 0
+    while i < args.count {
+      if ["-R", "--repo", "--hostname"].contains(args[i]) {
+        i += 2
+        continue
+      }
+      if args[i].hasPrefix("--repo=") || args[i].hasPrefix("--hostname=") {
+        i += 1
+        continue
+      }
+      filtered.append(args[i])
+      i += 1
+    }
+    guard let group = filtered.first else { return true }
+    let rest = Array(filtered.dropFirst())
+    let sub = rest.first ?? ""
+    if group == "auth" && sub == "status" { return true }
+    if ["pr", "issue", "run", "repo", "release", "workflow"].contains(group)
+      && ["view", "list", "status", "checks", "diff"].contains(sub)
+    {
+      return true
+    }
+    if group == "api" {
+      var method = "GET"
+      var hasField = false
+      var bodyText = ""
+      var endpoint = ""
+      var idx = 0
+      while idx < rest.count {
+        let tok = rest[idx]
+        if tok == "-X" || tok == "--method", idx + 1 < rest.count {
+          method = rest[idx + 1].uppercased()
+          idx += 2
+          continue
+        }
+        if tok.hasPrefix("-X") && tok.count > 2 {
+          method = String(tok.dropFirst(2)).uppercased()
+          idx += 1
+          continue
+        }
+        if tok.hasPrefix("--method=") {
+          method = String(tok.dropFirst("--method=".count)).uppercased()
+          idx += 1
+          continue
+        }
+        if ["--input"].contains(tok) || tok.hasPrefix("--input=") {
+          return false
+        }
+        if ["-f", "-F", "--field", "--raw-field"].contains(tok), idx + 1 < rest.count {
+          hasField = true
+          bodyText += " " + rest[idx + 1]
+          idx += 2
+          continue
+        }
+        if tok.hasPrefix("--field=") || tok.hasPrefix("--raw-field=") {
+          hasField = true
+          bodyText += " " + tok
+          idx += 1
+          continue
+        }
+        if !tok.hasPrefix("-") && endpoint.isEmpty { endpoint = tok }
+        idx += 1
+      }
+      if endpoint == "graphql" {
+        return !bodyText.lowercased().contains("mutation")
+      }
+      return method == "GET" && !hasField
+    }
+    return false
+  }
+
+  private static func isReadOnlyCurl(_ args: [String]) -> Bool {
+    var method = "GET"
+    var i = 0
+    while i < args.count {
+      let tok = args[i]
+      if [
+        "-o", "--output", "-O", "--remote-name", "-d", "--data", "--data-raw", "--data-binary",
+        "--data-urlencode", "-F", "--form", "-T", "--upload-file",
+      ].contains(tok)
+        || tok.hasPrefix("--output=") || tok.hasPrefix("--data") || tok.hasPrefix("--form=")
+      {
+        return false
+      }
+      if tok == "-X" || tok == "--request", i + 1 < args.count {
+        method = args[i + 1].uppercased()
+        i += 2
+        continue
+      }
+      if tok.hasPrefix("-X") && tok.count > 2 {
+        method = String(tok.dropFirst(2)).uppercased()
+        i += 1
+        continue
+      }
+      if tok.hasPrefix("--request=") {
+        method = String(tok.dropFirst("--request=".count)).uppercased()
+        i += 1
+        continue
+      }
+      i += 1
+    }
+    return method == "GET" || method == "HEAD"
+  }
+
+  private static func isReadOnlyGcloud(_ args: [String], fullCommand: String) -> Bool {
+    if args.contains("--help") || args.contains("-h") || args.contains("--version") {
+      return true
+    }
+    let nonFlag = args.filter { !$0.hasPrefix("-") }.map { $0.lowercased() }
+    let mutatingVerbs: Set<String> = [
+      "create", "update", "delete", "destroy", "purge", "reset", "wipe", "start", "stop",
+      "restart", "scp", "copy-files", "deploy", "apply", "import", "export", "restore",
+    ]
+    if nonFlag.contains(where: {
+      mutatingVerbs.contains($0) || $0.hasPrefix("add-") || $0.hasPrefix("remove-")
+        || $0.hasPrefix("set-")
+    }) {
+      return false
+    }
+    if nonFlag.contains("ssh") {
+      let lower = fullCommand.lowercased()
+      if lower.range(
+        of: #"systemctl\s+(?:--\S+\s+)*(?:restart|stop|start|enable|disable|reload|mask|unmask)\b"#,
+        options: .regularExpression) != nil
+      {
+        return false
+      }
+      let remoteMutations = [
+        "rm -", "rm /", "mv ", "cp ", "tee ", "sed -i", "chmod ", "chown ",
+        "apt ", "apt-get ", "dpkg -i",
+      ]
+      return !remoteMutations.contains(where: { lower.contains($0) })
+    }
+    return nonFlag.contains(where: {
+      ["list", "describe", "get-serial-port-output", "get-value", "info", "version"].contains($0)
+    })
+  }
+
+  private static func isReadOnlyPython(args: [String], fullCommand: String) -> Bool {
+    if args.contains("-m") {
+      let mod = flagArgument(names: ["-m"], in: args) ?? ""
+      if !["json.tool"].contains(mod) { return false }
+    }
+    let lower = fullCommand.lowercased()
+    let writeMarkers = [
+      "write_text(", "write_bytes(", ".write(", "os.remove(", "os.unlink(", "os.rename(",
+      "os.replace(", "os.mkdir(", "os.makedirs(", "os.chmod(", "os.chown(", "shutil.",
+      "systemctl restart", "systemctl stop", "systemctl start", "insert into ", "update ",
+      "delete from ", "drop table ", "alter table ",
+    ]
+    if writeMarkers.contains(where: { lower.contains($0) }) {
+      return false
+    }
+    if lower.range(
+      of: #"systemctl\s+(?:--\S+\s+)*(?:restart|stop|start|enable|disable|reload)\b"#,
+      options: .regularExpression) != nil
+    {
+      return false
+    }
+    if lower.range(
+      of: #"open\([^)]*,\s*['"][wax+]"#, options: .regularExpression) != nil
+    {
+      return false
+    }
+    return true
   }
 }
 
