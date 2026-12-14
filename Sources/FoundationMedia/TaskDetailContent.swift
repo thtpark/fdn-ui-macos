@@ -102,17 +102,90 @@ private struct TaskDetailHeading: View {
   let id: String
   let actionsEnabled: Bool
 
+  private var status: String { task["status"]?.string ?? "" }
+
+  private func independentAllowed(verification: Bool) -> Bool {
+    let key = verification ? "independent_verification" : "independent_readiness"
+    return task["policy"]?[key]?.boolean != true || task["assignee_id"]?.string != model.actor?.id
+  }
+
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
-      VStack(alignment: .leading, spacing: 8) {
+      VStack(alignment: .leading, spacing: 6) {
         EntityText(task["title"]?.string ?? "Untitled task").font(.title2.bold())
           .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           .accessibilityAddTraits(.isHeader)
       }.frame(maxWidth: .infinity, alignment: .leading)
-      TaskEditorButton(
-        model: model, title: "Edit details", symbol: "pencil",
-        request: .init(.taskEdit, target: id, basis: task), enabled: actionsEnabled)
+      HStack(spacing: 8) {
+        if status == "completed" {
+          Button("Review result", systemImage: "checkmark.shield") {
+            model.editor = .init(.taskVerify, target: id, basis: task)
+          }
+          .buttonStyle(.borderedProminent)
+          .disabled(!actionsEnabled || !independentAllowed(verification: true))
+          .accessibilityIdentifier("task-primary-verify")
+        }
+        TaskOptionsMenu(model: model, task: task, id: id, enabled: actionsEnabled)
+      }
     }
+  }
+}
+
+private struct TaskOptionsMenu: View {
+  let model: AppModel
+  let task: JSONValue
+  let id: String
+  let enabled: Bool
+
+  var body: some View {
+    Menu {
+      action("Edit details…", .taskEdit)
+      Divider()
+      action("Assign…", .taskAssign)
+      action("Provider / model…", .taskProvider)
+      #if os(macOS)
+        if task["assignee_id"]?.string == model.actor?.id {
+          action("Override local workspace…", .taskWorkspace)
+        }
+      #endif
+      Divider()
+      action(
+        "Change status…", .taskStatus,
+        allowed: !EditorDraft.ordinaryStatuses(from: task["status"]?.string ?? "").isEmpty)
+      action(
+        "Approve specification…", .taskApprove, allowed: independentAllowed(verification: false))
+      if task["status"]?.string == "completed" {
+        action(
+          "Verify result…", .taskVerify, allowed: independentAllowed(verification: true))
+      }
+      if task["repetitive"]?.boolean == true {
+        Divider()
+        action("Configure recurrence…", .taskRecurrence)
+        if task["recurrence"]?["reconcile_required"]?.boolean == true {
+          action("Reconcile restored schedule…", .taskRecurrenceReconcile)
+        }
+      }
+      Divider()
+      action("Request stop…", .taskStop)
+      action("Withdraw decisions…", .taskWithdraw)
+      action(
+        "Archive task…", .taskArchive,
+        allowed: ["done", "wont-do", "cancelled"].contains(task["status"]?.string ?? "")
+          && (task["active_run"] == nil || task["active_run"] == .null))
+    } label: {
+      Label("Task options", systemImage: "ellipsis.circle")
+    }
+    .disabled(!enabled)
+    .accessibilityIdentifier("task-actions")
+  }
+
+  private func action(_ title: String, _ kind: EditorKind, allowed: Bool = true) -> some View {
+    Button(title) { model.editor = .init(kind, target: id, basis: task) }.disabled(!allowed)
+  }
+
+  private func independentAllowed(verification: Bool) -> Bool {
+    let key = verification ? "independent_verification" : "independent_readiness"
+    return task["policy"]?[key]?.boolean != true || task["assignee_id"]?.string != model.actor?.id
   }
 }
 
@@ -245,53 +318,7 @@ private struct TaskInspectorActions: View {
   let enabled: Bool
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if task["status"]?.string == "completed" {
-        Button("Verify result", systemImage: "checkmark.shield") {
-          model.editor = .init(.taskVerify, target: id, basis: task)
-        }.disabled(!independentAllowed(verification: true))
-      }
-      Menu("Assignment & provider", systemImage: "person.crop.circle") {
-        action("Assign...", .taskAssign)
-        action("Provider / model...", .taskProvider)
-        #if os(macOS)
-          if task["assignee_id"]?.string == model.actor?.id {
-            action("Override local workspace...", .taskWorkspace)
-          }
-        #endif
-      }
-      Menu("State & approval", systemImage: "checkmark.circle") {
-        action(
-          "Change status...", .taskStatus,
-          allowed: !EditorDraft.ordinaryStatuses(from: task["status"]?.string ?? "").isEmpty)
-        action(
-          "Approve specification...", .taskApprove, allowed: independentAllowed(verification: false)
-        )
-        if task["repetitive"]?.boolean == true {
-          Divider()
-          action("Configure recurrence...", .taskRecurrence)
-          if task["recurrence"]?["reconcile_required"]?.boolean == true {
-            action("Reconcile restored schedule...", .taskRecurrenceReconcile)
-          }
-        }
-        Divider()
-        action("Request stop...", .taskStop)
-        action("Withdraw decisions...", .taskWithdraw)
-        action(
-          "Archive task...", .taskArchive,
-          allowed: ["done", "wont-do", "cancelled"].contains(task["status"]?.string ?? "")
-            && (task["active_run"] == nil || task["active_run"] == .null))
-      }
-    }.disabled(!enabled).accessibilityIdentifier("task-actions")
-  }
-
-  private func action(_ title: String, _ kind: EditorKind, allowed: Bool = true) -> some View {
-    Button(title) { model.editor = .init(kind, target: id, basis: task) }.disabled(!allowed)
-  }
-
-  private func independentAllowed(verification: Bool) -> Bool {
-    let key = verification ? "independent_verification" : "independent_readiness"
-    return task["policy"]?[key]?.boolean != true || task["assignee_id"]?.string != model.actor?.id
+    EmptyView()
   }
 }
 

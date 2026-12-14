@@ -56,12 +56,12 @@ struct FoundationDesktopApp: App {
         Button("Back") { model.goBack() }.keyboardShortcut("[").disabled(!model.canGoBack)
         Divider()
         if model.actor?.founder == true {
-          Button(WorkspaceSection.chat.title) { model.section = .chat }
+          Button("AI assistant") { model.section = .chat }
             .keyboardShortcut("0")
         }
         ForEach(
           Array(
-            [WorkspaceSection.overview, .messages, .tasks, .projects, .agents, .notes, .activity]
+            [WorkspaceSection.tasks, .messages, .projects, .agents, .files, .notes, .activity]
               .enumerated()), id: \.offset
         ) { index, section in
           Button(section.title) { model.section = section }

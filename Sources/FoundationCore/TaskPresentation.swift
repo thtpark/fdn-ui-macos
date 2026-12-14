@@ -1,8 +1,9 @@
 import Foundation
 
 public enum TaskViewMode: String, CaseIterable, Sendable {
-  case list = "List"
+  case focus = "Focus"
   case board = "Board"
+  case list = "List"
 }
 
 public enum TaskBoardColumn: String, CaseIterable, Identifiable, Sendable {
@@ -16,6 +17,30 @@ public enum TaskBoardColumn: String, CaseIterable, Identifiable, Sendable {
 
   public var id: String { rawValue }
 
+  public var primaryStatus: String {
+    switch self {
+    case .backlog: "backlogged"
+    case .todo: "todo"
+    case .inProgress: "in-progress"
+    case .awaitingVerification: "completed"
+    case .done: "done"
+    case .closed: "cancelled"
+    case .other: ""
+    }
+  }
+
+  public var symbol: String {
+    switch self {
+    case .backlog: "tray"
+    case .todo: "circle"
+    case .inProgress: "clock"
+    case .awaitingVerification: "checkmark.shield"
+    case .done: "checkmark.circle.fill"
+    case .closed: "xmark.circle"
+    case .other: "questionmark.circle"
+    }
+  }
+
   public init(status: String) {
     switch status {
     case "draft", "backlogged": self = .backlog
@@ -25,6 +50,100 @@ public enum TaskBoardColumn: String, CaseIterable, Identifiable, Sendable {
     case "done": self = .done
     case "cancelled", "wont-do": self = .closed
     default: self = .other
+    }
+  }
+}
+
+public struct TaskSummaryRecord: Hashable, Sendable {
+  public let projectID: String
+  public let assigneeID: String
+  public let includeArchived: Bool
+  public let total: Int
+  public let backlog: Int
+  public let todo: Int
+  public let inProgress: Int
+  public let awaitingVerification: Int
+  public let done: Int
+  public let closed: Int
+  public let byStatus: [String: Int]
+  public let serverObservedAt: Int64
+  public let isAuthoritative: Bool
+
+  public init(_ value: JSONValue) {
+    projectID = value["project_id"]?.string ?? ""
+    assigneeID = value["assignee_id"]?.string ?? ""
+    includeArchived = value["include_archived"]?.boolean ?? false
+    total = Int(value["total"]?.integer ?? 0)
+    backlog = Int(value["backlog"]?.integer ?? 0)
+    todo = Int(value["todo"]?.integer ?? 0)
+    inProgress = Int(value["in_progress"]?.integer ?? 0)
+    awaitingVerification = Int(value["awaiting_verification"]?.integer ?? 0)
+    done = Int(value["done"]?.integer ?? 0)
+    closed = Int(value["closed"]?.integer ?? 0)
+    var counts: [String: Int] = [:]
+    if let obj = value["by_status"]?.object {
+      for (k, v) in obj { counts[k] = Int(v.integer ?? 0) }
+    }
+    byStatus = counts
+    serverObservedAt = value["server_observed_at"]?.integer ?? 0
+    isAuthoritative = true
+  }
+
+  public static func fromLoadedTasks(
+    _ tasks: [JSONValue], projectID: String = "", assigneeID: String = "",
+    includeArchived: Bool = false
+  ) -> TaskSummaryRecord {
+    var backlog = 0, todo = 0, inProgress = 0, awaiting = 0, done = 0, closed = 0
+    var byStatus: [String: Int] = [:]
+    for task in tasks {
+      let status = task["status"]?.string ?? ""
+      byStatus[status, default: 0] += 1
+      switch TaskBoardColumn(status: status) {
+      case .backlog: backlog += 1
+      case .todo: todo += 1
+      case .inProgress: inProgress += 1
+      case .awaitingVerification: awaiting += 1
+      case .done: done += 1
+      case .closed: closed += 1
+      case .other: break
+      }
+    }
+    return TaskSummaryRecord(
+      projectID: projectID, assigneeID: assigneeID, includeArchived: includeArchived,
+      total: tasks.count, backlog: backlog, todo: todo, inProgress: inProgress,
+      awaitingVerification: awaiting, done: done, closed: closed, byStatus: byStatus,
+      serverObservedAt: 0, isAuthoritative: false)
+  }
+
+  private init(
+    projectID: String, assigneeID: String, includeArchived: Bool, total: Int, backlog: Int,
+    todo: Int, inProgress: Int, awaitingVerification: Int, done: Int, closed: Int,
+    byStatus: [String: Int], serverObservedAt: Int64, isAuthoritative: Bool
+  ) {
+    self.projectID = projectID
+    self.assigneeID = assigneeID
+    self.includeArchived = includeArchived
+    self.total = total
+    self.backlog = backlog
+    self.todo = todo
+    self.inProgress = inProgress
+    self.awaitingVerification = awaitingVerification
+    self.done = done
+    self.closed = closed
+    self.byStatus = byStatus
+    self.serverObservedAt = serverObservedAt
+    self.isAuthoritative = isAuthoritative
+  }
+
+  public func count(for column: TaskBoardColumn) -> Int {
+    switch column {
+    case .backlog: backlog
+    case .todo: todo
+    case .inProgress: inProgress
+    case .awaitingVerification: awaitingVerification
+    case .done: done
+    case .closed: closed
+    case .other: max(0, total - (backlog + todo + inProgress + awaitingVerification + done + closed))
     }
   }
 }

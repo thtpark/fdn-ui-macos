@@ -253,12 +253,132 @@ public struct TaskStateLabel: View {
   }
 }
 
+public struct TaskStatusSummaryStrip: View {
+  let summary: TaskSummaryRecord
+  let selectedColumn: TaskBoardColumn?
+  let compactGrid: Bool
+  let onSelect: (TaskBoardColumn) -> Void
+
+  public init(
+    summary: TaskSummaryRecord,
+    selectedColumn: TaskBoardColumn? = nil,
+    compactGrid: Bool = false,
+    onSelect: @escaping (TaskBoardColumn) -> Void
+  ) {
+    self.summary = summary
+    self.selectedColumn = selectedColumn
+    self.compactGrid = compactGrid
+    self.onSelect = onSelect
+  }
+
+  private var columns: [TaskBoardColumn] {
+    var base: [TaskBoardColumn] = [.backlog, .todo, .inProgress, .awaitingVerification, .done]
+    if summary.closed > 0 || summary.includeArchived {
+      base.append(.closed)
+    }
+    return base
+  }
+
+  public var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if compactGrid {
+        LazyVGrid(
+          columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+          spacing: 8
+        ) {
+          ForEach(columns) { column in
+            summaryCard(column)
+          }
+        }
+      } else {
+        HStack(spacing: 8) {
+          ForEach(columns) { column in
+            summaryPill(column)
+          }
+          Spacer(minLength: 0)
+          Text(summary.isAuthoritative ? "\(summary.total) total" : "\(summary.total) loaded")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+        }
+      }
+    }
+    .accessibilityIdentifier("task-status-summary")
+  }
+
+  private func summaryPill(_ column: TaskBoardColumn) -> some View {
+    let active = selectedColumn == column
+    let count = summary.count(for: column)
+    return Button {
+      onSelect(column)
+    } label: {
+      HStack(spacing: 6) {
+        Text(column.rawValue)
+          .font(.caption.weight(active ? .semibold : .medium))
+          .lineLimit(1)
+        Text(count, format: .number)
+          .font(.caption.monospacedDigit().weight(.semibold))
+          .padding(.horizontal, 6).padding(.vertical, 1)
+          .background(
+            active ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.14),
+            in: Capsule())
+      }
+      .padding(.horizontal, 10).padding(.vertical, 6)
+      .foregroundStyle(active ? Color.accentColor : .primary)
+      .background(
+        active ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06),
+        in: RoundedRectangle(cornerRadius: 8))
+    }
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("task-summary-\(column.id)")
+  }
+
+  private func summaryCard(_ column: TaskBoardColumn) -> some View {
+    let active = selectedColumn == column
+    let count = summary.count(for: column)
+    return Button {
+      onSelect(column)
+    } label: {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack {
+          Image(systemName: column.symbol)
+            .font(.caption)
+            .foregroundStyle(active ? Color.accentColor : .secondary)
+          Spacer(minLength: 4)
+          Text(count, format: .number)
+            .font(.title3.weight(.semibold).monospacedDigit())
+            .foregroundStyle(active ? Color.accentColor : .primary)
+        }
+        Text(column.rawValue)
+          .font(.caption.weight(.medium))
+          .foregroundStyle(active ? Color.accentColor : .secondary)
+          .lineLimit(1)
+      }
+      .padding(10)
+      .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+      .background(
+        active ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.07),
+        in: RoundedRectangle(cornerRadius: 10))
+      .overlay(
+        RoundedRectangle(cornerRadius: 10)
+          .strokeBorder(active ? Color.accentColor.opacity(0.45) : .clear, lineWidth: 1))
+    }
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("task-summary-\(column.id)")
+  }
+}
+
 public struct TaskBoardView<Content: View>: View {
   let tasks: [JSONValue]
+  let summary: TaskSummaryRecord?
   let content: (JSONValue) -> Content
 
-  public init(tasks: [JSONValue], @ViewBuilder content: @escaping (JSONValue) -> Content) {
+  public init(
+    tasks: [JSONValue], summary: TaskSummaryRecord? = nil,
+    @ViewBuilder content: @escaping (JSONValue) -> Content
+  ) {
     self.tasks = tasks
+    self.summary = summary
     self.content = content
   }
 
@@ -266,15 +386,25 @@ public struct TaskBoardView<Content: View>: View {
     let grouped = Dictionary(grouping: tasks) {
       TaskBoardColumn(status: $0["status"]?.string ?? "")
     }
-    let columns = TaskBoardColumn.allCases.filter {
-      ![.closed, .other].contains($0) || grouped[$0] != nil
+    let columns = TaskBoardColumn.allCases.filter { column in
+      if ![.closed, .other].contains(column) { return true }
+      return grouped[column] != nil || (summary?.count(for: column) ?? 0) > 0
     }
-    ScrollView(.horizontal) {
-      HStack(alignment: .top, spacing: 12) {
-        ForEach(columns) { column in
-          TaskBoardLane(column: column, tasks: grouped[column] ?? [], content: content)
-        }
-      }.padding(12)
+    GeometryReader { geo in
+      let count = max(columns.count, 1)
+      let spacing: CGFloat = 12
+      let padding: CGFloat = 24
+      let computed = (geo.size.width - padding - spacing * CGFloat(count - 1)) / CGFloat(count)
+      let laneWidth = max(210, min(320, computed))
+      ScrollView(.horizontal) {
+        HStack(alignment: .top, spacing: spacing) {
+          ForEach(columns) { column in
+            TaskBoardLane(
+              column: column, tasks: grouped[column] ?? [],
+              totalCount: summary?.count(for: column), laneWidth: laneWidth, content: content)
+          }
+        }.padding(12)
+      }
     }.accessibilityIdentifier("task-board")
   }
 }
@@ -282,6 +412,8 @@ public struct TaskBoardView<Content: View>: View {
 private struct TaskBoardLane<Content: View>: View {
   let column: TaskBoardColumn
   let tasks: [JSONValue]
+  let totalCount: Int?
+  let laneWidth: CGFloat
   let content: (JSONValue) -> Content
 
   var body: some View {
@@ -289,8 +421,13 @@ private struct TaskBoardLane<Content: View>: View {
       HStack(alignment: .firstTextBaseline) {
         Text(column.rawValue).font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 4)
-        Text(tasks.count, format: .number).font(.caption.monospacedDigit()).foregroundStyle(
-          .secondary)
+        if let totalCount, totalCount > tasks.count {
+          Text("\(tasks.count) / \(totalCount)")
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        } else {
+          Text(totalCount ?? tasks.count, format: .number)
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
       }.frame(minHeight: 34)
       Divider()
       ScrollView {
@@ -304,8 +441,8 @@ private struct TaskBoardLane<Content: View>: View {
           }
         }
       }
-    }.padding(10).frame(width: 248).frame(maxHeight: .infinity, alignment: .top)
-      .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+    }.padding(10).frame(width: laneWidth).frame(maxHeight: .infinity, alignment: .top)
+      .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
       .accessibilityIdentifier("task-column-\(column.id)")
   }
 }

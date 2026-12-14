@@ -2,7 +2,8 @@ import Foundation
 
 public struct ReadQuery: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
-    case version, help, status, identity, work, agents, agent, projects, project, tasks, task,
+    case version, help, status, identity, work, agents, agent, projects, project, tasks, taskSummary,
+      task,
       taskRecurrence, taskOccurrences, taskHistory, runs, run
     case discussion, entry, inbox, message, messageHistory, thread, threadPage, messageDiagnostics,
       rooms, room, roomMessages, roomMessage,
@@ -165,6 +166,12 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       if !assignee.isEmpty { args += ["--assignee", assignee] }
       if !status.isEmpty { args += ["--status", status] }
       if archived { args += ["--include-archived"] }
+    case .taskSummary:
+      args = ["task", "summary"]
+      if !project.isEmpty { args += ["--project", project] }
+      if !assignee.isEmpty { args += ["--assignee", assignee] }
+      if archived { args += ["--include-archived"] }
+      return args
     case .task: return try entity(["task", "show"])
     case .taskRecurrence: return try entity(["task", "recurrence"])
     case .taskOccurrences: args = try entity(["task", "occurrences"])
@@ -409,6 +416,11 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       if [.projects, .project].contains(kind) {
         _ = try record.requiredString("id")
         _ = try record.requiredString("name")
+      }
+    }
+    if kind == .taskSummary {
+      guard try data.requiredInteger("total") >= 0 else {
+        throw CLIFailure.protocolError("Task summary total must be nonnegative.")
       }
     }
     if kind == .note {

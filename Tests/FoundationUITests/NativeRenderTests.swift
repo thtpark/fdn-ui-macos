@@ -391,7 +391,7 @@ final class NativeRenderTests: XCTestCase {
       "Backlog", "To Do", "In Progress", "Awaiting Verification", "Done",
       "Backlog item", "Verification item", "Accepted item",
     ] {
-      XCTAssertTrue(text.contains(expected), text)
+      XCTAssertTrue(text.localizedCaseInsensitiveContains(expected), text)
     }
   }
 
@@ -465,7 +465,14 @@ final class NativeRenderTests: XCTestCase {
   func testNativeEmptyAndErrorScreensDoNotConfuseFailureWithEmptyData() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "FoundationStateRender-\(UUID().uuidString)")
+    let savedMode = UserDefaults.standard.string(forKey: "foundation.tasks.viewMode")
+    UserDefaults.standard.set(TaskViewMode.list.rawValue, forKey: "foundation.tasks.viewMode")
     defer {
+      if let savedMode {
+        UserDefaults.standard.set(savedMode, forKey: "foundation.tasks.viewMode")
+      } else {
+        UserDefaults.standard.removeObject(forKey: "foundation.tasks.viewMode")
+      }
       do { try FileManager.default.removeItem(at: root) } catch {
         XCTFail("Could not remove state render fixture: \(error)")
       }

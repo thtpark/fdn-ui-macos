@@ -1227,9 +1227,14 @@ enum FounderChatEngine {
     if let archived = action.archived { model.taskFilters.archived = archived }
     if let search = action.search { model.taskFilters.search = search }
     if let viewMode = action.viewMode {
-      let resolved =
-        viewMode.caseInsensitiveCompare("board") == .orderedSame
-        ? TaskViewMode.board.rawValue : TaskViewMode.list.rawValue
+      let resolved: String
+      if viewMode.caseInsensitiveCompare("board") == .orderedSame {
+        resolved = TaskViewMode.board.rawValue
+      } else if viewMode.caseInsensitiveCompare("focus") == .orderedSame {
+        resolved = TaskViewMode.focus.rawValue
+      } else {
+        resolved = TaskViewMode.list.rawValue
+      }
       UserDefaults.standard.set(resolved, forKey: "foundation.tasks.viewMode")
     }
     if let saveAs = action.saveFilterAs?.trimmingCharacters(in: .whitespacesAndNewlines),
