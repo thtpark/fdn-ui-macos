@@ -316,7 +316,7 @@ private actor RealisticMockCLI: AgentCLI {
         ]),
         "status": .object([
           "state": .string("idle"),
-          "text": .string("Reviewing 0.4.30 release verification & notarization"),
+          "text": .string("Reviewing 0.4.32 release verification & notarization"),
           "stale": .bool(false),
         ]),
         "usage": miraUsage,
@@ -481,7 +481,7 @@ private actor RealisticMockCLI: AgentCLI {
       ]),
       .object([
         "id": .string(MockIDs.fileManifestJSON),
-        "name": .string("release-0.4.30-manifest.json"),
+        "name": .string("release-0.4.32-manifest.json"),
         "media_type": .string("application/json"),
         "size": .integer(18_920),
         "sha256": .string(jsonSHA),
@@ -563,7 +563,7 @@ private actor RealisticMockCLI: AgentCLI {
           """
           Ensure long-lived `agent-cli observe` read streams never starve passive or truncate WAL checkpoints during bursty room and usage writes.
 
-          Coordinate with @\(MockIDs.atlas) and cross-check the attached benchmark profile (@\(MockIDs.fileLatencyPNG)) before cutting the `0.3.80` tag.
+          Coordinate with @\(MockIDs.atlas) and cross-check the attached benchmark profile (@\(MockIDs.fileLatencyPNG)) before cutting the `0.3.84` tag.
           """
         ),
         "acceptance_criteria": .string(
@@ -846,7 +846,7 @@ private actor RealisticMockCLI: AgentCLI {
           "attachment_count": .integer(1),
         ]),
         "body": .string(
-          "@Mira Verified on `FoundationDesktop` (`0.4.30`, arm64): zero frame drops or stale cursors during 5,000 rapid room events. Attached the sign-off checklist below — @\(MockIDs.taskWAL) is ready for independent verification."
+          "@Mira Verified on `FoundationDesktop` (`0.4.32`, arm64): zero frame drops or stale cursors during 5,000 rapid room events. Attached the sign-off checklist below — @\(MockIDs.taskWAL) is ready for independent verification."
         ),
         "mentions": .array([.string(MockIDs.mira)]),
         "target_agent_ids": .array([.string(MockIDs.mira)]),
@@ -869,7 +869,7 @@ private actor RealisticMockCLI: AgentCLI {
           "sender_id": .string(MockIDs.atlas),
           "origin": .string("ai"),
           "kind": .string("chat"),
-          "body": .string("Source lock verified against Foundation 0.3.80 (SQL15, protocol v2)."),
+          "body": .string("Source lock verified against Foundation 0.3.84 (SQL15, protocol v2)."),
           "attachments": .array([]),
           "read_by": .array([]),
           "created_at": .integer(now - 90),
@@ -882,7 +882,7 @@ private actor RealisticMockCLI: AgentCLI {
       .object([
         "id": .string(MockIDs.roomRelease),
         "kind": .string("group"),
-        "name": .string("release-0.4.30"),
+        "name": .string("release-0.4.32"),
         "member_ids": .array([
           .string(MockIDs.mira), .string(MockIDs.atlas), .string(MockIDs.ember),
           .string(MockIDs.sable),
@@ -893,7 +893,7 @@ private actor RealisticMockCLI: AgentCLI {
         "last_message_at": .integer(now - 90),
         "last_message_id": .string("room_message_92000000000000000000000000000001"),
         "last_message_preview": .string(
-          "Atlas: Source lock verified against Foundation 0.3.80 (SQL15, protocol v2)."),
+          "Atlas: Source lock verified against Foundation 0.3.84 (SQL15, protocol v2)."),
         "last_sender_id": .string(MockIDs.atlas),
         "revision": .integer(9),
         "unread_count": .integer(3),
@@ -977,17 +977,12 @@ private actor RealisticMockCLI: AgentCLI {
 
     mentionsList = [
       .object([
-        "id": .string("mention_01"), "source_id": .string(msg2ID),
-        "created_at": .integer(now - 1_480),
-      ]),
-      .object([
-        "id": .string("mention_02"), "source_id": .string(msg3ID),
-        "created_at": .integer(now - 240),
-      ]),
-      .object([
-        "id": .string("mention_03"), "source_id": .string(MockIDs.taskWAL),
-        "created_at": .integer(now - 180),
-      ]),
+        "id": .string("mention_01"),
+        "task_id": .string(MockIDs.taskWAL),
+        "entry_id": .string("comment_62000000000000000000000000000001"),
+        "author_id": .string(MockIDs.ember),
+        "created_at": .integer(now - 960),
+      ])
     ]
 
     usageEvents = [
@@ -1147,8 +1142,8 @@ private actor RealisticMockCLI: AgentCLI {
     switch query.kind {
     case .version:
       data = .object([
-        "version": .string("0.3.80"),
-        "commit": .string("8f41c9e2d7b0"),
+        "version": .string("0.3.84"),
+        "commit": .string("afb1e28d84a0"),
         "api_version": .integer(2),
         "schema_version": .integer(2),
       ])
@@ -1156,10 +1151,10 @@ private actor RealisticMockCLI: AgentCLI {
       data = .object([
         "commands": .array(
           [
-            "status", "agent identity", "agent list", "task list", "message inbox", "message list",
-            "message thread-page", "room list", "room show", "room create", "room change",
-            "room messages", "room message", "room send", "room read", "room message-read",
-            "note show", "discussion list", "discussion show", "task run",
+            "status", "agent identity", "agent list", "task list", "task summary", "message inbox",
+            "message list", "message thread-page", "room list", "room show", "room create",
+            "room change", "room messages", "room message", "room send", "room read",
+            "room message-read", "note show", "discussion list", "discussion show", "task run",
             "agent diagnose", "agent reset", "agent repair", "agent restart", "agent operation",
             "local-model init", "local-model status", "watch", "observe",
             "agent add", "agent add-status", "agent add-relay", "agent request-sign-in",
@@ -1202,11 +1197,33 @@ private actor RealisticMockCLI: AgentCLI {
     case .tasks:
       let filtered = tasksList.filter { item in
         (query.project.isEmpty || item["project_id"]?.string == query.project)
-          && (query.assignee.isEmpty || item["assignee_id"]?.string == query.assignee
-            || (query.assignee == MockIDs.mira && item.id == MockIDs.taskWAL))
+          && (query.assignee.isEmpty || item["assignee_id"]?.string == query.assignee)
           && (query.status.isEmpty || item["status"]?.string == query.status)
       }
       data = .object(["items": .array(filtered)])
+    case .taskSummary:
+      let filtered = tasksList.filter { item in
+        (query.project.isEmpty || item["project_id"]?.string == query.project)
+          && (query.assignee.isEmpty || item["assignee_id"]?.string == query.assignee)
+          && (query.archived || (item["archived_at"]?.integer ?? 0) == 0)
+      }
+      let summary = TaskSummaryRecord.fromLoadedTasks(
+        filtered, projectID: query.project, assigneeID: query.assignee,
+        includeArchived: query.archived)
+      data = .object([
+        "project_id": .string(summary.projectID),
+        "assignee_id": .string(summary.assigneeID),
+        "include_archived": .bool(summary.includeArchived),
+        "total": .integer(Int64(summary.total)),
+        "backlog": .integer(Int64(summary.backlog)),
+        "todo": .integer(Int64(summary.todo)),
+        "in_progress": .integer(Int64(summary.inProgress)),
+        "awaiting_verification": .integer(Int64(summary.awaitingVerification)),
+        "done": .integer(Int64(summary.done)),
+        "closed": .integer(Int64(summary.closed)),
+        "by_status": .object(summary.byStatus.mapValues { .integer(Int64($0)) }),
+        "server_observed_at": .integer(now),
+      ])
     case .task:
       guard let match = tasksList.first(where: { $0.id == query.id }) else {
         throw CLIFailure.invalid("Task not found.")
@@ -1439,28 +1456,28 @@ private actor RealisticMockCLI: AgentCLI {
                 .object([
                   "name": .string("agent-service"),
                   "state": .string("verified"),
-                  "version": .string("0.3.80"),
-                  "commit": .string("8f41c9e2d7b0"),
+                  "version": .string("0.3.84"),
+                  "commit": .string("afb1e28d84a0"),
                   "running": .bool(true),
-                  "running_version": .string("0.3.80"),
-                  "running_commit": .string("8f41c9e2d7b0"),
+                  "running_version": .string("0.3.84"),
+                  "running_commit": .string("afb1e28d84a0"),
                   "sha256": .string(
                     "9f2c71a84b0d6e35c1a9f08e42b716d3a58c90e4b2f17c8d6a3e95b04f128c7d"),
                 ]),
                 .object([
                   "name": .string("agent-identity"),
                   "state": .string("verified"),
-                  "version": .string("0.3.80"),
-                  "commit": .string("8f41c9e2d7b0"),
+                  "version": .string("0.3.84"),
+                  "commit": .string("afb1e28d84a0"),
                   "running": .bool(true),
-                  "running_version": .string("0.3.80"),
-                  "running_commit": .string("8f41c9e2d7b0"),
+                  "running_version": .string("0.3.84"),
+                  "running_commit": .string("afb1e28d84a0"),
                 ]),
                 .object([
                   "name": .string("agent-cli"),
                   "state": .string("verified"),
-                  "version": .string("0.3.80"),
-                  "commit": .string("8f41c9e2d7b0"),
+                  "version": .string("0.3.84"),
+                  "commit": .string("afb1e28d84a0"),
                   "running": .bool(false),
                 ]),
               ]),
@@ -1692,9 +1709,9 @@ final class ReadmeScreenshotTests: XCTestCase {
       """
     let chatStep2 = #"""
       {
-        "reply": "Here is the `0.4.30` verification & fleet summary:\n\n- **Ready for sign-off:** @\#(MockIDs.taskWAL) (assigned to @\#(MockIDs.atlas)) passed all 148 duplex checks with `2.8 ms` p99 latency.\n- **Worker health:** @\#(MockIDs.atlas) and @\#(MockIDs.ember) are healthy on `0.3.80`, while @\#(MockIDs.sable) reports `tmux-session-unresponsive` (`13m` stale, 2 pending replies).\n\nI've queued a responsive runtime reset for @\#(MockIDs.sable) — approve below to run it.",
+        "reply": "Here is the `0.4.32` verification & fleet summary:\n\n- **Ready for sign-off:** @\#(MockIDs.taskWAL) (assigned to @\#(MockIDs.atlas)) passed all 148 duplex checks with `2.8 ms` p99 latency.\n- **Worker health:** @\#(MockIDs.atlas) and @\#(MockIDs.ember) are healthy on `0.3.84`, while @\#(MockIDs.sable) reports `tmux-session-unresponsive` (`13m` stale, 2 pending replies).\n\nI've queued a responsive runtime reset for @\#(MockIDs.sable) — approve below to run it.",
         "actions": [
-          {"type": "mutate", "mutation_kind": "runtimeReset", "target": "\#(MockIDs.sable)", "body": {"reason": "Clear unresponsive tmux worker pane before 0.4.30 release verification"}}
+          {"type": "mutate", "mutation_kind": "runtimeReset", "target": "\#(MockIDs.sable)", "body": {"reason": "Clear unresponsive tmux worker pane before 0.4.32 release verification"}}
         ]
       }
       """#
@@ -1721,9 +1738,13 @@ final class ReadmeScreenshotTests: XCTestCase {
       ReadQuery(.project, id: MockIDs.projectIOS),
       ReadQuery(.project, id: MockIDs.projectInfra),
       ReadQuery(.tasks, assignee: MockIDs.mira),
+      ReadQuery(.tasks, status: "completed"),
       ReadQuery(.tasks),
+      ReadQuery(.tasks, limit: 200),
+      ReadQuery(.taskSummary),
       ReadQuery(.task, id: MockIDs.taskWAL),
       ReadQuery(.discussion, id: MockIDs.taskWAL),
+      ReadQuery(.entry, id: "comment_62000000000000000000000000000001"),
       ReadQuery(.runs, id: MockIDs.taskWAL),
       ReadQuery(.run, id: MockIDs.runWAL1),
       ReadQuery(.publication, id: MockIDs.pubWALGuide),
@@ -1757,13 +1778,21 @@ final class ReadmeScreenshotTests: XCTestCase {
       ?? tempRoot.appendingPathComponent("screenshots", isDirectory: true)
     try FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
 
-    // 1. Overview Dashboard
-    model.section = .overview
+    // 1. Default Tasks Focus Workspace (simplified 0.4.32 navigation + Focus inbox + task detail)
+    UserDefaults.standard.set(TaskViewMode.focus.rawValue, forKey: "foundation.tasks.viewMode")
+    model.section = .tasks
+    model.taskFilters = {
+      var f = TaskFilters()
+      f.mine = false
+      return f
+    }()
+    model.selectedTaskID = MockIDs.taskWAL
+    model.taskTab = "Overview"
     try await captureWindow(
-      model: model, title: "Overview", width: 1440, height: 920,
+      model: model, title: "Tasks", width: 1440, height: 960, settleMS: 450,
       to: destinationDir.appendingPathComponent("overview.png"))
 
-    // 2. Realtime Messages (Project Room with inline chart, reply quote, @mentions & attachments)
+    // 2. Realtime Messages (Project Room with pinned AI assistant, inline chart, reply quote & @mentions)
     model.section = .messages
     model.roomFilter = "all"
     model.selectedRoomID = MockIDs.roomFoundation
@@ -1771,7 +1800,7 @@ final class ReadmeScreenshotTests: XCTestCase {
       model: model, title: "Messages", width: 1440, height: 960, settleMS: 550,
       to: destinationDir.appendingPathComponent("messages.png"))
 
-    // 3. Task Workspace — Board View
+    // 3. Task Workspace — Full-Width Board View with Status Summary Strip
     UserDefaults.standard.set(TaskViewMode.board.rawValue, forKey: "foundation.tasks.viewMode")
     model.section = .tasks
     model.selectedTaskID = nil
@@ -1780,34 +1809,39 @@ final class ReadmeScreenshotTests: XCTestCase {
       f.mine = false
       return f
     }()
-    await model.load(model.taskFilters.query(actorID: model.actor?.id))
+    await model.load(model.taskFilters.boardQuery(actorID: model.actor?.id))
+    await model.load(
+      model.taskFilters.summaryQuery(actorID: model.actor?.id, includeAssignee: false))
     try await captureWindow(
-      model: model, title: "Tasks", width: 1440, height: 880,
+      model: model, title: "Tasks", width: 1440, height: 900, settleMS: 450,
       to: destinationDir.appendingPathComponent("tasks-board.png"))
 
-    // 4. Task Workspace — Split Issue Detail & Activity Timeline
+    // 4. Task Workspace — List View with Status Summary Strip, Filters & Split Detail
     UserDefaults.standard.set(TaskViewMode.list.rawValue, forKey: "foundation.tasks.viewMode")
     model.selectedTaskID = MockIDs.taskWAL
     model.taskTab = "Overview"
+    await model.load(model.taskFilters.query(actorID: model.actor?.id))
+    await model.load(
+      model.taskFilters.summaryQuery(actorID: model.actor?.id, includeAssignee: true))
     try await captureWindow(
-      model: model, title: "Tasks", width: 1440, height: 1140, settleMS: 450,
+      model: model, title: "Tasks", width: 1440, height: 1120, settleMS: 450,
       to: destinationDir.appendingPathComponent("task-detail.png"))
 
-    // 5. Finder-Style Shared Files Explorer
+    // 5. Library — Finder-Style Shared Files Explorer
     UserDefaults.standard.set(
       SharedFileViewMode.icons.rawValue, forKey: "foundation.files.viewMode")
     UserDefaults.standard.set(true, forKey: "foundation.files.showInspector")
     model.section = .files
     model.selectedFileID = MockIDs.fileLatencyPNG
     try await captureWindow(
-      model: model, title: "Files", width: 1440, height: 880, settleMS: 650,
+      model: model, title: "Files", width: 1560, height: 900, settleMS: 650,
       to: destinationDir.appendingPathComponent("files.png"))
 
-    // 6. Agents Registry, Credit Usage Card & Apple Silicon Hardware Telemetry
+    // 6. Agents Registry, Streamlined Controls, Credit Usage Card & Apple Silicon Telemetry
     model.section = .agents
     model.selectedAgentID = MockIDs.atlas
     try await captureWindow(
-      model: model, title: "Agents", width: 1440, height: 1180, settleMS: 450,
+      model: model, title: "Agents", width: 1440, height: 1140, settleMS: 450,
       to: destinationDir.appendingPathComponent("agents.png"))
 
     // 7. Founder Credit Usage Date-Range Explorer
@@ -1817,7 +1851,7 @@ final class ReadmeScreenshotTests: XCTestCase {
       model: model, title: "Credit usage", width: 1440, height: 980, settleMS: 650,
       to: destinationDir.appendingPathComponent("credit-usage.png"))
 
-    // 8. Founder AI Chat (with executed actions, @entity links, and live confirmation gate)
+    // 8. Founder AI Assistant inside Messages (with executed actions, @entity links, and live confirmation gate)
     model.section = .chat
     let chatID = await model.createChat()
     XCTAssertNotNil(chatID)
@@ -1834,7 +1868,7 @@ final class ReadmeScreenshotTests: XCTestCase {
     }
     XCTAssertNotNil(model.pendingChatConfirmation)
     try await captureWindow(
-      model: model, title: "Chat", width: 1440, height: 940, settleMS: 350,
+      model: model, title: "Chat", width: 1560, height: 960, settleMS: 450,
       to: destinationDir.appendingPathComponent("founder-chat.png"))
 
     model.resolveChatConfirmation(approved: false)
