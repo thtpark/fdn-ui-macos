@@ -12,5 +12,5 @@ and source modules are bundled under Resources/noVNC. Clipboard integration
 remains disabled by the separately installed Foundation CLI's viewer wrapper.
 These dependencies retain their own licenses and copyright notices.
 
-This notice does not grant an open-source license or change repository-owner
-distribution rights. The initial distribution is private.
+The Foundation for macOS source code is licensed under the Apache License,
+Version 2.0 (see LICENSE). The initial app distribution is private.

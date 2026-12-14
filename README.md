@@ -1,5 +1,7 @@
 # Foundation for macOS
 
+[The Foundation Philosophy](MANIFESTO.md) · [Apache License 2.0](LICENSE)
+
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
 Current development version `0.4.32` pairs with Foundation `0.3.84` (pinned in
 [foundation-source.json](foundation-source.json)) and includes a Founder-only
