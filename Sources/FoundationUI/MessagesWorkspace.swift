@@ -21,7 +21,8 @@ struct MessagesWorkspace: View {
   @FocusState private var composerFocused: Bool
 
   private var showingAssistant: Bool {
-    model.section == .chat || showingAssistantInitially && model.selectedRoomID == nil && model.actor?.founder == true
+    model.section == .chat
+      || showingAssistantInitially && model.selectedRoomID == nil && model.actor?.founder == true
   }
 
   private var roomsQuery: ReadQuery {
@@ -202,13 +203,18 @@ struct MessagesWorkspace: View {
           .accessibilityIdentifier("messages-search")
         Menu {
           ForEach(
-            [("all", "All conversations"), ("direct", "Direct"), ("group", "Groups"), ("project", "Projects")],
+            [
+              ("all", "All conversations"), ("direct", "Direct"), ("group", "Groups"),
+              ("project", "Projects"),
+            ],
             id: \.0
           ) { tag, title in
             Button {
               model.roomFilter = tag
             } label: {
-              Label(title, systemImage: model.roomFilter == tag ? "checkmark" : "line.3.horizontal.decrease")
+              Label(
+                title,
+                systemImage: model.roomFilter == tag ? "checkmark" : "line.3.horizontal.decrease")
             }
           }
         } label: {
@@ -223,7 +229,8 @@ struct MessagesWorkspace: View {
 
       if model.roomFilter != "all" {
         HStack {
-          Text(roomFilterLabel).font(.caption.weight(.medium)).foregroundStyle(Color.foundationAccent)
+          Text(roomFilterLabel).font(.caption.weight(.medium)).foregroundStyle(
+            Color.foundationAccent)
           Spacer()
           Button("Clear") { model.roomFilter = "all" }
             .buttonStyle(.plain)
@@ -255,7 +262,8 @@ struct MessagesWorkspace: View {
           .background(
             model.section == .chat
               ? Color.foundationAccent.opacity(0.12) : Color.secondary.opacity(0.06),
-            in: RoundedRectangle(cornerRadius: 8))
+            in: RoundedRectangle(cornerRadius: 8)
+          )
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -148,7 +148,10 @@ struct TaskWorkspace: View {
         listContent
       }
     }
-    .task(id: [resolvedMode.rawValue, activeListQuery.project, activeListQuery.assignee, activeListQuery.status, String(activeListQuery.archived), model.selectedTaskID ?? ""]) {
+    .task(id: [
+      resolvedMode.rawValue, activeListQuery.project, activeListQuery.assignee,
+      activeListQuery.status, String(activeListQuery.archived), model.selectedTaskID ?? "",
+    ]) {
       await loadActiveQueries()
     }
     .onChange(of: model.selectedTaskID) { _, value in
@@ -289,7 +292,8 @@ struct TaskWorkspace: View {
       .padding(.horizontal, 10).padding(.vertical, 4)
       .background(
         selected ? Color.foundationAccent.opacity(0.12) : Color.clear,
-        in: RoundedRectangle(cornerRadius: 8))
+        in: RoundedRectangle(cornerRadius: 8)
+      )
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

@@ -69,8 +69,8 @@ public enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
   }
 }
 
-public extension WorkspaceSection {
-  var primaryDestination: PrimaryDestination? {
+extension WorkspaceSection {
+  public var primaryDestination: PrimaryDestination? {
     switch self {
     case .overview, .tasks, .projects: .tasks
     case .messages, .chat: .messages
@@ -82,7 +82,7 @@ public extension WorkspaceSection {
     }
   }
 
-  var isAccountSection: Bool {
+  public var isAccountSection: Bool {
     switch self {
     case .connection, .usage, .devices, .sessions, .workspaces, .providers, .diagnostics, .help:
       true

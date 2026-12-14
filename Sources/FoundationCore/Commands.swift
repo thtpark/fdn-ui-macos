@@ -2,7 +2,8 @@ import Foundation
 
 public struct ReadQuery: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
-    case version, help, status, identity, work, agents, agent, projects, project, tasks, taskSummary,
+    case version, help, status, identity, work, agents, agent, projects, project, tasks,
+      taskSummary,
       task,
       taskRecurrence, taskOccurrences, taskHistory, runs, run
     case discussion, entry, inbox, message, messageHistory, thread, threadPage, messageDiagnostics,

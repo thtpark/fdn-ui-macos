@@ -358,7 +358,8 @@ public struct TaskStatusSummaryStrip: View {
       .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
       .background(
         active ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.07),
-        in: RoundedRectangle(cornerRadius: 10))
+        in: RoundedRectangle(cornerRadius: 10)
+      )
       .overlay(
         RoundedRectangle(cornerRadius: 10)
           .strokeBorder(active ? Color.accentColor.opacity(0.45) : .clear, lineWidth: 1))

@@ -67,7 +67,8 @@ struct LibraryWorkspace: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(
             isSelected ? Color.foundationAccent.opacity(0.10) : Color.clear,
-            in: RoundedRectangle(cornerRadius: 8))
+            in: RoundedRectangle(cornerRadius: 8)
+          )
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

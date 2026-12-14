@@ -192,7 +192,8 @@ public struct WorkspaceView: View {
         .background(
           (model.section?.isAccountSection == true)
             ? Color.foundationAccent.opacity(0.10) : Color.clear,
-          in: RoundedRectangle(cornerRadius: 8))
+          in: RoundedRectangle(cornerRadius: 8)
+        )
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
@@ -254,7 +255,8 @@ public struct WorkspaceView: View {
       .foregroundStyle(selected ? Color.foundationAccent : sidebarForeground)
       .background(
         selected ? Color.foundationAccent.opacity(0.12) : Color.clear,
-        in: RoundedRectangle(cornerRadius: 8))
+        in: RoundedRectangle(cornerRadius: 8)
+      )
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -280,7 +282,8 @@ public struct WorkspaceView: View {
       if model.actor?.founder == true || !model.connected {
         accountRow("Founder devices", symbol: "laptopcomputer.and.iphone", section: .devices)
       }
-      accountRow("Sessions & assistance", symbol: "rectangle.connected.to.line.below", section: .sessions)
+      accountRow(
+        "Sessions & assistance", symbol: "rectangle.connected.to.line.below", section: .sessions)
       Divider()
       Text("THIS MAC").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
         .padding(.horizontal, 10).padding(.top, 2)
@@ -324,7 +327,8 @@ public struct WorkspaceView: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(
         selected ? Color.foundationAccent.opacity(0.10) : Color.clear,
-        in: RoundedRectangle(cornerRadius: 6))
+        in: RoundedRectangle(cornerRadius: 6)
+      )
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

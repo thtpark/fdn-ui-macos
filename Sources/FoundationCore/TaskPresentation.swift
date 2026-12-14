@@ -93,7 +93,12 @@ public struct TaskSummaryRecord: Hashable, Sendable {
     _ tasks: [JSONValue], projectID: String = "", assigneeID: String = "",
     includeArchived: Bool = false
   ) -> TaskSummaryRecord {
-    var backlog = 0, todo = 0, inProgress = 0, awaiting = 0, done = 0, closed = 0
+    var backlog = 0
+    var todo = 0
+    var inProgress = 0
+    var awaiting = 0
+    var done = 0
+    var closed = 0
     var byStatus: [String: Int] = [:]
     for task in tasks {
       let status = task["status"]?.string ?? ""
@@ -143,7 +148,8 @@ public struct TaskSummaryRecord: Hashable, Sendable {
     case .awaitingVerification: awaitingVerification
     case .done: done
     case .closed: closed
-    case .other: max(0, total - (backlog + todo + inProgress + awaitingVerification + done + closed))
+    case .other:
+      max(0, total - (backlog + todo + inProgress + awaitingVerification + done + closed))
     }
   }
 }
