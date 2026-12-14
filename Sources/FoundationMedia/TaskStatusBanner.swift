@@ -45,15 +45,22 @@ public struct TaskStatusBanner: View {
   }
 
   private var status: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text("Status").font(.subheadline).foregroundStyle(.secondary)
-      Text(task["status"]?.string ?? "Unavailable").font(.headline)
+    let raw = task["status"]?.string ?? ""
+    return HStack(alignment: .firstTextBaseline, spacing: 8) {
+      if raw.isEmpty {
+        Text("Unavailable").font(.headline)
+      } else {
+        TaskStateLabel(status: raw)
+          .font(.subheadline.weight(.semibold))
+      }
     }
   }
 
   @ViewBuilder private var verification: some View {
-    if task["status"]?.string == "completed" {
-      Text("Awaiting verification").font(.subheadline).foregroundStyle(.secondary)
+    if let updatedAt = task["updated_at"]?.integer, updatedAt > 0 {
+      let date = Date(timeIntervalSince1970: Double(updatedAt))
+      Text("Updated \(date, style: .relative)")
+        .font(.caption).foregroundStyle(.secondary)
     }
   }
 }

@@ -119,7 +119,12 @@ struct RegistryWorkspace: View {
           } label: {
             Label("Message", systemImage: "bubble.left.and.bubble.right")
           }
+          .buttonStyle(.borderedProminent)
           .disabled(!model.manualAvailable || model.writing)
+        } else if value.id == model.actor?.id {
+          ManualButton(
+            title: "Edit public status", symbol: "text.bubble", model: model,
+            request: EditorRequest(.status, target: value.id ?? "", basis: value))
         }
       } else {
         if let projectID = value.id, projectID != "project_adhoc",
@@ -130,78 +135,129 @@ struct RegistryWorkspace: View {
           } label: {
             Label("Project room", systemImage: "bubble.left.and.bubble.right")
           }
+          .buttonStyle(.borderedProminent)
         }
-        ManualButton(
-          title: "Edit project", symbol: "pencil", model: model,
-          request: EditorRequest(.projectEdit, target: value.id ?? "", basis: value))
-        if model.actor?.founder == true
-          || value["delegates"]?.array?.contains(.string(model.actor?.id ?? "")) == true
-        {
-          Button("Announce to project...") {
-            model.announcement = AnnouncementRequest(scope: "project", project: value.id ?? "")
-          }.disabled(!model.manualAvailable || value["archived"]?.boolean == true)
+        Menu {
+          Button("Edit project…", systemImage: "pencil") {
+            model.editor = EditorRequest(.projectEdit, target: value.id ?? "", basis: value)
+          }
+          .disabled(!model.manualAvailable)
+          if model.actor?.founder == true
+            || value["delegates"]?.array?.contains(.string(model.actor?.id ?? "")) == true
+          {
+            Button("Announce to project…", systemImage: "megaphone") {
+              model.announcement = AnnouncementRequest(scope: "project", project: value.id ?? "")
+            }.disabled(!model.manualAvailable || value["archived"]?.boolean == true)
+          }
+        } label: {
+          Label("Project options", systemImage: "ellipsis.circle")
         }
       }
     }
     WorkspaceCard {
       if agentRegistry {
-        HStack {
+        HStack(spacing: 8) {
           StateBadge(text: value["mode"]?.string ?? "unknown")
           Text(value["founder"]?.boolean == true ? "Founder" : "Agent")
+            .foregroundStyle(.secondary)
+          if value["active"]?.boolean == false {
+            Text("· Inactive").foregroundStyle(.secondary)
+          }
         }
-        LabeledContent("Active", value: value["active"]?.display ?? "Unknown")
-        LabeledContent(
-          "Default provider",
-          value: value["preferences"]?["provider"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-            ?? "Worker local default")
-        LabeledContent(
-          "Preferred model",
-          value: value["preferences"]?["model"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-            ?? ((value["preferences"]?["provider"]?.string ?? "").isEmpty
-              ? "Worker local default" : "Provider-selected"))
-        if let status = value["status"] {
-          FullTextSection(title: "Public activity", text: status["text"]?.string)
-          JSONInspector(value: status, title: "Activity details")
+        if let statusText = value["status"]?["text"]?.string, !statusText.isEmpty {
+          Text(statusText).font(.callout).foregroundStyle(.secondary)
         }
-        if value.id == model.actor?.id {
-          ManualButton(
-            title: "Write your public status", symbol: "text.bubble", model: model,
-            request: EditorRequest(.status, target: value.id ?? "", basis: value))
-        }
-        if model.actor?.founder == true || value.id == model.actor?.id {
-          ManualButton(
-            title: "Set provider & model defaults", symbol: "slider.horizontal.3", model: model,
-            request: EditorRequest(.preferences, target: value.id ?? "", basis: value))
+        Divider()
+        if let id = value.id, model.canReadDiagnostics(id) {
+          Button {
+            model.openAgentDiagnostics(id)
+          } label: {
+            HStack {
+              Label("Diagnostics", systemImage: "stethoscope")
+              Spacer()
+              Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }.contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("open-agent-diagnostics")
         }
         if model.actor?.founder == true {
-          if value.id != model.actor?.id {
-            ManualButton(
-              title: "Ask agent to choose a model", symbol: "sparkles", model: model,
-              request: EditorRequest(.modelRequest, target: value.id ?? "", basis: value))
-          }
-          Button("Pause / resume this agent...") {
+          Button {
             model.editor = EditorRequest(.mode, target: value.id ?? "", basis: value)
-          }.disabled(model.writing)
-          Button("Request sign-in...") {
-            let preferred = value["preferences"]?["provider"]?.string ?? ""
-            let basis: JSONValue? =
-              ["codex", "copilot", "antigravity"].contains(preferred)
-              ? .object(["provider": .string(preferred)]) : nil
-            model.editor = EditorRequest(.signInRequest, target: value.id ?? "", basis: basis)
+          } label: {
+            HStack {
+              Label("Automation", systemImage: "pause.circle")
+              Spacer()
+              Text((value["mode"]?.string ?? "unknown").capitalized).foregroundStyle(.secondary)
+              Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }.contentShape(Rectangle())
           }
-          .disabled(!model.founderAgentControlsAvailable)
-          .accessibilityIdentifier("registry-request-sign-in")
-          Button("Open sign-in assistance") {
-            model.selectedAgentID = value.id
-            model.section = .sessions
-          }
-          if let id = value.id {
-            Button("Initialize local model...", systemImage: "cpu") {
-              model.openAgentDiagnostics(id, action: .localModelInit)
+          .buttonStyle(.plain)
+          .disabled(model.writing)
+        }
+        if model.actor?.founder == true || value.id == model.actor?.id {
+          let providerLabel =
+            value["preferences"]?["provider"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            ?? "Worker default"
+          let modelLabel = value["preferences"]?["model"]?.string ?? ""
+          Menu {
+            Button("Set provider & model defaults…", systemImage: "slider.horizontal.3") {
+              model.editor = EditorRequest(.preferences, target: value.id ?? "", basis: value)
             }
-            .disabled(!model.founderAgentControlsAvailable)
-            .accessibilityIdentifier("registry-local-model-init")
+            .disabled(!model.manualAvailable)
+            if model.actor?.founder == true {
+              if value.id != model.actor?.id {
+                Button("Ask agent to choose a model…", systemImage: "sparkles") {
+                  model.editor = EditorRequest(.modelRequest, target: value.id ?? "", basis: value)
+                }
+                .disabled(!model.manualAvailable)
+              }
+              Divider()
+              Button("Request sign-in…", systemImage: "key") {
+                let preferred = value["preferences"]?["provider"]?.string ?? ""
+                let basis: JSONValue? =
+                  ["codex", "copilot", "antigravity"].contains(preferred)
+                  ? .object(["provider": .string(preferred)]) : nil
+                model.editor = EditorRequest(.signInRequest, target: value.id ?? "", basis: basis)
+              }
+              .disabled(!model.founderAgentControlsAvailable)
+              .accessibilityIdentifier("registry-request-sign-in")
+              Button("Open sign-in assistance", systemImage: "rectangle.connected.to.line.below") {
+                model.selectedAgentID = value.id
+                model.section = .sessions
+              }
+              if let id = value.id {
+                Button("Initialize local model…", systemImage: "cpu") {
+                  model.openAgentDiagnostics(id, action: .localModelInit)
+                }
+                .disabled(!model.founderAgentControlsAvailable)
+                .accessibilityIdentifier("registry-local-model-init")
+              }
+            }
+          } label: {
+            HStack {
+              Label("Model & sign-in", systemImage: "key")
+              Spacer()
+              Text(modelLabel.isEmpty ? providerLabel : "\(providerLabel) · \(modelLabel)")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }.contentShape(Rectangle())
           }
+          .menuStyle(.borderlessButton)
+        }
+        if let id = value.id {
+          Button {
+            model.noteScope = "agent"
+            model.noteTarget = id
+            model.section = .notes
+          } label: {
+            HStack {
+              Label("Agent note", systemImage: "note.text")
+              Spacer()
+              Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            }.contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
         }
       } else {
         if let description = value["description"]?.string,
@@ -209,17 +265,30 @@ struct RegistryWorkspace: View {
         {
           FullTextSection(title: "Description", text: description)
         }
-        LabeledContent(
-          "Revision / authority epoch",
-          value: "\(value["revision"]?.display ?? "?") / \(value["epoch"]?.display ?? "?")")
-      }
-      JSONInspector(value: value, title: agentRegistry ? "Agent details" : "Project details")
-      if let id = value.id {
-        Button("Open \(agentRegistry ? "agent" : "project") notes") {
-          model.noteScope = agentRegistry ? "agent" : "project"
-          model.noteTarget = id
-          model.section = .notes
+        if let id = value.id {
+          HStack(spacing: 12) {
+            Button("Project tasks", systemImage: "checklist") {
+              model.taskFilters.project = id
+              model.taskFilters.mine = false
+              model.section = .tasks
+            }
+            Button("Shared note", systemImage: "note.text") {
+              model.noteScope = "project"
+              model.noteTarget = id
+              model.section = .notes
+            }
+          }
         }
+      }
+      DisclosureGroup("Technical details") {
+        VStack(alignment: .leading, spacing: 10) {
+          if !agentRegistry {
+            LabeledContent(
+              "Revision / authority epoch",
+              value: "\(value["revision"]?.display ?? "?") / \(value["epoch"]?.display ?? "?")")
+          }
+          JSONInspector(value: value, title: agentRegistry ? "Agent JSON" : "Project JSON")
+        }.padding(.top, 8)
       }
     }
     if agentRegistry, let id = value.id {
@@ -232,11 +301,10 @@ struct RegistryWorkspace: View {
         onOpenDateRange: {
           model.openCreditUsage(agentID: id)
         })
-    }
-    if agentRegistry, let id = value.id { AgentEnvironmentView(model: model, agentID: id) }
-    if agentRegistry, let id = value.id, model.canReadDiagnostics(id) {
-      Button("Agent diagnostics", systemImage: "stethoscope") { model.openAgentDiagnostics(id) }
-        .accessibilityIdentifier("open-agent-diagnostics")
+      DisclosureGroup("Computer & software") {
+        AgentEnvironmentView(model: model, agentID: id)
+          .padding(.top, 8)
+      }
     }
   }
 }

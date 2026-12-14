@@ -929,6 +929,29 @@ public actor PreviewCLI: AgentCLI {
             && (query.assignee.isEmpty || $0["assignee_id"]?.string == query.assignee)
             && (query.status.isEmpty || $0["status"]?.string == query.status)
         })
+    case .taskSummary:
+      let filtered = tasks.filter {
+        (query.project.isEmpty || $0["project_id"]?.string == query.project)
+          && (query.assignee.isEmpty || $0["assignee_id"]?.string == query.assignee)
+          && (query.archived || ($0["archived_at"]?.integer ?? 0) == 0)
+      }
+      let summary = TaskSummaryRecord.fromLoadedTasks(
+        filtered, projectID: query.project, assigneeID: query.assignee,
+        includeArchived: query.archived)
+      data = .object([
+        "project_id": .string(summary.projectID),
+        "assignee_id": .string(summary.assigneeID),
+        "include_archived": .bool(summary.includeArchived),
+        "total": .integer(Int64(summary.total)),
+        "backlog": .integer(Int64(summary.backlog)),
+        "todo": .integer(Int64(summary.todo)),
+        "in_progress": .integer(Int64(summary.inProgress)),
+        "awaiting_verification": .integer(Int64(summary.awaitingVerification)),
+        "done": .integer(Int64(summary.done)),
+        "closed": .integer(Int64(summary.closed)),
+        "by_status": .object(summary.byStatus.mapValues { .integer(Int64($0)) }),
+        "server_observed_at": .integer(timestamp),
+      ])
     case .task: data = try find(tasks, query.id)
     case .taskRecurrence:
       let target = try find(tasks, query.id)

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 struct MessagesWorkspace: View {
   @Bindable var model: AppModel
+  var showingAssistantInitially: Bool = false
   @State private var search = ""
   @State private var showingNewRoom = false
   @State private var showingRoomSettings = false
@@ -18,6 +19,11 @@ struct MessagesWorkspace: View {
   @State private var composerError: String?
   @State private var highlightedMessageID: String?
   @FocusState private var composerFocused: Bool
+
+  private var showingAssistant: Bool {
+    model.section == .chat
+      || showingAssistantInitially && model.selectedRoomID == nil && model.actor?.founder == true
+  }
 
   private var roomsQuery: ReadQuery {
     ReadQuery(.rooms, scope: model.roomFilter == "all" ? "" : model.roomFilter)
@@ -63,7 +69,9 @@ struct MessagesWorkspace: View {
     HStack(spacing: 0) {
       sidebarPane
       Divider()
-      if let roomID = model.selectedRoomID {
+      if model.section == .chat {
+        ChatWorkspace(model: model)
+      } else if let roomID = model.selectedRoomID {
         roomConversationPane(roomID: roomID)
       } else {
         emptyConversationState
@@ -132,18 +140,47 @@ struct MessagesWorkspace: View {
     }
   }
 
+  private var roomFilterLabel: String {
+    switch model.roomFilter {
+    case "direct": "Direct"
+    case "group": "Groups"
+    case "project": "Projects"
+    default: "All"
+    }
+  }
+
   private var sidebarPane: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: 12) {
       HStack {
         Text("Messages").font(.title2.bold())
         Spacer()
-        Button {
-          showingNewRoom = true
-        } label: {
-          Label("New chat", systemImage: "square.and.pencil")
+        if model.announcementAuthorityAvailable {
+          Menu {
+            Button("New conversation…", systemImage: "square.and.pencil") {
+              showingNewRoom = true
+            }
+            Button("Announce to all agents…", systemImage: "megaphone") {
+              model.announcement = AnnouncementRequest()
+            }
+          } label: {
+            Label("New message", systemImage: "square.and.pencil")
+              .labelStyle(.iconOnly)
+          }
+          .menuStyle(.borderlessButton)
+          .fixedSize()
+          .disabled(!model.manualAvailable || model.writing)
+          .accessibilityIdentifier("new-room-button")
+        } else {
+          Button {
+            showingNewRoom = true
+          } label: {
+            Label("New chat", systemImage: "square.and.pencil")
+              .labelStyle(.iconOnly)
+          }
+          .buttonStyle(.borderless)
+          .disabled(!model.manualAvailable || model.writing)
+          .accessibilityIdentifier("new-room-button")
         }
-        .disabled(!model.manualAvailable || model.writing)
-        .accessibilityIdentifier("new-room-button")
       }
 
       if !protectedHandoffs.isEmpty {
@@ -160,56 +197,94 @@ struct MessagesWorkspace: View {
         .foregroundStyle(.orange)
       }
 
-      Picker("Filter", selection: $model.roomFilter) {
-        Text("All").tag("all")
-        Text("1:1").tag("direct")
-        Text("Groups").tag("group")
-        Text("Projects").tag("project")
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-
-      TextField("Search chats or agents...", text: $search)
-        .textFieldStyle(.roundedBorder)
-        .accessibilityIdentifier("messages-search")
-
-      if (model.roomFilter == "all" || model.roomFilter == "direct")
-        && !availableDirectPeers.isEmpty && search.isEmpty
-      {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 8) {
-            ForEach(availableDirectPeers, id: \.id) { peer in
-              Button {
-                guard let id = peer.id else { return }
-                Task {
-                  do {
-                    _ = try await model.openDirectRoom(with: id)
-                    composerFocused = true
-                  } catch {
-                    model.notice = error.localizedDescription
-                  }
-                }
-              } label: {
-                HStack(spacing: 5) {
-                  Image(systemName: "plus.bubble")
-                  Text(peer["name"]?.string ?? "Agent")
-                }
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Color.foundationAccent.opacity(0.10), in: Capsule())
-              }
-              .buttonStyle(.plain)
-              .disabled(!model.manualAvailable || model.writing)
+      HStack(spacing: 8) {
+        TextField("Search conversations…", text: $search)
+          .textFieldStyle(.roundedBorder)
+          .accessibilityIdentifier("messages-search")
+        Menu {
+          ForEach(
+            [
+              ("all", "All conversations"), ("direct", "Direct"), ("group", "Groups"),
+              ("project", "Projects"),
+            ],
+            id: \.0
+          ) { tag, title in
+            Button {
+              model.roomFilter = tag
+            } label: {
+              Label(
+                title,
+                systemImage: model.roomFilter == tag ? "checkmark" : "line.3.horizontal.decrease")
             }
           }
+        } label: {
+          Label(roomFilterLabel, systemImage: "line.3.horizontal.decrease")
+            .labelStyle(.iconOnly)
         }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Filter conversations (\(roomFilterLabel))")
+        .accessibilityIdentifier("messages-filter-menu")
+      }
+
+      if model.roomFilter != "all" {
+        HStack {
+          Text(roomFilterLabel).font(.caption.weight(.medium)).foregroundStyle(
+            Color.foundationAccent)
+          Spacer()
+          Button("Clear") { model.roomFilter = "all" }
+            .buttonStyle(.plain)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Color.foundationAccent)
+        }
+      }
+
+      if model.actor?.founder == true {
+        Button {
+          model.section = .chat
+        } label: {
+          HStack(spacing: 10) {
+            FoundationMark().frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("AI assistant")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(model.section == .chat ? Color.foundationAccent : .primary)
+              Text("History on this Mac")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+              .font(.caption2)
+              .foregroundStyle(.secondary)
+          }
+          .padding(.vertical, 8).padding(.horizontal, 10)
+          .background(
+            model.section == .chat
+              ? Color.foundationAccent.opacity(0.12) : Color.secondary.opacity(0.06),
+            in: RoundedRectangle(cornerRadius: 8)
+          )
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("messages-ai-assistant")
+        Divider()
       }
 
       ResourceContent(state: model.resource(roomsQuery)) { _ in
         EmptyView()
       }
 
-      List(selection: $model.selectedRoomID) {
+      List(
+        selection: Binding(
+          get: { model.section == .chat ? nil : model.selectedRoomID },
+          set: { newID in
+            if let newID {
+              model.selectedRoomID = newID
+              if model.section == .chat { model.section = .messages }
+            }
+          })
+      ) {
         ForEach(loadedRooms) { room in
           RoomSidebarRow(model: model, room: room)
             .tag(room.id)
@@ -223,8 +298,8 @@ struct MessagesWorkspace: View {
           .padding(.vertical, 8)
       }
     }
-    .padding(18)
-    .frame(minWidth: 280, idealWidth: 320, maxWidth: 370)
+    .padding(16)
+    .frame(minWidth: 270, idealWidth: 305, maxWidth: 350)
     .background(.background)
   }
 

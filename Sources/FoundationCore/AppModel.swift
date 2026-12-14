@@ -848,7 +848,9 @@ public final class AppModel {
   public func refreshOverview() async {
     guard let id = actor?.id else { return }
     for query in [
-      ReadQuery(.status), ReadQuery(.work), ReadQuery(.rooms), ReadQuery(.tasks, assignee: id),
+      ReadQuery(.status), ReadQuery(.work), ReadQuery(.rooms),
+      ReadQuery(.taskSummary), ReadQuery(.tasks, status: "completed"),
+      ReadQuery(.tasks, assignee: id),
       ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
       ReadQuery(.note, id: id, scope: "agent"),
     ] {
@@ -2222,7 +2224,9 @@ public final class AppModel {
     let relatedKinds: Set<ReadQuery.Kind>
     switch mutation.kind {
     case .taskCreate, .taskChange:
-      relatedKinds = [.tasks, .task, .taskRecurrence, .taskOccurrences, .taskHistory, .runs]
+      relatedKinds = [
+        .tasks, .taskSummary, .task, .taskRecurrence, .taskOccurrences, .taskHistory, .runs,
+      ]
     case .commentAdd, .commentEdit, .worklog:
       relatedKinds = [.discussion, .task, .taskHistory, .mentions]
     case .projectCreate, .projectChange:
@@ -2249,8 +2253,8 @@ public final class AppModel {
       relatedKinds = [.workspaces]
     case .cliCommand:
       relatedKinds = [
-        .tasks, .task, .projects, .agents, .rooms, .room, .roomMessages, .note, .files,
-        .publications,
+        .tasks, .taskSummary, .task, .projects, .agents, .rooms, .room, .roomMessages, .note,
+        .files, .publications,
       ]
     default:
       relatedKinds = []

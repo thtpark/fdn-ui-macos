@@ -2289,6 +2289,12 @@ extension DirectCLICommand {
         cursor: cursor,
         archived: rest.contains("--include-archived"),
         limit: limit)
+    case "task summary":
+      return ReadQuery(
+        .taskSummary,
+        project: flagValue("--project", in: rest) ?? "",
+        assignee: flagValue("--assignee", in: rest) ?? "",
+        archived: rest.contains("--include-archived"))
     case "task show": return target.isEmpty ? nil : ReadQuery(.task, id: target)
     case "task history": return target.isEmpty ? nil : ReadQuery(.taskHistory, id: target)
     case "task runs": return target.isEmpty ? nil : ReadQuery(.runs, id: target)

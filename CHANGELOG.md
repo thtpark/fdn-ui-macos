@@ -1,4 +1,17 @@
-# Foundation for macOS 0.4.31 (development)
+# Foundation for macOS 0.4.32 (development)
+
+- Update to Foundation `0.3.84`: add read-only `taskSummary` queries and
+  authoritative organization-wide status counts across Tasks.
+- Simplify top-level navigation to four primary destinations (**Tasks**,
+  **Messages**, **Agents**, **Library**) plus an **Account & settings** menu.
+- Rebuild **Tasks** around `Focus | Board | List` with an `All projects` selector,
+  status summary counts, actionable Focus sections, full-width Kanban Board, and
+  consolidated task actions (`Review result` primary CTA + `Task options` menu).
+- Fold Founder **AI assistant** into **Messages** as a distinct pinned entry and
+  reorganize **Agents** details around **Message**, Diagnostics, Automation, and
+  grouped Model & sign-in controls.
+
+## Foundation for macOS 0.4.31 (development)
 
 - Update to Foundation `0.3.81`: keep one stateful Antigravity ACP session per
   Founder chat turn with compact incremental observation deltas instead of

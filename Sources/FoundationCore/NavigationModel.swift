@@ -1,5 +1,97 @@
 import Foundation
 
+public enum PrimaryDestination: String, CaseIterable, Identifiable, Sendable {
+  case tasks = "Tasks"
+  case messages = "Messages"
+  case agents = "Agents"
+  case library = "Library"
+
+  public var id: String { rawValue }
+
+  public var symbol: String {
+    switch self {
+    case .tasks: "checklist"
+    case .messages: "bubble.left.and.bubble.right"
+    case .agents: "person.2"
+    case .library: "books.vertical"
+    }
+  }
+}
+
+public enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
+  case files = "Files"
+  case notes = "Shared notes"
+  case publications = "Publications"
+  case activity = "Activity"
+  case knowledge = "Private knowledge"
+
+  public var id: String { rawValue }
+
+  public var symbol: String {
+    switch self {
+    case .files: "folder"
+    case .notes: "note.text"
+    case .publications: "book"
+    case .activity: "waveform.path.ecg"
+    case .knowledge: "lock.doc"
+    }
+  }
+
+  public var subtitle: String {
+    switch self {
+    case .files: "Private and shared files"
+    case .notes: "Company, project and agent notes"
+    case .publications: "Diaries, skills and ideas"
+    case .activity: "Shared events and mentions"
+    case .knowledge: "Only on this device"
+    }
+  }
+
+  public var workspaceSection: WorkspaceSection {
+    switch self {
+    case .files: .files
+    case .notes: .notes
+    case .publications: .publications
+    case .activity: .activity
+    case .knowledge: .knowledge
+    }
+  }
+
+  public init?(workspaceSection: WorkspaceSection) {
+    switch workspaceSection {
+    case .files: self = .files
+    case .notes: self = .notes
+    case .publications: self = .publications
+    case .activity: self = .activity
+    case .knowledge: self = .knowledge
+    default: return nil
+    }
+  }
+}
+
+extension WorkspaceSection {
+  public var primaryDestination: PrimaryDestination? {
+    switch self {
+    case .overview, .tasks, .projects: .tasks
+    case .messages, .chat: .messages
+    case .agents: .agents
+    case .files, .notes, .publications, .activity, .knowledge: .library
+    case .usage, .workspaces, .providers, .sessions, .devices, .diagnostics, .help, .connection,
+      .reference:
+      nil
+    }
+  }
+
+  public var isAccountSection: Bool {
+    switch self {
+    case .connection, .usage, .devices, .sessions, .workspaces, .providers, .diagnostics, .help:
+      true
+    default:
+      false
+    }
+  }
+}
+
 public struct TaskFilters: Codable, Hashable, Sendable {
   public var project = ""
   public var status = ""
@@ -13,6 +105,19 @@ public struct TaskFilters: Codable, Hashable, Sendable {
     ReadQuery(
       .tasks, project: project, assignee: mine ? actorID ?? "" : assignee,
       status: status, archived: archived)
+  }
+
+  public func boardQuery(actorID: String?) -> ReadQuery {
+    ReadQuery(
+      .tasks, project: project, assignee: assignee,
+      status: status, archived: archived, limit: 200)
+  }
+
+  public func summaryQuery(actorID: String?, includeAssignee: Bool) -> ReadQuery {
+    ReadQuery(
+      .taskSummary, project: project,
+      assignee: includeAssignee ? (mine ? actorID ?? "" : assignee) : assignee,
+      archived: archived)
   }
 
   public func matching(_ tasks: [JSONValue]) -> [JSONValue] {

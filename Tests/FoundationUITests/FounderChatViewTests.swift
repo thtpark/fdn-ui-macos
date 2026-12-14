@@ -208,11 +208,15 @@ final class FounderChatViewTests: XCTestCase {
         client: PreviewCLI(founder: founder))
       app.setVisible(true)
       await app.connect()
+      app.section = .messages
       let text = try await renderView(WorkspaceView(model: app), width: 1280, height: 820)
-      XCTAssertTrue(text.localizedCaseInsensitiveContains("Overview"), text)
+      for primary in ["Tasks", "Messages", "Agents", "Library"] {
+        XCTAssertTrue(text.localizedCaseInsensitiveContains(primary), text)
+      }
       XCTAssertEqual(
-        text.localizedCaseInsensitiveContains("Chat"), founder,
-        "Sidebar rendered text for founder=\(founder): \(text)")
+        text.localizedCaseInsensitiveContains("History on this Mac")
+          || text.localizedCaseInsensitiveContains("assistant"), founder,
+        "Messages AI assistant visibility for founder=\(founder): \(text)")
       if !founder {
         XCTAssertFalse(app.founderChatAvailable)
         await app.sendChatPrompt("Attempt non-Founder chat")

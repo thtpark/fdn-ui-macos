@@ -9,6 +9,7 @@ public struct WorkspaceView: View {
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.colorScheme) private var colorScheme
   @State private var pendingReference: EntityReference?
+  @State private var showingAccountMenu = false
 
   public init(model: AppModel) { self.model = model }
 
@@ -119,86 +120,219 @@ public struct WorkspaceView: View {
     .entityLinks(model: model) { model.openReference($0) }
   }
 
+  private var activeDestination: PrimaryDestination? {
+    (model.section ?? .tasks).primaryDestination
+  }
+
   private var sidebar: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 12) {
-        FoundationMark().frame(width: 38, height: 38)
-        VStack(alignment: .leading, spacing: 4) {
-          Text(model.actor?.name ?? "Foundation").font(.headline).foregroundStyle(sidebarForeground)
-          Text(
-            model.actor.map { $0.founder ? "Founder / this Mac" : "Agent / this Mac" }
-              ?? "Local CLI workspace"
-          )
-          .font(.caption).foregroundStyle(sidebarSecondary)
-        }
+      HStack(spacing: 10) {
+        FoundationMark().frame(width: 28, height: 28)
+        Text("Foundation").font(.headline).foregroundStyle(sidebarForeground)
         Spacer()
-      }.padding(20)
+      }.padding(.horizontal, 18).padding(.top, 18).padding(.bottom, 16)
+
       ScrollView {
-        VStack(alignment: .leading, spacing: 22) {
-          sidebarGroup(
-            "Workspace",
-            sections: [.overview]
-              + (model.actor?.founder == true ? [.chat] : [])
-              + [
-                .messages, .tasks, .projects, .agents,
-              ]
-              + (model.actor?.founder == true ? [.usage] : [])
-              + [
-                .notes, .files, .publications,
-                .activity,
-              ])
-          sidebarGroup("This computer", sections: [.knowledge, .workspaces, .providers])
-          sidebarGroup(
-            "Inspect",
-            sections: [.sessions]
-              + (model.actor?.founder == true || !model.connected ? [.devices] : []) + [
-                .diagnostics
-              ])
-          VStack(spacing: 4) {
-            navigation(.help)
-            navigation(.connection)
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(PrimaryDestination.allCases) { destination in
+            primaryNavButton(destination)
           }
-        }.padding(.horizontal, 12).padding(.vertical, 8)
+          if !model.unresolved.isEmpty {
+            Divider().padding(.vertical, 8)
+            Button {
+              model.section = .diagnostics
+            } label: {
+              HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                  .foregroundStyle(.orange)
+                Text("\(model.unresolved.count) unconfirmed")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(.orange)
+                Spacer()
+              }
+              .padding(.vertical, 8).padding(.horizontal, 10)
+              .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("sidebar-unresolved-banner")
+          }
+        }.padding(.horizontal, 12).padding(.vertical, 4)
       }
-      VStack(alignment: .leading, spacing: 8) {
-        Label(
-          model.connecting
-            ? "Connecting..."
-            : model.connected
-              ? (model.preview ? "Preview only (no CLI)" : "Local CLI connected") : "Not connected",
-          systemImage: model.connected ? "link.circle.fill" : "link.badge.plus"
-        )
-        .foregroundStyle(model.connected ? Color.foundationAccent : sidebarSecondary)
-        if let mode = model.actor?.mode {
-          LabeledContent("Mode", value: mode == "ai" ? "AI" : mode.capitalized)
+
+      Divider()
+
+      Button {
+        showingAccountMenu.toggle()
+      } label: {
+        HStack(spacing: 10) {
+          Circle()
+            .fill(Color.foundationAccent.opacity(0.16))
+            .frame(width: 32, height: 32)
+            .overlay {
+              Text(actorInitials)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.foundationAccent)
+            }
+          VStack(alignment: .leading, spacing: 2) {
+            Text(model.actor?.name ?? "Foundation")
+              .font(.subheadline.weight(.semibold))
+              .foregroundStyle(sidebarForeground)
+              .lineLimit(1)
+            Text(accountStatusSubtitle)
+              .font(.caption)
+              .foregroundStyle(sidebarSecondary)
+              .lineLimit(1)
+          }
+          Spacer(minLength: 4)
+          Image(systemName: "chevron.up.chevron.down")
+            .font(.caption2)
+            .foregroundStyle(sidebarSecondary)
         }
-      }.font(.caption).foregroundStyle(sidebarSecondary).frame(
-        maxWidth: .infinity, alignment: .leading
-      ).padding(18)
-    }.background(Color.workspaceCanvas)
-      .navigationSplitViewColumnWidth(min: 200, ideal: 235, max: 285)
-  }
-  private func sidebarGroup(_ title: String, sections: [WorkspaceSection]) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(title.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(sidebarSecondary)
-        .padding(.horizontal, 10).padding(.bottom, 4)
-      ForEach(sections) { navigation($0) }
-    }
-  }
-  private func navigation(_ section: WorkspaceSection) -> some View {
-    Button {
-      model.section = section
-    } label: {
-      Label(section.title, systemImage: section.symbol)
-        .padding(.vertical, 8).padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(model.section == section ? Color.foundationAccent : sidebarForeground)
+        .padding(.vertical, 10).padding(.horizontal, 12)
         .background(
-          model.section == section ? Color.foundationAccent.opacity(0.10) : Color.clear,
-          in: RoundedRectangle(cornerRadius: 8))
+          (model.section?.isAccountSection == true)
+            ? Color.foundationAccent.opacity(0.10) : Color.clear,
+          in: RoundedRectangle(cornerRadius: 8)
+        )
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .padding(10)
+      .accessibilityLabel("Account and settings")
+      .accessibilityIdentifier("sidebar-account-button")
+      .popover(isPresented: $showingAccountMenu, arrowEdge: .trailing) {
+        accountPopover
+      }
+    }.background(Color.workspaceCanvas)
+      .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 255)
+  }
+
+  private var actorInitials: String {
+    let name = model.actor?.name ?? "F"
+    let parts = name.split(separator: " ")
+    if parts.count >= 2, let first = parts.first?.first, let last = parts.last?.first {
+      return "\(first)\(last)".uppercased()
+    }
+    return String(name.prefix(2)).uppercased()
+  }
+
+  private var accountStatusSubtitle: String {
+    if model.connecting { return "Connecting…" }
+    if !model.connected { return "Offline" }
+    let role = model.actor?.founder == true ? "Founder" : "Agent"
+    let mode = model.actor?.mode == "ai" ? "AI" : "Manual"
+    return "\(role) · \(mode)"
+  }
+
+  private func primaryNavButton(_ destination: PrimaryDestination) -> some View {
+    let selected = activeDestination == destination
+    let unread = destination == .messages && model.connected ? model.totalUnreadRoomMessages() : 0
+    return Button {
+      switch destination {
+      case .tasks: model.section = .tasks
+      case .messages: model.section = .messages
+      case .agents: model.section = .agents
+      case .library:
+        if let sec = model.section, LibrarySection(workspaceSection: sec) != nil {
+          break
+        }
+        model.section = .files
+      }
+    } label: {
+      HStack(spacing: 10) {
+        Label(destination.rawValue, systemImage: destination.symbol)
+        Spacer(minLength: 4)
+        if unread > 0 {
+          Text("\(unread)")
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .foregroundStyle(.white)
+            .background(Color.foundationAccent, in: Capsule())
+        }
+      }
+      .padding(.vertical, 8).padding(.horizontal, 10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .foregroundStyle(selected ? Color.foundationAccent : sidebarForeground)
+      .background(
+        selected ? Color.foundationAccent.opacity(0.12) : Color.clear,
+        in: RoundedRectangle(cornerRadius: 8)
+      )
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityValue(model.section == section ? "Selected" : "")
+    .accessibilityValue(selected ? "Selected" : "")
+    .accessibilityIdentifier("sidebar-\(destination.rawValue.lowercased())")
+  }
+
+  private var accountPopover: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(model.actor?.name ?? "Foundation").font(.headline)
+        Text(accountStatusSubtitle).font(.caption).foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 4)
+      Divider()
+      accountRow("Connection & mode", symbol: "link", section: .connection)
+      if model.actor?.founder == true && model.connected {
+        accountRow("Credit usage", symbol: "creditcard", section: .usage)
+      }
+      Divider()
+      Text("DEVICES & ACCESS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        .padding(.horizontal, 10).padding(.top, 2)
+      if model.actor?.founder == true || !model.connected {
+        accountRow("Founder devices", symbol: "laptopcomputer.and.iphone", section: .devices)
+      }
+      accountRow(
+        "Sessions & assistance", symbol: "rectangle.connected.to.line.below", section: .sessions)
+      Divider()
+      Text("THIS MAC").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+        .padding(.horizontal, 10).padding(.top, 2)
+      accountRow("Providers & preferences", symbol: "slider.horizontal.3", section: .providers)
+      accountRow("Workspaces & inventory", symbol: "desktopcomputer", section: .workspaces)
+      accountRow(
+        "Diagnostics & maintenance", symbol: "stethoscope", section: .diagnostics,
+        badge: model.unresolved.isEmpty ? nil : "\(model.unresolved.count)")
+      Divider()
+      accountRow("Help & offline guide", symbol: "questionmark.circle", section: .help)
+    }
+    .padding(10)
+    .frame(width: 265)
+  }
+
+  private func accountRow(
+    _ title: String, symbol: String, section: WorkspaceSection, badge: String? = nil
+  ) -> some View {
+    let selected = model.section == section
+    return Button {
+      showingAccountMenu = false
+      model.section = section
+    } label: {
+      HStack(spacing: 8) {
+        Image(systemName: symbol)
+          .frame(width: 18)
+          .foregroundStyle(selected ? Color.foundationAccent : .secondary)
+        Text(title)
+          .font(.subheadline)
+          .foregroundStyle(selected ? Color.foundationAccent : .primary)
+        Spacer()
+        if let badge {
+          Text(badge)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .foregroundStyle(.orange)
+            .background(.orange.opacity(0.14), in: Capsule())
+        }
+      }
+      .padding(.vertical, 6).padding(.horizontal, 10)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(
+        selected ? Color.foundationAccent.opacity(0.10) : Color.clear,
+        in: RoundedRectangle(cornerRadius: 6)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("account-\(section.rawValue)")
   }
   private var sidebarForeground: Color { colorScheme == .dark ? .white : Color(white: 0.12) }
   private var sidebarSecondary: Color {
@@ -213,14 +347,11 @@ public struct WorkspaceView: View {
     .padding(10).background(.yellow.opacity(0.15)).accessibilityIdentifier("preview-banner")
   }
   @ViewBuilder private var sectionContent: some View {
-    switch model.section ?? .overview {
-    case .overview: OverviewView(model: model)
-    case .chat: ChatWorkspace(model: model)
-    case .tasks: TaskWorkspace(model: model)
-    case .messages: MessagesWorkspace(model: model)
-    case .notes: NotesWorkspace(model: model)
-    case .files: FilesWorkspace(model: model)
-    case .publications: SharedLibraryWorkspace(model: model, files: false)
+    switch model.section ?? .tasks {
+    case .overview, .tasks: TaskWorkspace(model: model)
+    case .chat: MessagesWorkspace(model: model, showingAssistantInitially: true)
+    case .messages: MessagesWorkspace(model: model, showingAssistantInitially: false)
+    case .notes, .files, .publications, .activity, .knowledge: LibraryWorkspace(model: model)
     case .reference:
       if let reference = model.selectedReference {
         EntityRecordContent(model: model, reference: reference)
@@ -233,9 +364,8 @@ public struct WorkspaceView: View {
     case .projects: RegistryWorkspace(model: model, kind: .projects)
     case .agents: RegistryWorkspace(model: model, kind: .agents)
     case .usage: CreditUsageWorkspace(model: model)
-    case .knowledge: KnowledgeWorkspace(model: model)
     case .sessions: AssistanceWorkspace(model: model)
-    case .activity, .workspaces, .providers, .devices, .diagnostics, .help:
+    case .workspaces, .providers, .devices, .diagnostics, .help:
       InformationWorkspace(model: model, section: model.section ?? .help)
     case .connection: ConnectionView(model: model)
     }

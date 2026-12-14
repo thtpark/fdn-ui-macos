@@ -1,7 +1,7 @@
 # Foundation for macOS
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Current development version `0.4.31` pairs with Foundation `0.3.81` (pinned in
+Current development version `0.4.32` pairs with Foundation `0.3.84` (pinned in
 [foundation-source.json](foundation-source.json)) and includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
 rooms), a Finder-style **Files** explorer, idle-generated recurring task

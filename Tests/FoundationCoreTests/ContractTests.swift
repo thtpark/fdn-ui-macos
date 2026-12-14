@@ -113,6 +113,35 @@ final class ContractTests: XCTestCase {
     XCTAssertEqual(filters.matching(tasks).map(\.id), ["task_a"])
   }
 
+  func testTaskSummaryQueryArgumentsAndLaneCounts() throws {
+    let query = ReadQuery(
+      .taskSummary, project: "project_fixture", assignee: "agent_fixture", archived: true)
+    XCTAssertEqual(
+      try query.arguments(),
+      [
+        "task", "summary", "--project", "project_fixture", "--assignee", "agent_fixture",
+        "--include-archived",
+      ])
+    XCTAssertTrue(query.subscribable)
+    let summary = TaskSummaryRecord(
+      .object([
+        "total": .integer(10),
+        "backlog": .integer(2),
+        "todo": .integer(3),
+        "in_progress": .integer(1),
+        "awaiting_verification": .integer(2),
+        "done": .integer(1),
+        "closed": .integer(1),
+      ]))
+    XCTAssertEqual(summary.count(for: .backlog), 2)
+    XCTAssertEqual(summary.count(for: .todo), 3)
+    XCTAssertEqual(summary.count(for: .inProgress), 1)
+    XCTAssertEqual(summary.count(for: .awaitingVerification), 2)
+    XCTAssertEqual(summary.count(for: .done), 1)
+    XCTAssertEqual(summary.count(for: .closed), 1)
+    XCTAssertTrue(summary.isAuthoritative)
+  }
+
   func testEditorActionsNameTheirEffectInsteadOfUsingAGenericPublishLabel() {
     let titles: [EditorKind: String] = [
       .message: "Send", .reply: "Send", .taskCreate: "Create task", .taskEdit: "Save changes",
