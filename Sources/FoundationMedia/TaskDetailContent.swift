@@ -389,7 +389,29 @@ private struct TaskPinnedPublicationsSection: View {
   }
 }
 
-private struct TaskRecurrenceSection: View {
+public struct TaskRecurrencePresentation: Equatable, Sendable {
+  public enum State: Equatable, Sendable {
+    case loading
+    case stale(detail: String, isError: Bool)
+    case unavailable(error: String?)
+    case blocked(code: String, reason: String?)
+    case dueNow(String)
+    case nextDue(String)
+    case eligibleWithoutDueTime
+  }
+
+  public let state: State
+  public let rule: JSONValue?
+  public let scheduleRevision: String
+  public let reconcileRequired: Bool
+  public let showsInlineRefresh: Bool
+  public let warnings: [String]
+  public let totalGenerated: String?
+  public let lastOccurrence: JSONValue?
+  public let lastChildStatus: String?
+}
+
+public struct TaskRecurrenceSection: View {
   let model: AppModel
   let task: JSONValue
   let taskID: String
@@ -397,21 +419,157 @@ private struct TaskRecurrenceSection: View {
   private var statusQuery: ReadQuery { ReadQuery(.taskRecurrence, id: taskID) }
   private var occurrencesQuery: ReadQuery { ReadQuery(.taskOccurrences, id: taskID, limit: 10) }
 
-  var body: some View {
+  public init(model: AppModel, task: JSONValue, taskID: String, actionsEnabled: Bool) {
+    self.model = model
+    self.task = task
+    self.taskID = taskID
+    self.actionsEnabled = actionsEnabled
+  }
+
+  @MainActor
+  public static func presentation(task: JSONValue, recState: ResourceState)
+    -> TaskRecurrencePresentation
+  {
+    let failureMessage = recState.failure?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let hasFailure = failureMessage?.isEmpty == false
+    let cachedStatus = recState.value
+    let isStale: Bool = {
+      guard let cachedStatus else { return false }
+      return hasFailure || isStatusOutdated(cachedStatus, for: task)
+    }()
+    let isUnavailable = cachedStatus == nil && hasFailure
+    let currentStatus = isStale ? nil : cachedStatus
+    let dueNowText = currentStatus.flatMap {
+      formattedDueNow(status: $0, fallbackRule: task["recurrence"])
+    }
+    let nextDueText = currentStatus.flatMap {
+      formattedNextDueTime(status: $0, fallbackRule: task["recurrence"])
+    }
+    let activeRule = Self.activeRule(currentStatus: currentStatus, task: task)
+    let scheduleRevision =
+      currentStatus?["schedule_revision"]?.display ?? activeRule?["revision"]?.display ?? "1"
+    let reconcileRequired =
+      task["recurrence"]?["reconcile_required"]?.boolean == true
+      || currentStatus?["reconcile_required"]?.boolean == true
+
+    if isStale {
+      let detail: String
+      let isError: Bool
+      if let failureMessage, !failureMessage.isEmpty {
+        detail = "Could not refresh schedule status: \(failureMessage)"
+        isError = true
+      } else {
+        detail = "Task changed since schedule status was checked. Refresh to load current status."
+        isError = false
+      }
+      return TaskRecurrencePresentation(
+        state: .stale(detail: detail, isError: isError),
+        rule: activeRule,
+        scheduleRevision: scheduleRevision,
+        reconcileRequired: reconcileRequired,
+        showsInlineRefresh: true,
+        warnings: [],
+        totalGenerated: nil,
+        lastOccurrence: nil,
+        lastChildStatus: nil)
+    }
+
+    if isUnavailable {
+      return TaskRecurrencePresentation(
+        state: .unavailable(error: failureMessage),
+        rule: activeRule,
+        scheduleRevision: scheduleRevision,
+        reconcileRequired: reconcileRequired,
+        showsInlineRefresh: true,
+        warnings: [],
+        totalGenerated: nil,
+        lastOccurrence: nil,
+        lastChildStatus: nil)
+    }
+
+    if let status = currentStatus {
+      let state: TaskRecurrencePresentation.State
+      let showsInlineRefresh: Bool
+      if status["eligible"]?.boolean == true {
+        if let dueNowText {
+          state = .dueNow(dueNowText)
+          showsInlineRefresh = false
+        } else if let nextDueText {
+          state = .nextDue("Next due: \(nextDueText)")
+          showsInlineRefresh = false
+        } else {
+          state = .eligibleWithoutDueTime
+          showsInlineRefresh = true
+        }
+      } else {
+        let code =
+          status["blocked_code"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? "blocked"
+        let reason = status["blocked_reason"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+        state = .blocked(code: code, reason: reason)
+        showsInlineRefresh = false
+      }
+      let lastOcc: JSONValue? = {
+        guard let last = status["last_occurrence"], last != .null else { return nil }
+        return last
+      }()
+      let lastChildStatus = status["last_child_status"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+      return TaskRecurrencePresentation(
+        state: state,
+        rule: activeRule,
+        scheduleRevision: scheduleRevision,
+        reconcileRequired: reconcileRequired,
+        showsInlineRefresh: showsInlineRefresh,
+        warnings: recState.warnings,
+        totalGenerated: status["total_generated"]?.display ?? "0",
+        lastOccurrence: lastOcc,
+        lastChildStatus: lastChildStatus)
+    }
+
+    if recState.initialLoading {
+      return TaskRecurrencePresentation(
+        state: .loading,
+        rule: activeRule,
+        scheduleRevision: scheduleRevision,
+        reconcileRequired: reconcileRequired,
+        showsInlineRefresh: false,
+        warnings: [],
+        totalGenerated: nil,
+        lastOccurrence: nil,
+        lastChildStatus: nil)
+    }
+
+    return TaskRecurrencePresentation(
+      state: .unavailable(error: nil),
+      rule: activeRule,
+      scheduleRevision: scheduleRevision,
+      reconcileRequired: reconcileRequired,
+      showsInlineRefresh: true,
+      warnings: [],
+      totalGenerated: nil,
+      lastOccurrence: nil,
+      lastChildStatus: nil)
+  }
+
+  public var body: some View {
     let recState = model.resource(statusQuery)
     let occState = model.resource(occurrencesQuery)
+    let failureMessage = recState.failure?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let hasFailure = failureMessage?.isEmpty == false
+    let viewState = Self.presentation(task: task, recState: recState)
+
     VStack(alignment: .leading, spacing: 12) {
       HStack {
         Label("Recurring schedule & occurrences", systemImage: "repeat")
           .font(.headline)
         Spacer()
+        if !viewState.showsInlineRefresh {
+          refreshButton(prominent: false, loading: recState.loading)
+        }
         TaskEditorButton(
           model: model, title: "Configure schedule", symbol: "calendar.badge.clock",
           request: .init(.taskRecurrence, target: taskID, basis: task),
           enabled: actionsEnabled)
-        if task["recurrence"]?["reconcile_required"]?.boolean == true
-          || recState.value?["reconcile_required"]?.boolean == true
-        {
+        if viewState.reconcileRequired {
           TaskEditorButton(
             model: model, title: "Reconcile",
             symbol: "checkmark.arrow.trianglehead.counterclockwise",
@@ -419,54 +577,100 @@ private struct TaskRecurrenceSection: View {
             enabled: actionsEnabled)
         }
       }
-      TaskReadStatus(state: recState)
-      if let status = recState.value {
-        if let rule = status["rule"], rule != .null {
-          let cadence = rule["cadence"]?.string ?? "weekly"
-          let interval = rule["interval"]?.integer ?? 1
-          let tz = rule["timezone"]?.string ?? "UTC"
-          let hh = String(format: "%02lld", rule["hour"]?.integer ?? 0)
-          let mm = String(format: "%02lld", rule["minute"]?.integer ?? 0)
-          let missed = rule["missed_policy"]?.string ?? "skip"
-          let inherit =
-            rule["inherit_readiness"]?.boolean == true ? "inherit readiness" : "per-child approval"
-          Text(
-            "Every \(interval) \(cadence) at \(hh):\(mm) (\(tz)) · missed: \(missed) · \(inherit) · schedule rev \(status["schedule_revision"]?.display ?? "1")"
+
+      if let rule = viewState.rule {
+        ruleSummaryView(rule: rule, scheduleRevision: viewState.scheduleRevision)
+      }
+
+      switch viewState.state {
+      case .stale(let detail, let isError):
+        VStack(alignment: .leading, spacing: 8) {
+          Label("Schedule status is stale", systemImage: "exclamationmark.triangle")
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.orange)
+            .accessibilityIdentifier("task-recurrence-stale")
+          Text(detail)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .accessibilityIdentifier(
+              isError ? "task-recurrence-error" : "task-recurrence-stale-detail")
+          refreshButton(prominent: true, loading: recState.loading)
+        }
+      case .unavailable(let error):
+        VStack(alignment: .leading, spacing: 8) {
+          if let error, !error.isEmpty {
+            Label("Schedule status unavailable", systemImage: "exclamationmark.triangle")
+              .font(.callout.weight(.medium))
+              .foregroundStyle(.orange)
+              .accessibilityIdentifier("task-recurrence-unavailable")
+            Text(error)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .textSelection(.enabled)
+              .accessibilityIdentifier("task-recurrence-error")
+          } else {
+            Text("Schedule status unavailable")
+              .font(.callout)
+              .foregroundStyle(.secondary)
+              .accessibilityIdentifier("task-recurrence-unavailable")
+          }
+          refreshButton(prominent: true, loading: recState.loading)
+        }
+      case .loading:
+        ProgressView("Loading").controlSize(.small)
+      case .dueNow(let dueNowText):
+        currentWarningsView(viewState.warnings)
+        Label(dueNowText, systemImage: "clock.badge.exclamationmark")
+          .font(.callout)
+          .foregroundStyle(.orange)
+          .accessibilityIdentifier("task-recurrence-due-now")
+        generatedSummaryView(viewState)
+      case .nextDue(let nextDueLabel):
+        currentWarningsView(viewState.warnings)
+        Label(nextDueLabel, systemImage: "calendar.badge.checkmark")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .accessibilityIdentifier("task-recurrence-next-due")
+        generatedSummaryView(viewState)
+      case .eligibleWithoutDueTime:
+        currentWarningsView(viewState.warnings)
+        VStack(alignment: .leading, spacing: 8) {
+          Label(
+            "Eligible — next due time not supplied",
+            systemImage: "checkmark.circle"
           )
           .font(.callout)
+          .foregroundStyle(.secondary)
+          .accessibilityIdentifier("task-recurrence-no-due-time")
+          refreshButton(prominent: true, loading: recState.loading)
         }
-        if status["eligible"]?.boolean == true {
-          if let due = status["due_period"], due != .null {
-            Label(
-              "Due now: \(due["period_key"]?.string ?? "") (awaiting idle worker evaluation)",
-              systemImage: "clock.badge.exclamationmark"
-            ).font(.callout).foregroundStyle(.orange)
-          } else if let nextAt = status["next_due_at"]?.integer, nextAt > 0 {
-            TaskTimestamp(seconds: nextAt, label: "Next eligible boundary")
-          }
-        } else if let reason = status["blocked_reason"]?.string, !reason.isEmpty {
-          Label(
-            "Blocked (\(status["blocked_code"]?.string ?? "blocked")): \(reason)",
-            systemImage: "exclamationmark.triangle"
-          )
-          .font(.callout).foregroundStyle(.orange)
+        generatedSummaryView(viewState)
+      case .blocked(let code, let reason):
+        currentWarningsView(viewState.warnings)
+        if let reason, !reason.isEmpty {
+          Label("Blocked (\(code)): \(reason)", systemImage: "exclamationmark.triangle")
+            .font(.callout)
+            .foregroundStyle(.orange)
+            .accessibilityIdentifier("task-recurrence-blocker")
+        } else {
+          Label("Blocked (\(code))", systemImage: "exclamationmark.triangle")
+            .font(.callout)
+            .foregroundStyle(.orange)
+            .accessibilityIdentifier("task-recurrence-blocker")
         }
-        HStack(spacing: 18) {
-          Text("Generated children: \(status["total_generated"]?.display ?? "0")")
-            .font(.caption).foregroundStyle(.secondary)
-          if let last = status["last_occurrence"], last != .null,
-            let childID = last["child_task_id"]?.string, !childID.isEmpty
-          {
-            HStack(spacing: 6) {
-              Text("Last:").font(.caption).foregroundStyle(.secondary)
-              EntityLink(childID, title: last["period_key"]?.string ?? childID).font(.caption)
-              if let childStatus = status["last_child_status"]?.string, !childStatus.isEmpty {
-                Text("(\(childStatus))").font(.caption).foregroundStyle(.secondary)
-              }
-            }
-          }
-        }
+        generatedSummaryView(viewState)
       }
+
+      if let occFailure = occState.failure, !occFailure.isEmpty, !hasFailure {
+        Label(
+          "Recent occurrences could not be refreshed: \(occFailure)",
+          systemImage: "exclamationmark.triangle"
+        )
+        .font(.caption)
+        .foregroundStyle(.orange)
+      }
+
       let items = occState.items
       if !items.isEmpty {
         DisclosureGroup("Recent occurrences (\(items.count))") {
@@ -493,6 +697,8 @@ private struct TaskRecurrenceSection: View {
     }
     .padding(14)
     .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("task-recurrence-section")
     .task(id: taskID) {
       await model.load(statusQuery)
       await model.load(occurrencesQuery)
@@ -505,5 +711,230 @@ private struct TaskRecurrenceSection: View {
       model.releaseObservation(statusQuery)
       model.releaseObservation(occurrencesQuery)
     }
+  }
+
+  @ViewBuilder
+  private func currentWarningsView(_ warnings: [String]) -> some View {
+    ForEach(warnings, id: \.self) { warning in
+      Label(warning, systemImage: "exclamationmark.bubble")
+        .font(.caption)
+        .foregroundStyle(.orange)
+    }
+  }
+
+  @ViewBuilder
+  private func generatedSummaryView(_ viewState: TaskRecurrencePresentation) -> some View {
+    if let totalGenerated = viewState.totalGenerated {
+      HStack(spacing: 18) {
+        Text("Generated children: \(totalGenerated)")
+          .font(.caption).foregroundStyle(.secondary)
+        if let last = viewState.lastOccurrence,
+          let childID = last["child_task_id"]?.string, !childID.isEmpty
+        {
+          HStack(spacing: 6) {
+            Text("Last:").font(.caption).foregroundStyle(.secondary)
+            EntityLink(childID, title: last["period_key"]?.string ?? childID).font(.caption)
+            if let childStatus = viewState.lastChildStatus {
+              Text("(\(childStatus))").font(.caption).foregroundStyle(.secondary)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func ruleSummaryView(rule: JSONValue, scheduleRevision: String) -> some View {
+    let cadence = rule["cadence"]?.string ?? "weekly"
+    let interval = rule["interval"]?.integer ?? 1
+    let tz = rule["timezone"]?.string ?? "UTC"
+    let hh = String(format: "%02lld", rule["hour"]?.integer ?? 0)
+    let mm = String(format: "%02lld", rule["minute"]?.integer ?? 0)
+    let missed = rule["missed_policy"]?.string ?? "skip"
+    let inherit =
+      rule["inherit_readiness"]?.boolean == true ? "inherit readiness" : "per-child approval"
+    Text(
+      "Every \(interval) \(cadence) at \(hh):\(mm) (\(tz)) · missed: \(missed) · \(inherit) · schedule rev \(scheduleRevision)"
+    )
+    .font(.callout)
+  }
+
+  @MainActor
+  public var canRefresh: Bool {
+    model.connected && !model.resource(statusQuery).loading
+  }
+
+  @ViewBuilder
+  private func refreshButton(prominent: Bool, loading: Bool) -> some View {
+    #if os(iOS)
+      let minProminentHeight: CGFloat = 44
+    #else
+      let minProminentHeight: CGFloat = 34
+    #endif
+    if prominent {
+      HStack(spacing: 8) {
+        Button {
+          refreshSchedule()
+        } label: {
+          Label("Refresh", systemImage: "arrow.clockwise")
+            .frame(minWidth: 44, minHeight: minProminentHeight)
+        }
+        .buttonStyle(.bordered)
+        .disabled(!canRefresh)
+        .accessibilityLabel("Refresh")
+        .accessibilityIdentifier("task-recurrence-refresh")
+        if loading {
+          ProgressView().controlSize(.small)
+        }
+      }
+    } else {
+      Button {
+        refreshSchedule()
+      } label: {
+        Label("Refresh", systemImage: "arrow.clockwise")
+          .labelStyle(.iconOnly)
+          .frame(minWidth: 44, minHeight: 44)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.borderless)
+      .disabled(!canRefresh)
+      .help("Refresh schedule status")
+      .accessibilityLabel("Refresh")
+      .accessibilityIdentifier("task-recurrence-refresh")
+    }
+  }
+
+  @MainActor
+  public func refresh() async {
+    guard canRefresh else { return }
+    await model.load(statusQuery)
+    await model.load(occurrencesQuery, reset: true)
+  }
+
+  private func refreshSchedule() {
+    guard canRefresh else { return }
+    Task { await refresh() }
+  }
+
+  static func activeRule(currentStatus: JSONValue?, task: JSONValue) -> JSONValue? {
+    if let rule = currentStatus?["rule"], rule != .null { return rule }
+    if let rule = task["recurrence"], rule != .null { return rule }
+    return nil
+  }
+
+  static func isStatusOutdated(_ status: JSONValue, for task: JSONValue) -> Bool {
+    if let taskSpec = task["spec_generation"]?.integer, taskSpec > 0,
+      let statusSpec = status["spec_generation"]?.integer, statusSpec > 0,
+      taskSpec != statusSpec
+    {
+      return true
+    }
+    let hasTaskRule = task["recurrence"] != nil && task["recurrence"] != .null
+    if let configured = status["configured"]?.boolean, configured != hasTaskRule {
+      return true
+    }
+    if let taskRuleRev = task["recurrence"]?["revision"]?.integer, taskRuleRev > 0,
+      let statusRuleRev = status["schedule_revision"]?.integer, statusRuleRev > 0,
+      taskRuleRev != statusRuleRev
+    {
+      return true
+    }
+    if let taskReadyEpoch = task["readiness"]?["project_epoch"]?.integer, taskReadyEpoch > 0,
+      let statusEpoch = status["project_epoch"]?.integer, statusEpoch > 0,
+      taskReadyEpoch > statusEpoch
+    {
+      return true
+    }
+    if status["eligible"]?.boolean == true {
+      if let taskStatus = task["status"]?.string, !taskStatus.isEmpty, taskStatus != "todo" {
+        return true
+      }
+      if task["recurrence"]?["paused"]?.boolean == true {
+        return true
+      }
+    }
+    if let readyAt = task["readiness"]?["at"]?.integer, readyAt > 0,
+      let observedAt = status["server_observed_at"]?.integer, observedAt > 0,
+      readyAt > observedAt
+    {
+      return true
+    }
+    if ["readiness-required", "inheritance-withdrawn"].contains(
+      status["blocked_code"]?.string ?? ""),
+      let updatedAt = task["updated_at"]?.integer, updatedAt > 0,
+      let observedAt = status["server_observed_at"]?.integer, observedAt > 0,
+      updatedAt > observedAt
+    {
+      return true
+    }
+    return false
+  }
+
+  static func formattedDueNow(status: JSONValue, fallbackRule: JSONValue?) -> String? {
+    guard let due = status["due_period"], due != .null else { return nil }
+    if let key = due["period_key"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !key.isEmpty
+    {
+      return "Due now: \(key) (awaiting idle worker evaluation)"
+    }
+    if let label = due["label"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !label.isEmpty
+    {
+      return "Due now: \(label) (awaiting idle worker evaluation)"
+    }
+    if let dueAt = due["due_at"]?.integer, dueAt > 0 {
+      let formatted = formatTimestamp(
+        dueAt, timezoneIdentifier: timezoneIdentifier(status: status, fallbackRule: fallbackRule))
+      return "Due now: \(formatted) (awaiting idle worker evaluation)"
+    }
+    return nil
+  }
+
+  static func formattedNextDueTime(status: JSONValue, fallbackRule: JSONValue?) -> String? {
+    let rawSeconds = status["next_due_at"]?.integer ?? status["next_period"]?["due_at"]?.integer
+    if let seconds = rawSeconds, seconds > 0 {
+      return formatTimestamp(
+        seconds, timezoneIdentifier: timezoneIdentifier(status: status, fallbackRule: fallbackRule))
+    }
+    if let nextPeriod = status["next_period"], nextPeriod != .null {
+      if let label = nextPeriod["label"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !label.isEmpty
+      {
+        return label
+      }
+      if let key = nextPeriod["period_key"]?.string?.trimmingCharacters(
+        in: .whitespacesAndNewlines),
+        !key.isEmpty
+      {
+        return key
+      }
+    }
+    return nil
+  }
+
+  private static func timezoneIdentifier(status: JSONValue, fallbackRule: JSONValue?) -> String {
+    let raw =
+      status["rule"]?["timezone"]?.string
+      ?? fallbackRule?["timezone"]?.string
+      ?? "UTC"
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? "UTC" : trimmed
+  }
+
+  private static func formatTimestamp(_ seconds: Int64, timezoneIdentifier: String) -> String {
+    let formatter = DateFormatter()
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    if timezoneIdentifier.uppercased() == "UTC",
+      let utc = TimeZone(secondsFromGMT: 0)
+    {
+      formatter.timeZone = utc
+      formatter.dateFormat = "yyyy-MM-dd HH:mm"
+      return formatter.string(from: Date(timeIntervalSince1970: Double(seconds))) + " UTC"
+    }
+    formatter.timeZone =
+      TimeZone(identifier: timezoneIdentifier) ?? TimeZone(secondsFromGMT: 0) ?? .gmt
+    formatter.dateFormat = "yyyy-MM-dd HH:mm zzz"
+    return formatter.string(from: Date(timeIntervalSince1970: Double(seconds)))
   }
 }
