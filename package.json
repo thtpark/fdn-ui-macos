@@ -1,6 +1,7 @@
 {
   "name": "foundation-desktop-viewer-assets",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "version": "0.3.0",
   "description": "Pinned local-only VNC viewer assets for the native macOS app",
   "dependencies": {
