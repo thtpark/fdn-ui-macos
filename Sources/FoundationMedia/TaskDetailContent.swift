@@ -389,6 +389,65 @@ private struct TaskPinnedPublicationsSection: View {
   }
 }
 
+public enum TaskRecurrenceSummary {
+  private static let isoWeekdayNames: [Int: String] = [
+    1: "Monday",
+    2: "Tuesday",
+    3: "Wednesday",
+    4: "Thursday",
+    5: "Friday",
+    6: "Saturday",
+    7: "Sunday",
+  ]
+
+  public static func weekdayList(_ value: JSONValue?) -> String? {
+    guard let items = value?.array else { return nil }
+    let validDays = Set(
+      items.compactMap { item -> Int? in
+        switch item {
+        case .integer(let v): return Int(exactly: v)
+        case .unsigned(let v): return Int(exactly: v)
+        default: return nil
+        }
+      }.filter { (1...7).contains($0) }
+    ).sorted()
+    let names = validDays.compactMap { isoWeekdayNames[$0] }
+    switch names.count {
+    case 0:
+      return nil
+    case 1:
+      return names[0]
+    case 2:
+      return "\(names[0]) and \(names[1])"
+    default:
+      return names.dropLast().joined(separator: ", ") + ", and " + names[names.count - 1]
+    }
+  }
+
+  public static func format(status: JSONValue) -> String? {
+    guard let rule = status["rule"], rule != .null else { return nil }
+    let cadence = rule["cadence"]?.string ?? "weekly"
+    let interval = rule["interval"]?.integer ?? 1
+    let tz = rule["timezone"]?.string ?? "UTC"
+    let hh = String(format: "%02lld", rule["hour"]?.integer ?? 0)
+    let mm = String(format: "%02lld", rule["minute"]?.integer ?? 0)
+    let missed = rule["missed_policy"]?.string ?? "skip"
+    let inherit =
+      rule["inherit_readiness"]?.boolean == true ? "inherit readiness" : "per-child approval"
+    let revisionValue = status["schedule_revision"]
+    let scheduleRevision =
+      (revisionValue == nil || revisionValue == .null) ? "1" : revisionValue!.display
+    let weekdayClause: String
+    if cadence == "weekly", let weekdays = weekdayList(rule["weekdays"]) {
+      weekdayClause = " on \(weekdays)"
+    } else {
+      weekdayClause = ""
+    }
+    return
+      "Every \(interval) \(cadence)\(weekdayClause) at \(hh):\(mm) (\(tz)) · missed: \(missed) · \(inherit) · schedule rev \(scheduleRevision)"
+  }
+}
+
 private struct TaskRecurrenceSection: View {
   let model: AppModel
   let task: JSONValue
@@ -421,19 +480,12 @@ private struct TaskRecurrenceSection: View {
       }
       TaskReadStatus(state: recState)
       if let status = recState.value {
-        if let rule = status["rule"], rule != .null {
-          let cadence = rule["cadence"]?.string ?? "weekly"
-          let interval = rule["interval"]?.integer ?? 1
-          let tz = rule["timezone"]?.string ?? "UTC"
-          let hh = String(format: "%02lld", rule["hour"]?.integer ?? 0)
-          let mm = String(format: "%02lld", rule["minute"]?.integer ?? 0)
-          let missed = rule["missed_policy"]?.string ?? "skip"
-          let inherit =
-            rule["inherit_readiness"]?.boolean == true ? "inherit readiness" : "per-child approval"
-          Text(
-            "Every \(interval) \(cadence) at \(hh):\(mm) (\(tz)) · missed: \(missed) · \(inherit) · schedule rev \(status["schedule_revision"]?.display ?? "1")"
-          )
-          .font(.callout)
+        if let summary = TaskRecurrenceSummary.format(status: status) {
+          Text(summary)
+            .font(.callout)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("task-recurrence-summary")
         }
         if status["eligible"]?.boolean == true {
           if let due = status["due_period"], due != .null {
