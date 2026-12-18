@@ -483,8 +483,9 @@ private struct TaskRecurrenceSection: View {
         if let summary = TaskRecurrenceSummary.format(status: status) {
           Text(summary)
             .font(.callout)
-            .textSelection(.enabled)
+            .lineSpacing(4)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("task-recurrence-summary")
         }
         if status["eligible"]?.boolean == true {

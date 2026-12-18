@@ -235,6 +235,8 @@ final class TaskRecurrenceSectionTests: XCTestCase {
       scheduleRevision: 1)
     XCTAssertTrue(tueThuCompact.contains("Tuesday and Thursday"), tueThuCompact)
     XCTAssertTrue(tueThuCompact.contains("09:00"), tueThuCompact)
+    XCTAssertTrue(tueThuCompact.contains("UTC"), tueThuCompact)
+    XCTAssertTrue(tueThuCompact.contains("per-child approval"), tueThuCompact)
 
     let sundayWide = try await renderRecurrenceDetail(
       name: "recurrence-weekly-sunday-wide",
@@ -335,11 +337,13 @@ final class TaskRecurrenceSectionTests: XCTestCase {
     let content = TaskDetailContent(
       model: model, id: id, activityFilter: .constant(.all), actionsEnabled: false
     )
+    .frame(width: width, height: height)
     .background(Color(nsColor: .windowBackgroundColor))
     .environment(\.colorScheme, .light)
 
     let host = NSHostingView(rootView: content)
     let frame = NSRect(x: 0, y: 0, width: width, height: height)
+    host.frame = frame
     let window = NSWindow(
       contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
     window.appearance = NSAppearance(named: .aqua)
@@ -347,10 +351,24 @@ final class TaskRecurrenceSectionTests: XCTestCase {
     window.contentView = host
     host.frame = frame
     host.layoutSubtreeIfNeeded()
-    try await Task.sleep(for: .milliseconds(200))
+    try await Task.sleep(for: .milliseconds(250))
     host.layoutSubtreeIfNeeded()
 
-    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    let scale = max(2, Int(window.backingScaleFactor.rounded()))
+    let bitmap = try XCTUnwrap(
+      NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: Int(frame.width) * scale,
+        pixelsHigh: Int(frame.height) * scale,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .calibratedRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+      ))
+    bitmap.size = frame.size
     host.cacheDisplay(in: host.bounds, to: bitmap)
     if let snapshotDir = ProcessInfo.processInfo.environment["FOUNDATION_UI_SNAPSHOT_DIR"] {
       let dirURL = URL(fileURLWithPath: snapshotDir, isDirectory: true)
