@@ -760,7 +760,7 @@ public final class AppModel {
       guard session == attempt, !Task.isCancelled else { return }
       let value = response.data
       if [
-        .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment,
+        .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment, .taskRecurrence,
       ].contains(query.kind) {
         try actual.validate(value)
       }
@@ -1885,7 +1885,7 @@ public final class AppModel {
   }
   private func receiveObservation(_ query: ReadQuery, response: CLIResponse) {
     if [
-      .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment,
+      .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment, .taskRecurrence,
     ].contains(query.kind) {
       do {
         try query.validate(response.data)
@@ -2881,7 +2881,7 @@ public final class AppModel {
     case .commentAdd, .commentEdit, .worklog:
       relatedKinds = [.discussion, .task, .taskHistory, .mentions]
     case .projectCreate, .projectChange:
-      relatedKinds = [.projects, .project]
+      relatedKinds = [.projects, .project, .taskRecurrence]
     case .projectDelegate:
       relatedKinds = [.projects, .project, .task, .tasks, .taskRecurrence, .rooms, .room]
     case .responsibilitySet:
@@ -2904,8 +2904,8 @@ public final class AppModel {
       relatedKinds = [.workspaces]
     case .cliCommand:
       relatedKinds = [
-        .tasks, .taskSummary, .task, .projects, .agents, .rooms, .room, .roomMessages, .note,
-        .files, .publications,
+        .tasks, .taskSummary, .task, .taskRecurrence, .taskOccurrences, .projects, .agents, .rooms,
+        .room, .roomMessages, .note, .files, .publications,
       ]
     default:
       relatedKinds = []
@@ -2915,6 +2915,7 @@ public final class AppModel {
       guard query.cursor.isEmpty && relatedKinds.contains(query.kind) else { return false }
       // Responsibilities have no subscription and may be filtered by different owners.
       return query.kind == .responsibilities || visible.contains(query)
+        || (query.kind == .taskRecurrence && (resources[query]?.value != nil || resources[query]?.failure != nil))
         || (resources[query]?.value != nil && (query.id == mutation.target || query.id == data.id))
     }
     if mutation.kind == .responsibilitySet {
