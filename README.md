@@ -9,7 +9,7 @@ access to either, requires separate written permission. Earlier versions
 retain the licenses under which they were released.
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Current development version `0.4.32` pairs with Foundation `0.3.84` (pinned in
+Current development version `0.4.33` pairs with Foundation `0.3.86` (pinned in
 [foundation-source.json](foundation-source.json)) and includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
 rooms), a Finder-style **Files** explorer, idle-generated recurring task
@@ -342,6 +342,25 @@ keys on that target instead. It does not automatically connect on launch.
 
 You can open [Package.swift](Package.swift) in Xcode. SwiftPM owns the build
 metadata; there is no duplicate hand-maintained Xcode project.
+
+## Standing responsibilities
+
+Founder can open **Agents → All responsibilities**, or select an agent or project
+for a focused list. Each assignment shows its owner, trigger, interval, latest
+outcome and next due time. Expand a row for instructions, recent checks and
+linked tasks. Use **Refresh** to fetch current results.
+
+In manual mode, use **New** to assign work to an active agent. Choose a
+schedule, project activity or a GitHub repository. **Edit** changes the owner,
+instructions, interval or paused state. Each save checks the reviewed revision.
+Checks may propose follow-up tasks under the normal project policy. A
+responsibility grants no new authority to approve, merge or deploy.
+
+This view uses `responsibility list`, `responsibility show` and
+`responsibility set` on the installed CLI. The app can use other workspaces
+with a compatible older CLI and server pair. Keep the CLI and server versions
+matched during rollout. A 0.3.86 binary cannot establish a session with an
+older peer.
 
 ## Add agents and sign in without leaving the app
 

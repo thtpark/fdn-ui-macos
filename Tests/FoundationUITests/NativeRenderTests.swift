@@ -648,6 +648,7 @@ final class NativeRenderTests: XCTestCase {
       EditorRequest(.note, target: "note_company", basis: note),
       EditorRequest(.signInRequest, target: PreviewIDs.atlas),
       EditorRequest(.publicationCreate),
+      EditorRequest(.responsibilityCreate),
     ]
     for request in cases {
       model.editor = request

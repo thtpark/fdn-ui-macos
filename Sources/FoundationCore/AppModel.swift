@@ -573,6 +573,14 @@ public final class AppModel {
   }
 
   private func request(_ query: ReadQuery, transport: any AgentCLI) async throws -> CLIResponse {
+    if [.responsibilities, .responsibility].contains(query.kind),
+      !availableCommands.contains("responsibility list")
+        || !availableCommands.contains("responsibility show")
+    {
+      throw CLIFailure(
+        code: "prerequisite",
+        message: "Update the local agent-cli and reconnect to view responsibilities.")
+    }
     let id = UUID()
     let task = Task { try await transport.query(query) }
     reads[id] = task
@@ -1529,7 +1537,8 @@ public final class AppModel {
     }
     if mutation.isSharing || mutation.isAgentControl
       || [
-        .agentAdd, .signInRequest, .usageReset, .usageReport, .assistanceGrant, .assistanceRevoke,
+        .responsibilitySet, .agentAdd, .signInRequest, .usageReset, .usageReport, .assistanceGrant,
+        .assistanceRevoke,
         .assistanceOpen,
       ].contains(
         mutation.kind)
@@ -1604,7 +1613,8 @@ public final class AppModel {
     let basis = try await currentBasis(for: mutation, client: client)
     var project: JSONValue?
     if let projectID = basis?["project_id"]?.string
-      ?? (mutation.kind == .taskCreate ? mutation.body["project_id"]?.string : nil)
+      ?? ([.taskCreate, .responsibilitySet].contains(mutation.kind)
+        ? mutation.body["project_id"]?.string : nil)
         ?? (mutation.kind == .projectChange ? mutation.target : nil)
           ?? (mutation.kind == .noteSet && mutation.body["scope"]?.string == "project"
             ? mutation.body["target_id"]?.string : nil)
@@ -1934,6 +1944,8 @@ public final class AppModel {
     case .sessionClose: query = ReadQuery(.session, id: mutation.target)
     case .messageRead, .messageReceipt, .requestReport:
       query = ReadQuery(.message, id: mutation.target)
+    case .responsibilitySet:
+      query = mutation.target.isEmpty ? nil : ReadQuery(.responsibility, id: mutation.target)
     case .noteSet:
       query = ReadQuery(
         .note, id: mutation.body["target_id"]?.string ?? "",
@@ -2173,6 +2185,13 @@ public final class AppModel {
       if let id = data.id {
         setResource(ReadQuery(.project, id: id), response: response)
       }
+    case .responsibilitySet:
+      if let id = data.id {
+        setResource(ReadQuery(.responsibility, id: id), response: response)
+      }
+      for (query, state) in resources where query.kind == .responsibilities {
+        state.resetPages()
+      }
     case .noteSet:
       let scope = mutation.body["scope"]?.string ?? ""
       let target = scope == "company" ? "" : (mutation.body["target_id"]?.string ?? "")
@@ -2231,6 +2250,8 @@ public final class AppModel {
       relatedKinds = [.discussion, .task, .taskHistory, .mentions]
     case .projectCreate, .projectChange:
       relatedKinds = [.projects, .project]
+    case .responsibilitySet:
+      relatedKinds = [.responsibilities]
     case .noteSet:
       relatedKinds = [.note, .noteHistory, .noteContext]
     case .messageSend, .messageRead, .messageReceipt, .requestReport, .announcementSend:

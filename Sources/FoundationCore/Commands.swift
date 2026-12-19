@@ -2,6 +2,7 @@ import Foundation
 
 public struct ReadQuery: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
+    case responsibilities, responsibility
     case version, help, status, identity, work, agents, agent, projects, project, tasks,
       taskSummary,
       task,
@@ -71,14 +72,16 @@ public struct ReadQuery: Codable, Hashable, Sendable {
 
   public var isPaged: Bool {
     [
-      .tasks, .taskOccurrences, .inbox, .messageHistory, .threadPage, .roomMessages, .discussion,
+      .responsibilities, .tasks, .taskOccurrences, .inbox, .messageHistory, .threadPage,
+      .roomMessages, .discussion,
       .mentions, .events, .files, .publications, .publicationVersions,
     ].contains(kind)
   }
 
   public var subscribable: Bool {
     ![
-      .provider, .inventoryRefresh, .doctor, .version, .help, .additionStatus, .assistanceStatus,
+      .responsibilities, .responsibility, .provider, .inventoryRefresh, .doctor, .version, .help,
+      .additionStatus, .assistanceStatus,
       .announcementAudience,
       .fileChunk, .publicationVersion,
       .sharingStatus,
@@ -133,6 +136,16 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .status: return ["status"]
     case .identity: return ["agent", "identity"]
     case .work: return ["work", "status"]
+    case .responsibilities:
+      guard limit <= 100,
+        [assignee, project].allSatisfy({ !$0.hasPrefix("-") && !$0.contains("\0") })
+      else {
+        throw CLIFailure.invalid("Select a valid project, owner and up to 100 responsibilities.")
+      }
+      args = ["responsibility", "list"]
+      if !project.isEmpty { args += ["--project", project] }
+      if !assignee.isEmpty { args += ["--owner", assignee] }
+    case .responsibility: return try entity(["responsibility", "show"])
     case .agents: return ["agent", "list"]
     case .agent: return try entity(["agent", "show"])
     case .environment: return try entity(["agent", "environment"])
@@ -351,6 +364,9 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     }
     let records = isPaged ? data["items"]?.array ?? [] : data.array ?? [data]
     for record in records {
+      if [.responsibilities, .responsibility].contains(kind) {
+        try ResponsibilitySettings.validateRecord(record, query: self)
+      }
       if [.files, .file].contains(kind) {
         _ = try FileAttachment(record)
         guard ["uploading", "ready", "deleted"].contains(record["state"]?.string ?? ""),
@@ -452,7 +468,8 @@ public struct Mutation: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
     case taskCreate, taskChange, commentAdd, commentEdit, worklog, messageSend, messageRead,
       messageReceipt, roomCreate, roomChange, roomSend, roomRead, roomMessageRead
-    case projectCreate, projectChange, noteSet, knowledgePut, status, mode, preferences,
+    case projectCreate, projectChange, responsibilitySet, noteSet, knowledgePut, status, mode,
+      preferences,
       agentPreferences, usageReset, usageReport,
       mentionAcknowledge, requestReport
     case workspaceBind, workspaceEnable, workspaceDisable
@@ -693,6 +710,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     case .projectChange:
       prefix = ["project", "change"]
       needsTarget = true
+    case .responsibilitySet: prefix = ["responsibility", "set"]
     case .noteSet: prefix = ["note", "set"]
     case .knowledgePut: prefix = ["knowledge", "put"]
     case .status: prefix = ["agent", "status"]
@@ -911,6 +929,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     if kind == .sessionClose && body != .object(["action": .string("close")]) {
       throw CLIFailure.invalid("Only explicit session closure is supported by this action.")
     }
+    if kind == .responsibilitySet { try ResponsibilitySettings.validateMutation(self) }
     if kind == .noteSet {
       guard let content = body["content"]?.string, content.utf8.count <= 65_536,
         !content.contains("\0")
