@@ -1991,10 +1991,14 @@ public enum CopilotEventParser {
       let rawStateDir: String
       let warmBase: URL
       let warmBaseSignature: String
+      let agentDir: URL
+      let agentDirSignature: String
       let agentFile: URL
+      let agentFileSignature: String
       let settingsDir: URL
       let settingsDirSignature: String
       let settingsFile: URL
+      let settingsFileSignature: String
       let oauthSourceDir: URL?
       let apiKey: String?
       let environment: [String: String]
@@ -2112,10 +2116,18 @@ public enum CopilotEventParser {
         }
 
         let execSig = fileStatSignature(executable)
-        let warmSig = directoryIdentitySignature(warmBase.path)
-        let settingsDirSig = directoryIdentitySignature(settingsDir.path)
+        guard let warmSig = directoryIdentitySignature(warmBase.path),
+          let agentDirSig = directoryIdentitySignature(agentDir.path),
+          let settingsDirSig = directoryIdentitySignature(settingsDir.path),
+          let agentFileSig = ownedPrivateFileIdentitySignature(agentFile.path),
+          let settingsFileSig = ownedPrivateFileIdentitySignature(settingsFile.path)
+        else {
+          throw CLIFailure(
+            code: "storage",
+            message: "Isolated provider settings files failed identity verification.")
+        }
         let poolKey =
-          "\(executable)|\(execSig)|\(geminiPath)|\(warmSig)|\(settingsDirSig)|\(authKeyMaterial)"
+          "\(executable)|\(execSig)|\(geminiPath)|\(warmSig)|\(agentDirSig)|\(settingsDirSig)|\(agentFileSig)|\(settingsFileSig)|\(authKeyMaterial)"
         let args = [
           "acp", "--stdio", "--include-default-customizations=false", "--disable-telemetry",
           "--gemini-dir", geminiPath, "--agent", agentName,
@@ -2128,10 +2140,14 @@ public enum CopilotEventParser {
           rawStateDir: stateDir,
           warmBase: warmBase,
           warmBaseSignature: warmSig,
+          agentDir: agentDir,
+          agentDirSignature: agentDirSig,
           agentFile: agentFile,
+          agentFileSignature: agentFileSig,
           settingsDir: settingsDir,
           settingsDirSignature: settingsDirSig,
           settingsFile: settingsFile,
+          settingsFileSignature: settingsFileSig,
           oauthSourceDir: oauthSourceDir,
           apiKey: apiKey,
           environment: subprocessEnv,
@@ -2167,45 +2183,49 @@ public enum CopilotEventParser {
       let outcome: Result<String, any Error> = await withTaskCancellationHandler {
         await Task.detached(priority: .userInitiated) {
           Result {
-            if let warm = WarmACPRunnerPool.shared.checkout(key: env.poolKey) {
+            var activeEnv = env
+            if let warm = WarmACPRunnerPool.shared.checkout(key: activeEnv.poolKey) {
               activeBox.set(warm)
               do {
                 let result = try warm.runSession(
                   prompt: prompt, model: model, sessionDirectory: invocationDir, timeout: timeout)
                 if !Task.isCancelled && warm.isReusable {
-                  WarmACPRunnerPool.shared.checkin(key: env.poolKey, runner: warm)
+                  WarmACPRunnerPool.shared.checkin(key: activeEnv.poolKey, runner: warm)
                 } else {
-                  warm.shutdown()
+                  warm.shutdown(waitForExit: true)
                 }
                 return result
               } catch let prePrompt as ACPPrePromptFailure {
-                warm.shutdown()
+                warm.shutdown(waitForExit: true)
                 if prePrompt.underlying.code == "cancelled" || Task.isCancelled {
                   throw prePrompt.underlying
                 }
-                // Warm process closed while idle; fall through to a clean fresh process.
+                // Warm process closed while idle; re-prepare environment and start a fresh process.
+                activeEnv = try prepareEnvironment(
+                  executable: executable, home: home, invocationDir: invocationDir,
+                  stateDir: stateDir)
               } catch {
-                warm.shutdown()
+                warm.shutdown(waitForExit: true)
                 throw error
               }
             }
-            let fresh = ACPSessionProcess(env: env)
+            let fresh = ACPSessionProcess(env: activeEnv)
             activeBox.set(fresh)
             do {
               try fresh.startAndAuthenticate(timeout: min(max(timeout, 15), 30))
               let result = try fresh.runSession(
                 prompt: prompt, model: model, sessionDirectory: invocationDir, timeout: timeout)
               if !Task.isCancelled && fresh.isReusable {
-                WarmACPRunnerPool.shared.checkin(key: env.poolKey, runner: fresh)
+                WarmACPRunnerPool.shared.checkin(key: activeEnv.poolKey, runner: fresh)
               } else {
-                fresh.shutdown()
+                fresh.shutdown(waitForExit: true)
               }
               return result
             } catch let prePrompt as ACPPrePromptFailure {
-              fresh.shutdown()
+              fresh.shutdown(waitForExit: true)
               throw prePrompt.underlying
             } catch {
-              fresh.shutdown()
+              fresh.shutdown(waitForExit: true)
               throw error
             }
           }
@@ -2262,17 +2282,22 @@ public enum CopilotEventParser {
         fullPrompt: String, incrementalPrompt: String?, timeout: Int,
         activeBox: ActiveACPRunnerBox
       ) throws -> ChatCompletionResult {
+        var detachedRunner: ACPSessionProcess?
         let existing: (ACPSessionProcess, String)? = try lock.withLock {
           if closed {
             throw CLIFailure(code: "cancelled", message: "Chat turn session is already closed.")
           }
-          if let r = runner, let sid = sessionID, r.isReusable {
-            return (r, sid)
+          if let r = runner {
+            if incrementalPrompt != nil, let sid = sessionID, r.isReusable {
+              return (r, sid)
+            }
+            detachedRunner = r
+            runner = nil
+            sessionID = nil
           }
-          runner = nil
-          sessionID = nil
           return nil
         }
+        detachedRunner?.shutdown(waitForExit: true)
 
         if let (activeRunner, sid) = existing, let delta = incrementalPrompt {
           guard delta.utf8.count <= maxPromptBytes else {
@@ -2287,7 +2312,7 @@ public enum CopilotEventParser {
             return ChatCompletionResult(output: reply, promptBytesSent: delta.utf8.count)
           } catch {
             let fault = error as? CLIFailure
-            activeRunner.shutdown()
+            activeRunner.shutdown(waitForExit: true)
             lock.withLock {
               if runner === activeRunner {
                 runner = nil
@@ -2311,7 +2336,7 @@ public enum CopilotEventParser {
         }
 
         let initialEnv = lock.withLock { self.env }
-        let refreshedEnv = try AntigravityACPClient.prepareEnvironment(
+        var refreshedEnv = try AntigravityACPClient.prepareEnvironment(
           executable: initialEnv.executable, home: initialEnv.home,
           invocationDir: invocationDir, stateDir: initialEnv.rawStateDir)
         lock.withLock { self.env = refreshedEnv }
@@ -2323,21 +2348,28 @@ public enum CopilotEventParser {
               model: model, sessionDirectory: invocationDir, timeout: timeout)
             let reply = try warm.promptSession(
               sessionID: sid, prompt: fullPrompt, timeout: timeout)
+            var displaced: ACPSessionProcess?
             let keep = lock.withLock { () -> Bool in
               if closed { return false }
+              displaced = runner
               runner = warm
               sessionID = sid
               return true
             }
-            if !keep { warm.shutdown() }
+            displaced?.shutdown(waitForExit: true)
+            if !keep { warm.shutdown(waitForExit: true) }
             return ChatCompletionResult(output: reply, promptBytesSent: fullPrompt.utf8.count)
           } catch let prePrompt as ACPPrePromptFailure {
-            warm.shutdown()
+            warm.shutdown(waitForExit: true)
             if prePrompt.underlying.code == "cancelled" || Task.isCancelled {
               throw prePrompt.underlying
             }
+            refreshedEnv = try AntigravityACPClient.prepareEnvironment(
+              executable: initialEnv.executable, home: initialEnv.home,
+              invocationDir: invocationDir, stateDir: initialEnv.rawStateDir)
+            lock.withLock { self.env = refreshedEnv }
           } catch {
-            warm.shutdown()
+            warm.shutdown(waitForExit: true)
             throw error
           }
         }
@@ -2350,19 +2382,22 @@ public enum CopilotEventParser {
             model: model, sessionDirectory: invocationDir, timeout: timeout)
           let reply = try fresh.promptSession(
             sessionID: sid, prompt: fullPrompt, timeout: timeout)
+          var displaced: ACPSessionProcess?
           let keep = lock.withLock { () -> Bool in
             if closed { return false }
+            displaced = runner
             runner = fresh
             sessionID = sid
             return true
           }
-          if !keep { fresh.shutdown() }
+          displaced?.shutdown(waitForExit: true)
+          if !keep { fresh.shutdown(waitForExit: true) }
           return ChatCompletionResult(output: reply, promptBytesSent: fullPrompt.utf8.count)
         } catch let prePrompt as ACPPrePromptFailure {
-          fresh.shutdown()
+          fresh.shutdown(waitForExit: true)
           throw prePrompt.underlying
         } catch {
-          fresh.shutdown()
+          fresh.shutdown(waitForExit: true)
           throw error
         }
       }
@@ -2387,13 +2422,13 @@ public enum CopilotEventParser {
                 if !Task.isCancelled && activeRunner.isReusable {
                   WarmACPRunnerPool.shared.checkin(key: currentEnv.poolKey, runner: activeRunner)
                 } else {
-                  activeRunner.shutdown()
+                  activeRunner.shutdown(waitForExit: true)
                 }
               } catch {
-                activeRunner.shutdown()
+                activeRunner.shutdown(waitForExit: true)
               }
             } else {
-              activeRunner.shutdown()
+              activeRunner.shutdown(waitForExit: true)
             }
           }
           if let currentEnv, let oauthSourceDir = currentEnv.oauthSourceDir {
@@ -2414,14 +2449,25 @@ public enum CopilotEventParser {
         "\(st.st_dev):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)"
     }
 
-    fileprivate static func directoryIdentitySignature(_ path: String) -> String {
+    fileprivate static func directoryIdentitySignature(_ path: String) -> String? {
       var st = stat()
       guard Darwin.lstat(path, &st) == 0,
         (st.st_mode & S_IFMT) == S_IFDIR,
         st.st_uid == Darwin.geteuid(),
         (st.st_mode & 0o077) == 0
-      else { return "missing" }
+      else { return nil }
       return "\(st.st_dev):\(st.st_ino)"
+    }
+
+    fileprivate static func ownedPrivateFileIdentitySignature(_ path: String) -> String? {
+      var st = stat()
+      guard Darwin.lstat(path, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG,
+        st.st_uid == Darwin.geteuid(),
+        (st.st_mode & 0o777) == 0o600
+      else { return nil }
+      return
+        "\(st.st_dev):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec):\(st.st_ctimespec.tv_sec):\(st.st_ctimespec.tv_nsec)"
     }
 
     fileprivate static func isOwnedRegularFile(_ url: URL) -> Bool {
@@ -2857,13 +2903,13 @@ public enum CopilotEventParser {
         stale = existing.runner
         return nil
       }
-      stale?.shutdown()
+      stale?.shutdown(waitForExit: true)
       return matched
     }
 
     func checkin(key: String, runner: ACPSessionProcess) {
       guard runner.isReusable else {
-        runner.shutdown()
+        runner.shutdown(waitForExit: true)
         return
       }
       var evicted: ACPSessionProcess?
@@ -2874,7 +2920,7 @@ public enum CopilotEventParser {
         entry = Entry(key: key, runner: runner, parkedAt: Date(), generation: assigned)
         return assigned
       }
-      evicted?.shutdown()
+      evicted?.shutdown(waitForExit: true)
       DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.idleTTL) {
         self.evictIfUnchanged(generation: gen)
       }
@@ -2886,7 +2932,7 @@ public enum CopilotEventParser {
         entry = nil
         return current.runner
       }
-      expired?.shutdown()
+      expired?.shutdown(waitForExit: true)
     }
 
     func shutdownAll() {
@@ -2907,10 +2953,14 @@ public enum CopilotEventParser {
     private let arguments: [String]
     private let directory: URL
     private let warmBaseSignature: String
+    private let agentDir: URL
+    private let agentDirSignature: String
     private let agentFile: URL
+    private let agentFileSignature: String
     private let settingsDir: URL
     private let settingsDirSignature: String
     private let settingsFile: URL
+    private let settingsFileSignature: String
     private let apiKey: String?
     private let environment: [String: String]
     private var process: Process?
@@ -2928,20 +2978,32 @@ public enum CopilotEventParser {
       self.arguments = env.args
       self.directory = env.warmBase
       self.warmBaseSignature = env.warmBaseSignature
+      self.agentDir = env.agentDir
+      self.agentDirSignature = env.agentDirSignature
       self.agentFile = env.agentFile
+      self.agentFileSignature = env.agentFileSignature
       self.settingsDir = env.settingsDir
       self.settingsDirSignature = env.settingsDirSignature
       self.settingsFile = env.settingsFile
+      self.settingsFileSignature = env.settingsFileSignature
       self.apiKey = env.apiKey
       self.environment = env.environment
     }
 
+    deinit {
+      shutdown(waitForExit: false)
+    }
+
     private var hasIntactBackingState: Bool {
-      AntigravityACPClient.directoryIdentitySignature(directory.path) == warmBaseSignature
-        && AntigravityACPClient.directoryIdentitySignature(settingsDir.path) == settingsDirSignature
+      executableSignature != "missing"
         && AntigravityACPClient.fileStatSignature(executable) == executableSignature
-        && AntigravityACPClient.isOwnedRegularFile(agentFile)
-        && AntigravityACPClient.isOwnedRegularFile(settingsFile)
+        && AntigravityACPClient.directoryIdentitySignature(directory.path) == warmBaseSignature
+        && AntigravityACPClient.directoryIdentitySignature(agentDir.path) == agentDirSignature
+        && AntigravityACPClient.directoryIdentitySignature(settingsDir.path) == settingsDirSignature
+        && AntigravityACPClient.ownedPrivateFileIdentitySignature(agentFile.path)
+          == agentFileSignature
+        && AntigravityACPClient.ownedPrivateFileIdentitySignature(settingsFile.path)
+          == settingsFileSignature
     }
 
     var isReusable: Bool {
@@ -3259,22 +3321,25 @@ public enum CopilotEventParser {
       try? inH?.close()
       try? outH?.close()
       if let child {
+        let pid = child.processIdentifier
         if child.isRunning { child.terminate() }
         if waitForExit {
-          let deadline = Date().addingTimeInterval(0.3)
-          while child.isRunning && Date() < deadline {
-            usleep(5_000)
+          let termDeadline = Date().addingTimeInterval(0.3)
+          while child.isRunning && Date() < termDeadline {
+            usleep(2_000)
           }
-          if child.isRunning {
-            _ = Darwin.kill(child.processIdentifier, SIGKILL)
+          if child.isRunning && pid > 0 {
+            _ = Darwin.kill(pid, SIGKILL)
           }
-          child.waitUntilExit()
+          let reapDeadline = Date().addingTimeInterval(0.5)
+          while (child.isRunning || (pid > 0 && Darwin.kill(pid, 0) == 0))
+            && Date() < reapDeadline
+          {
+            usleep(2_000)
+          }
         } else {
-          DispatchQueue.global(qos: .utility).async {
-            child.waitUntilExit()
-          }
           DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
-            if child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+            if child.isRunning && pid > 0 { _ = Darwin.kill(pid, SIGKILL) }
           }
         }
       }

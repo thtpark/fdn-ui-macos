@@ -994,6 +994,305 @@ final class FounderChatTests: XCTestCase {
       XCTAssertEqual(settingsStat.st_mode & 0o777, 0o600)
       XCTAssertNil(
         AntigravityACPClient.resolveAntigravityAPIKey(home: fakeHome, stateDir: customState))
+
+      // 8. Verify file-only replacement while parked and deletion between turn steps shut down the old child
+      // and recover with fresh startup + full prompt.
+      try await verifyParkedFileReplacementAndMidTurnDeletionLifecycle(
+        executable: managedAgy, home: fakeHome, stateDir: customState.path)
+    }
+
+    func testAntigravityParkedFileReplacementAndMidTurnSettingsDeletionCleanUpOldProcessAndRecoverWithFullPrompt()
+      async throws
+    {
+      let fakeHome = directory.appendingPathComponent("lifecycle-home", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: fakeHome, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let agyBin = directory.appendingPathComponent("fixture-lifecycle-agy")
+      try await verifyParkedFileReplacementAndMidTurnDeletionLifecycle(
+        executable: agyBin, home: fakeHome, stateDir: "")
+    }
+
+    private func parseReplyPID(_ rawOutput: String) throws -> pid_t {
+      let reply = try ChatStepEnvelope.parse(rawOutput).reply
+      for field in reply.split(separator: "|") where field.hasPrefix("pid=") {
+        if let value = Int32(field.dropFirst(4)), value > 0 {
+          return value
+        }
+      }
+      XCTFail("Missing pid=... in reply: \(reply)")
+      return -1
+    }
+
+    private func assertProcessRunning(
+      _ pid: pid_t, file: StaticString = #filePath, line: UInt = #line
+    ) {
+      errno = 0
+      let rc = Darwin.kill(pid, 0)
+      let capturedErrno = errno
+      XCTAssertEqual(
+        rc, 0, "Expected process \(pid) to be alive (errno=\(capturedErrno))",
+        file: file, line: line)
+    }
+
+    private func assertProcessExited(
+      _ pid: pid_t, file: StaticString = #filePath, line: UInt = #line
+    ) {
+      errno = 0
+      let rc = Darwin.kill(pid, 0)
+      let capturedErrno = errno
+      XCTAssertEqual(rc, -1, "Expected process \(pid) to have exited", file: file, line: line)
+      XCTAssertEqual(
+        capturedErrno, ESRCH, "Expected ESRCH for exited process \(pid)", file: file, line: line)
+    }
+
+    private func verifyParkedFileReplacementAndMidTurnDeletionLifecycle(
+      executable: URL, home: URL, stateDir: String
+    ) async throws {
+      AntigravityACPClient.shutdownWarmRunners()
+      let bootLog = home.appendingPathComponent("lifecycle-boot-events.log")
+      try? FileManager.default.removeItem(at: bootLog)
+      let lifecycleScript = """
+        #!/usr/bin/env python3
+        import json, os, pathlib, sys
+        args = sys.argv[1:]
+        gdir_root = pathlib.Path(args[args.index("--gemini-dir") + 1])
+        settings_path = gdir_root / "antigravity-cli/settings.json"
+        agent_path = gdir_root / "config/agents/fdn-founder-chat/agent.md"
+        assert settings_path.is_file(), "missing settings.json at startup"
+        assert agent_path.is_file(), "missing agent.md at startup"
+        assert (settings_path.stat().st_mode & 0o777) == 0o600
+        assert (agent_path.stat().st_mode & 0o777) == 0o600
+        settings_obj = json.loads(settings_path.read_text())
+        assert settings_obj.get("toolPermission") == "strict"
+        assert "excludeDefaultComponents: true" in agent_path.read_text()
+        boot_pid = os.getpid()
+        log_path = \(String(reflecting: bootLog.path))
+        with open(log_path, "a") as fp:
+            fp.write(f"boot:{boot_pid}\\n")
+        session_seq = 0
+        prompt_seq = 0
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            req = json.loads(raw)
+            mid = req["id"]
+            method = req["method"]
+            with open(log_path, "a") as fp:
+                fp.write(f"rpc:{boot_pid}:{method}\\n")
+            if method == "initialize":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}), flush=True)
+            elif method == "authenticate":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+            elif method == "session/new":
+                session_seq += 1
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": f"lc_sess_{session_seq}"}}), flush=True)
+            elif method == "session/prompt":
+                prompt_seq += 1
+                sid = req["params"]["sessionId"]
+                text = req["params"]["prompt"][0]["text"]
+                has_s1 = int("STEP1_ORIGIN_CONTEXT" in text)
+                has_s2 = int("STEP2_DELTA_OBSERVATION" in text)
+                has_s3 = int("STEP3_DELTA_OBSERVATION" in text)
+                has_s4 = int("STEP4_DELTA_OBSERVATION" in text)
+                meta = f"pid={boot_pid}|sid={sid}|pseq={prompt_seq}|len={len(text.encode('utf-8'))}|s1={has_s1}|s2={has_s2}|s3={has_s3}|s4={has_s4}"
+                txt = json.dumps({"reply": meta, "actions": [], "done": True})
+                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": txt}}}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}), flush=True)
+            elif method == "session/close":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}), flush=True)
+        """
+      try Data(lifecycleScript.utf8).write(to: executable)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+      // A. Boot and park initial runner pid1.
+      let invPark1 = home.appendingPathComponent("inv_lc_park_1", isDirectory: true)
+      let outPark1 = try await AntigravityACPClient.complete(
+        executable: executable.path, prompt: "Park initial runner", model: "",
+        home: home, invocationDir: invPark1, stateDir: stateDir, timeout: 15)
+      let pid1 = try parseReplyPID(outPark1)
+      assertProcessRunning(pid1)
+
+      let warmDirs = try FileManager.default.contentsOfDirectory(
+        at: home, includingPropertiesForKeys: nil
+      ).filter { $0.lastPathComponent.hasPrefix(".warm-acp-") }
+      XCTAssertEqual(warmDirs.count, 1)
+      let warmDir = warmDirs[0]
+      let settingsDir = warmDir.appendingPathComponent(
+        "antigravity-gemini/antigravity-cli", isDirectory: true)
+      let settingsFile = settingsDir.appendingPathComponent("settings.json")
+      let agentDir = warmDir.appendingPathComponent(
+        "antigravity-gemini/config/agents/fdn-founder-chat", isDirectory: true)
+      let agentFile = agentDir.appendingPathComponent("agent.md")
+
+      var warmDirStatBefore = stat()
+      var settingsDirStatBefore = stat()
+      var agentDirStatBefore = stat()
+      XCTAssertEqual(Darwin.lstat(warmDir.path, &warmDirStatBefore), 0)
+      XCTAssertEqual(Darwin.lstat(settingsDir.path, &settingsDirStatBefore), 0)
+      XCTAssertEqual(Darwin.lstat(agentDir.path, &agentDirStatBefore), 0)
+
+      // B1. File-only replacement of settings.json while parked (directories untouched).
+      let tmpSettings = settingsDir.appendingPathComponent(".replace-settings.json")
+      let tamperedBytes = Array("{\"agentMode\":\"tampered\"}".utf8)
+      let tmpSettingsFD = Darwin.open(
+        tmpSettings.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+      XCTAssertGreaterThanOrEqual(tmpSettingsFD, 0)
+      _ = tamperedBytes.withUnsafeBytes {
+        Darwin.write(tmpSettingsFD, $0.baseAddress!, $0.count)
+      }
+      Darwin.close(tmpSettingsFD)
+      XCTAssertEqual(Darwin.rename(tmpSettings.path, settingsFile.path), 0)
+
+      let invPark2 = home.appendingPathComponent("inv_lc_park_2", isDirectory: true)
+      let outPark2 = try await AntigravityACPClient.complete(
+        executable: executable.path, prompt: "After parked settings.json replacement", model: "",
+        home: home, invocationDir: invPark2, stateDir: stateDir, timeout: 15)
+      let pid2 = try parseReplyPID(outPark2)
+      assertProcessExited(pid1)
+      XCTAssertNotEqual(pid2, pid1)
+      assertProcessRunning(pid2)
+      XCTAssertTrue(outPark2.contains("sid=lc_sess_1|pseq=1"), outPark2)
+
+      var warmDirStatMid = stat()
+      var settingsDirStatMid = stat()
+      XCTAssertEqual(Darwin.lstat(warmDir.path, &warmDirStatMid), 0)
+      XCTAssertEqual(Darwin.lstat(settingsDir.path, &settingsDirStatMid), 0)
+      XCTAssertEqual(warmDirStatMid.st_ino, warmDirStatBefore.st_ino)
+      XCTAssertEqual(settingsDirStatMid.st_ino, settingsDirStatBefore.st_ino)
+
+      // B2. File-only replacement of agent.md with identical valid bytes and 0600 mode while parked
+      // (prepareEnvironment does not rewrite agent.md, proving file-identity mismatch invalidates pid2).
+      let intactAgentBytes = try XCTUnwrap(FileManager.default.contents(atPath: agentFile.path))
+      let tmpAgent = agentDir.appendingPathComponent(".replace-agent.md")
+      let tmpAgentFD = Darwin.open(tmpAgent.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+      XCTAssertGreaterThanOrEqual(tmpAgentFD, 0)
+      _ = intactAgentBytes.withUnsafeBytes {
+        Darwin.write(tmpAgentFD, $0.baseAddress!, $0.count)
+      }
+      Darwin.close(tmpAgentFD)
+      XCTAssertEqual(Darwin.rename(tmpAgent.path, agentFile.path), 0)
+
+      let invPark3 = home.appendingPathComponent("inv_lc_park_3", isDirectory: true)
+      let outPark3 = try await AntigravityACPClient.complete(
+        executable: executable.path, prompt: "After parked identical agent.md replacement",
+        model: "", home: home, invocationDir: invPark3, stateDir: stateDir, timeout: 15)
+      let pid3 = try parseReplyPID(outPark3)
+      assertProcessExited(pid2)
+      XCTAssertNotEqual(pid3, pid2)
+      assertProcessRunning(pid3)
+      XCTAssertTrue(outPark3.contains("sid=lc_sess_1|pseq=1"), outPark3)
+
+      var agentDirStatAfter = stat()
+      XCTAssertEqual(Darwin.lstat(agentDir.path, &agentDirStatAfter), 0)
+      XCTAssertEqual(agentDirStatAfter.st_ino, agentDirStatBefore.st_ino)
+
+      // B3. File-only deletion of settings.json while parked (directories untouched; prepareEnvironment recreates settings.json before checkout).
+      try FileManager.default.removeItem(at: settingsFile)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: settingsFile.path))
+      let invPark4 = home.appendingPathComponent("inv_lc_park_4", isDirectory: true)
+      let outPark4 = try await AntigravityACPClient.complete(
+        executable: executable.path, prompt: "After parked settings.json deletion",
+        model: "", home: home, invocationDir: invPark4, stateDir: stateDir, timeout: 15)
+      let pid4 = try parseReplyPID(outPark4)
+      assertProcessExited(pid3)
+      XCTAssertNotEqual(pid4, pid3)
+      assertProcessRunning(pid4)
+      XCTAssertTrue(outPark4.contains("sid=lc_sess_1|pseq=1"), outPark4)
+      var settingsDirStatAfterDelete = stat()
+      XCTAssertEqual(Darwin.lstat(settingsDir.path, &settingsDirStatAfterDelete), 0)
+      XCTAssertEqual(settingsDirStatAfterDelete.st_ino, settingsDirStatBefore.st_ino)
+
+      // C. Open a multi-step turn session, delete settings.json between Step 1 and Step 2,
+      // and assert old live child exit, fresh startup, and full-prompt recovery before close().
+      let invTurn = home.appendingPathComponent("inv_lc_turn", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: invTurn, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let turnSession = try AntigravityACPClient.openTurnSession(
+        executable: executable.path, model: "", home: home, invocationDir: invTurn,
+        stateDir: stateDir, ownsInvocationDir: true)
+
+      let step1Full = "STEP1_ORIGIN_CONTEXT_" + String(repeating: "CTX_", count: 120)
+      let turnRes1 = try await turnSession.send(
+        fullPrompt: step1Full, incrementalPrompt: nil, timeout: 15)
+      let turnPid1 = try parseReplyPID(turnRes1.output)
+      XCTAssertEqual(turnPid1, pid4, "Expected Step 1 to reuse intact parked pid4")
+      XCTAssertEqual(turnRes1.promptBytesSent, step1Full.utf8.count)
+      XCTAssertTrue(turnRes1.output.contains("s1=1|s2=0|s3=0|s4=0"), turnRes1.output)
+      assertProcessRunning(turnPid1)
+
+      // Delete settings.json mid-turn while turnPid1 is still live and attached to turnSession.
+      try FileManager.default.removeItem(at: settingsFile)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: settingsFile.path))
+      assertProcessRunning(turnPid1)
+
+      let step2Delta = "STEP2_DELTA_OBSERVATION_{\"step\":1}"
+      let step2Full = step1Full + "\n" + step2Delta
+      let turnRes2 = try await turnSession.send(
+        fullPrompt: step2Full, incrementalPrompt: step2Delta, timeout: 15)
+      let turnPid2 = try parseReplyPID(turnRes2.output)
+
+      // Old live child must already have been detached and shut down before turnSession.close().
+      assertProcessExited(turnPid1)
+      XCTAssertNotEqual(turnPid2, turnPid1)
+      assertProcessRunning(turnPid2)
+      XCTAssertEqual(turnRes2.promptBytesSent, step2Full.utf8.count)
+      XCTAssertTrue(turnRes2.output.contains("sid=lc_sess_1|pseq=1"), turnRes2.output)
+      XCTAssertTrue(turnRes2.output.contains("s1=1|s2=1|s3=0|s4=0"), turnRes2.output)
+
+      var restoredSettingsStat = stat()
+      XCTAssertEqual(Darwin.lstat(settingsFile.path, &restoredSettingsStat), 0)
+      XCTAssertEqual(restoredSettingsStat.st_mode & 0o777, 0o600)
+
+      // Step 3 with intact files resumes incremental delta prompting on recovered turnPid2.
+      let step3Delta = "STEP3_DELTA_OBSERVATION_{\"step\":2}"
+      let step3Full = step2Full + "\n" + step3Delta
+      let turnRes3 = try await turnSession.send(
+        fullPrompt: step3Full, incrementalPrompt: step3Delta, timeout: 15)
+      let turnPid3 = try parseReplyPID(turnRes3.output)
+      XCTAssertEqual(turnPid3, turnPid2)
+      XCTAssertEqual(turnRes3.promptBytesSent, step3Delta.utf8.count)
+      XCTAssertTrue(turnRes3.output.contains("sid=lc_sess_1|pseq=2"), turnRes3.output)
+      XCTAssertTrue(turnRes3.output.contains("s1=0|s2=0|s3=1|s4=0"), turnRes3.output)
+
+      // Replace agent.md mid-turn with identical valid bytes and verify turnPid2 is shut down and full prompt recovers.
+      let tmpTurnAgent = agentDir.appendingPathComponent(".replace-turn-agent.md")
+      let tmpTurnAgentFD = Darwin.open(
+        tmpTurnAgent.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+      XCTAssertGreaterThanOrEqual(tmpTurnAgentFD, 0)
+      _ = intactAgentBytes.withUnsafeBytes {
+        Darwin.write(tmpTurnAgentFD, $0.baseAddress!, $0.count)
+      }
+      Darwin.close(tmpTurnAgentFD)
+      XCTAssertEqual(Darwin.rename(tmpTurnAgent.path, agentFile.path), 0)
+      assertProcessRunning(turnPid2)
+
+      let step4Delta = "STEP4_DELTA_OBSERVATION_{\"step\":3}"
+      let step4Full = step3Full + "\n" + step4Delta
+      let turnRes4 = try await turnSession.send(
+        fullPrompt: step4Full, incrementalPrompt: step4Delta, timeout: 15)
+      let turnPid4 = try parseReplyPID(turnRes4.output)
+      assertProcessExited(turnPid2)
+      XCTAssertNotEqual(turnPid4, turnPid2)
+      assertProcessRunning(turnPid4)
+      XCTAssertEqual(turnRes4.promptBytesSent, step4Full.utf8.count)
+      XCTAssertTrue(turnRes4.output.contains("sid=lc_sess_1|pseq=1"), turnRes4.output)
+      XCTAssertTrue(turnRes4.output.contains("s1=1|s2=1|s3=1|s4=1"), turnRes4.output)
+
+      await turnSession.close()
+      assertProcessRunning(turnPid4)
+      AntigravityACPClient.shutdownWarmRunners()
+      assertProcessExited(turnPid4)
+
+      let bootLogData = try XCTUnwrap(FileManager.default.contents(atPath: bootLog.path))
+      let bootEntries = String(decoding: bootLogData, as: UTF8.self)
+        .split(whereSeparator: \.isNewline)
+        .filter { $0.hasPrefix("boot:") }
+      XCTAssertEqual(
+        bootEntries.count, 6,
+        "Expected 6 distinct ACP boots across parked and mid-turn file replacements/deletions: \(bootEntries)"
+      )
     }
   #endif
 
