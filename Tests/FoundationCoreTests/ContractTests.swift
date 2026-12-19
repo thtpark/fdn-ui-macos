@@ -76,6 +76,74 @@ final class ContractTests: XCTestCase {
     XCTAssertEqual(activity.map(\.timestamp), [0, 0])
   }
 
+  func testCommentEditedAtDetectsSameSecondLaterAndLegacyEditsWithoutTouchingWorklogs() {
+    let base: Int64 = 1_700_000_000
+    let sameSecondRev2: JSONValue = .object([
+      "id": .string("comment_same_second"), "kind": .string("comment"),
+      "created_at": .integer(base), "updated_at": .integer(base), "revision": .integer(2),
+    ])
+    XCTAssertEqual(TaskPresentation.commentEditedAt(sameSecondRev2), base)
+
+    let sameSecondMissingUpdated: JSONValue = .object([
+      "id": .string("comment_rev2_no_updated"), "kind": .string("comment"),
+      "created_at": .integer(base), "revision": .integer(2),
+    ])
+    XCTAssertEqual(TaskPresentation.commentEditedAt(sameSecondMissingUpdated), base)
+
+    let uneditedRev1: JSONValue = .object([
+      "id": .string("comment_rev1"), "kind": .string("comment"),
+      "created_at": .integer(base), "updated_at": .integer(base), "revision": .integer(1),
+    ])
+    XCTAssertNil(TaskPresentation.commentEditedAt(uneditedRev1))
+
+    let uneditedRev1MissingCreated: JSONValue = .object([
+      "id": .string("comment_rev1_no_created"), "kind": .string("comment"),
+      "updated_at": .integer(base), "revision": .integer(1),
+    ])
+    XCTAssertNil(TaskPresentation.commentEditedAt(uneditedRev1MissingCreated))
+
+    let laterEdit: JSONValue = .object([
+      "id": .string("comment_later"), "kind": .string("comment"),
+      "created_at": .integer(base), "updated_at": .integer(base + 300), "revision": .integer(2),
+    ])
+    XCTAssertEqual(TaskPresentation.commentEditedAt(laterEdit), base + 300)
+
+    let legacyUnedited: JSONValue = .object([
+      "id": .string("comment_legacy_unedited"), "kind": .string("comment"),
+      "created_at": .integer(base), "updated_at": .integer(base),
+    ])
+    XCTAssertNil(TaskPresentation.commentEditedAt(legacyUnedited))
+
+    let legacyUneditedNoUpdated: JSONValue = .object([
+      "id": .string("comment_legacy_no_updated"), "kind": .string("comment"),
+      "created_at": .integer(base),
+    ])
+    XCTAssertNil(TaskPresentation.commentEditedAt(legacyUneditedNoUpdated))
+
+    let legacyLaterEdit: JSONValue = .object([
+      "id": .string("comment_legacy_edited"), "kind": .string("comment"),
+      "created_at": .integer(base), "updated_at": .integer(base + 120),
+    ])
+    XCTAssertEqual(TaskPresentation.commentEditedAt(legacyLaterEdit), base + 120)
+
+    for worklog: JSONValue in [
+      .object([
+        "id": .string("worklog_rev1"), "kind": .string("worklog"),
+        "created_at": .integer(base), "updated_at": .integer(base), "revision": .integer(1),
+      ]),
+      .object([
+        "id": .string("worklog_rev2"), "kind": .string("worklog"),
+        "created_at": .integer(base), "updated_at": .integer(base), "revision": .integer(2),
+      ]),
+      .object([
+        "id": .string("worklog_later"), "kind": .string("worklog"),
+        "created_at": .integer(base), "updated_at": .integer(base + 60),
+      ]),
+    ] {
+      XCTAssertNil(TaskPresentation.commentEditedAt(worklog))
+    }
+  }
+
   func testTaskFiltersUseExplicitAssigneeAndPreserveBackendArguments() throws {
     var filters = TaskFilters()
     filters.project = "project_fixture"

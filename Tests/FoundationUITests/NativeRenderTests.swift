@@ -462,6 +462,134 @@ final class NativeRenderTests: XCTestCase {
     }
   }
 
+  func testTaskDiscussionAndActivityTimelineRenderEditedLabelsWithoutChangingRepliesOrWorklogs()
+    async throws
+  {
+    let model = AppModel(preview: true)
+    let id = "task_comment_edit_render"
+    let task: JSONValue = .object(["id": .string(id)])
+    let now = Int64(Date().timeIntervalSince1970)
+
+    let sameSecondRoot: JSONValue = .object([
+      "id": .string("comment_same_sec"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.mira), "body": .string("Rapid same-second root edit."),
+      "created_at": .integer(now - 300), "updated_at": .integer(now - 300),
+      "revision": .integer(2), "generation": .integer(2),
+    ])
+    let unchangedReply: JSONValue = .object([
+      "id": .string("comment_rev1_reply"), "task_id": .string(id), "kind": .string("comment"),
+      "parent_id": .string("comment_same_sec"), "author_id": .string(PreviewIDs.atlas),
+      "body": .string("Unchanged revision one reply."),
+      "created_at": .integer(now - 240), "updated_at": .integer(now - 240),
+      "revision": .integer(1), "generation": .integer(1),
+    ])
+    let laterReply: JSONValue = .object([
+      "id": .string("comment_later_reply"), "task_id": .string(id), "kind": .string("comment"),
+      "parent_id": .string("comment_same_sec"), "author_id": .string(PreviewIDs.ember),
+      "body": .string("Later edited reply."),
+      "created_at": .integer(now - 180), "updated_at": .integer(now - 60),
+      "revision": .integer(2), "generation": .integer(2),
+    ])
+    let legacyEdited: JSONValue = .object([
+      "id": .string("comment_legacy_edited"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.atlas), "body": .string("Legacy edited root comment."),
+      "created_at": .integer(now - 500), "updated_at": .integer(now - 400),
+    ])
+    let legacyUnedited: JSONValue = .object([
+      "id": .string("comment_legacy_unedited"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.ember), "body": .string("Legacy unedited root comment."),
+      "created_at": .integer(now - 450), "updated_at": .integer(now - 450),
+    ])
+    let worklogEntry: JSONValue = .object([
+      "id": .string("worklog_unchanged"), "task_id": .string(id), "kind": .string("worklog"),
+      "author_id": .string(PreviewIDs.mira), "body": .string("Milestone worklog entry."),
+      "created_at": .integer(now - 120), "updated_at": .integer(now - 120),
+      "revision": .integer(1), "generation": .integer(1),
+    ])
+    model.resource(ReadQuery(.runs, id: id)).value = .array([])
+
+    func setDiscussion(_ items: [JSONValue]) {
+      model.resource(ReadQuery(.discussion, id: id)).value = .object(["items": .array(items)])
+    }
+
+    // 1. Revision 2 with equal timestamps shows Edited in both TaskDiscussionView and TaskActivityTimeline.
+    setDiscussion([sameSecondRoot])
+    let sameSecDiscussion = try await render(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-same-second-edit", width: 760, height: 700)
+    XCTAssertTrue(sameSecDiscussion.contains("Rapid same-second root edit"), sameSecDiscussion)
+    XCTAssertTrue(sameSecDiscussion.contains("Posted"), sameSecDiscussion)
+    XCTAssertTrue(sameSecDiscussion.contains("Edited"), sameSecDiscussion)
+
+    let sameSecTimeline = try await render(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.comments), actionsEnabled: false
+      ).padding(20), name: "timeline-same-second-edit", width: 760, height: 700)
+    XCTAssertTrue(sameSecTimeline.contains("Rapid same-second root edit"), sameSecTimeline)
+    XCTAssertTrue(sameSecTimeline.contains("Comment"), sameSecTimeline)
+    XCTAssertTrue(sameSecTimeline.contains("Edited"), sameSecTimeline)
+
+    // 2. Revision 1 unchanged, legacy unedited, and worklogs never show Edited.
+    let unchangedRoot: JSONValue = .object([
+      "id": .string("comment_rev1_root"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.atlas), "body": .string("Unchanged revision one root."),
+      "created_at": .integer(now - 240), "updated_at": .integer(now - 240),
+      "revision": .integer(1), "generation": .integer(1),
+    ])
+    setDiscussion([unchangedRoot, legacyUnedited, worklogEntry])
+    let uneditedDiscussion = try await render(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-unedited-comments", width: 760, height: 900)
+    XCTAssertTrue(uneditedDiscussion.contains("Unchanged revision one root"), uneditedDiscussion)
+    XCTAssertTrue(uneditedDiscussion.contains("Legacy unedited root comment"), uneditedDiscussion)
+    XCTAssertFalse(uneditedDiscussion.contains("Edited"), uneditedDiscussion)
+    XCTAssertFalse(uneditedDiscussion.contains("Milestone worklog entry"), uneditedDiscussion)
+
+    let worklogDiscussion = try await render(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: true).padding(20),
+      name: "discussion-worklogs-labels", width: 760, height: 700)
+    XCTAssertTrue(worklogDiscussion.contains("Milestone worklog entry"), worklogDiscussion)
+    XCTAssertTrue(worklogDiscussion.contains("Recorded"), worklogDiscussion)
+    XCTAssertFalse(worklogDiscussion.contains("Edited"), worklogDiscussion)
+    XCTAssertFalse(worklogDiscussion.contains("Posted"), worklogDiscussion)
+
+    let uneditedTimeline = try await render(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.all), actionsEnabled: false
+      ).padding(20), name: "timeline-unedited-and-worklog", width: 760, height: 950)
+    XCTAssertTrue(uneditedTimeline.contains("Unchanged revision one root"), uneditedTimeline)
+    XCTAssertTrue(uneditedTimeline.contains("Legacy unedited root comment"), uneditedTimeline)
+    XCTAssertTrue(uneditedTimeline.contains("Milestone worklog entry"), uneditedTimeline)
+    XCTAssertTrue(uneditedTimeline.contains("Worklog"), uneditedTimeline)
+    XCTAssertFalse(uneditedTimeline.contains("Edited"), uneditedTimeline)
+
+    // 3. Later edits and legacy missing-revision edits show Edited, preserving reply grouping.
+    for (label, item) in [("later", laterReply), ("legacy", legacyEdited)] {
+      setDiscussion(label == "later" ? [sameSecondRoot, item] : [item])
+      let timelineText = try await render(
+        TaskActivityTimeline(
+          model: model, taskID: id, task: task, filter: .constant(.comments), actionsEnabled: false
+        ).padding(20), name: "timeline-\(label)-edit", width: 760, height: 800)
+      XCTAssertTrue(timelineText.contains("Edited"), timelineText)
+      if label == "later" {
+        XCTAssertTrue(timelineText.contains("Reply context"), timelineText)
+      }
+    }
+
+    setDiscussion([sameSecondRoot, unchangedReply, laterReply, worklogEntry])
+    let groupedDiscussion = try await render(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-grouped-replies", width: 760, height: 950)
+    XCTAssertTrue(groupedDiscussion.contains("1 threads / 3 comments loaded"), groupedDiscussion)
+    XCTAssertTrue(groupedDiscussion.contains("Original comment"), groupedDiscussion)
+    XCTAssertTrue(groupedDiscussion.contains("Replies"), groupedDiscussion)
+    XCTAssertTrue(groupedDiscussion.contains("3 comments loaded"), groupedDiscussion)
+    XCTAssertTrue(groupedDiscussion.contains("Rapid same-second root edit"), groupedDiscussion)
+    XCTAssertTrue(groupedDiscussion.contains("Unchanged revision one reply"), groupedDiscussion)
+    XCTAssertTrue(groupedDiscussion.contains("Later edited reply"), groupedDiscussion)
+    XCTAssertFalse(groupedDiscussion.contains("Milestone worklog entry"), groupedDiscussion)
+  }
+
   func testNativeEmptyAndErrorScreensDoNotConfuseFailureWithEmptyData() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "FoundationStateRender-\(UUID().uuidString)")
