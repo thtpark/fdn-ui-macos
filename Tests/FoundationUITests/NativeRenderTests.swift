@@ -830,6 +830,44 @@ final class NativeRenderTests: XCTestCase {
     window.contentView = nil
   }
 
+  // PNG size varies with compression and embedded color profiles. Check the pixels
+  // for contrast against the corner instead, including on sparse, text-only screens.
+  private func hasVisibleContent(_ image: NSBitmapImageRep) throws -> Bool {
+    func brightness(x: Int, y: Int) throws -> CGFloat {
+      let color = try XCTUnwrap(image.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray))
+      return 0.5 + (color.whiteComponent - 0.5) * color.alphaComponent
+    }
+    let background = try brightness(x: 0, y: 0)
+    var contrastingSamples = 0
+    for y in stride(from: 0, to: image.pixelsHigh, by: 4) {
+      for x in stride(from: 0, to: image.pixelsWide, by: 4) {
+        if abs(try brightness(x: x, y: y) - background) > 0.2 {
+          contrastingSamples += 1
+          if contrastingSamples == 4 { return true }
+        }
+      }
+    }
+    return false
+  }
+
+  func testSnapshotCheckDistinguishesSparseContentFromBlankPixels() throws {
+    let image = try XCTUnwrap(
+      NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8,
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+        bytesPerRow: 0, bitsPerPixel: 0))
+    let white = NSColor(deviceRed: 1, green: 1, blue: 1, alpha: 1)
+    let black = NSColor(deviceRed: 0, green: 0, blue: 0, alpha: 1)
+    for y in 0..<32 {
+      for x in 0..<32 { image.setColor(white, atX: x, y: y) }
+    }
+    XCTAssertFalse(try hasVisibleContent(image))
+    for y in 8..<16 {
+      for x in 8..<16 { image.setColor(black, atX: x, y: y) }
+    }
+    XCTAssertTrue(try hasVisibleContent(image))
+  }
+
   @discardableResult
   private func save<V: View>(_ host: NSHostingView<V>, name: String) throws -> NSBitmapImageRep {
     let image = try captureRetinaBitmap(host)
@@ -854,7 +892,8 @@ final class NativeRenderTests: XCTestCase {
         brightTextPixels, 20, "The dark sidebar identity text must remain readable.")
     }
     let bytes = try XCTUnwrap(image.representation(using: .png, properties: [:]))
-    XCTAssertGreaterThan(bytes.count, 10_000, "The \(name) native screen must render real content.")
+    XCTAssertTrue(
+      try hasVisibleContent(image), "The \(name) native screen must render real content.")
     if let path = ProcessInfo.processInfo.environment["FOUNDATION_UI_SNAPSHOT_DIR"] {
       let output = URL(fileURLWithPath: path, isDirectory: true)
       try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -969,8 +1008,9 @@ final class NativeRenderTests: XCTestCase {
       let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
       host.cacheDisplay(in: host.bounds, to: image)
       let bytes = try XCTUnwrap(image.representation(using: .png, properties: [:]))
-      XCTAssertGreaterThan(
-        bytes.count, 10_000, "The \(section.title) native view should render real content.")
+      XCTAssertTrue(
+        try hasVisibleContent(image), "The \(section.title) native view should render real content."
+      )
       if let output {
         try bytes.write(to: output.appendingPathComponent("\(section.rawValue).png"))
       }
