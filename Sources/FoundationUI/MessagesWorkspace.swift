@@ -1670,9 +1670,9 @@ private struct InboxMessageDetailPane: View {
           } else {
             OrdinaryInboxDeliveryCard(model: model, message: message)
               .accessibilityIdentifier("ordinary-inbox-detail-card")
-          }
 
-          actionRow
+            actionRow
+          }
         }
         .padding(22)
       }
@@ -1725,7 +1725,8 @@ private struct InboxMessageDetailPane: View {
         }
       }
       Spacer()
-      if unread,
+      if !isProtected,
+        unread,
         let id = message.id,
         message["recipient_id"]?.string == model.actor?.id
       {
@@ -1767,10 +1768,9 @@ private struct InboxMessageDetailPane: View {
 
   @ViewBuilder
   private var actionRow: some View {
-    if let id = message.id {
+    if !isProtected, let id = message.id {
       HStack(spacing: 10) {
-        if !isProtected,
-          MessageConversation.otherParty(message, actorID: model.actor?.id) != nil,
+        if MessageConversation.otherParty(message, actorID: model.actor?.id) != nil,
           ["direct", "request", "request-update"].contains(message["kind"]?.string ?? "")
         {
           ManualButton(

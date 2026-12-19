@@ -209,7 +209,8 @@ private actor InboxDeliveryFixtureCLI: AgentCLI {
       if var arr = base.data.array, let first = arr.first {
         // Duplicate the first room to verify room list & unread count deduplication.
         arr.append(first)
-        return CLIResponse(data: .array(arr), operationID: base.operationID, warnings: base.warnings)
+        return CLIResponse(
+          data: .array(arr), operationID: base.operationID, warnings: base.warnings)
       }
       return base
     default:
@@ -423,7 +424,8 @@ final class MessengerTests: XCTestCase {
     await app.shutdown()
   }
 
-  func testMessagesDisplaysTwoServiceAlertsHumanAnnouncementAndAIRequestOnceWithReadReconnectRoomDeduplicationAndUnchangedProtectedControls()
+  func
+    testMessagesDisplaysTwoServiceAlertsHumanAnnouncementAndAIRequestOnceWithReadReconnectRoomDeduplicationAndUnchangedProtectedControls()
     async throws
   {
     let fixture = InboxDeliveryFixtureCLI()
@@ -519,8 +521,14 @@ final class MessengerTests: XCTestCase {
       try await Task.sleep(for: .milliseconds(20))
     }
 
+    XCTAssertTrue(requestDetailOCR.contains("Reply"), requestDetailOCR)
     XCTAssertTrue(requestDetailOCR.contains("Report request state"), requestDetailOCR)
+    XCTAssertTrue(requestDetailOCR.contains("Project room"), requestDetailOCR)
+    XCTAssertTrue(requestDetailOCR.contains("1:1 chat"), requestDetailOCR)
     XCTAssertTrue(requestDetailOCR.contains("queued"), requestDetailOCR)
+    XCTAssertFalse(
+      requestDetailOCR.contains("Handle"),
+      "Operational requests must use Report request state instead of Handle / defer.")
     XCTAssertFalse(
       requestDetailOCR.contains("Open screen session"),
       "Ordinary AI request must not render protected screen-session handoff controls.")
@@ -564,6 +572,10 @@ final class MessengerTests: XCTestCase {
     XCTAssertTrue(announcementOCR.contains("Announcement"), announcementOCR)
     XCTAssertTrue(announcementOCR.contains("scope: project"), announcementOCR)
     XCTAssertTrue(announcementOCR.contains("Project room"), announcementOCR)
+    XCTAssertTrue(announcementOCR.contains("Reply"), announcementOCR)
+    XCTAssertTrue(announcementOCR.contains("Handle"), announcementOCR)
+    XCTAssertTrue(announcementOCR.contains("defer"), announcementOCR)
+    XCTAssertFalse(announcementOCR.contains("Report request state"), announcementOCR)
     XCTAssertFalse(
       announcementOCR.contains("Help Ember"),
       "Human project announcement must not render protected agent-help controls.")
@@ -572,7 +584,8 @@ final class MessengerTests: XCTestCase {
     XCTAssertEqual(app.inboxPartition().unreadProtectedCount, 2)
     XCTAssertEqual(app.totalUnreadInboxMessages(), 2)
 
-    // 5. Select the session service alert: verify protected controls remain completely unchanged.
+    // 5. Select the session service alert (protected fixture #1): verify existing help controls remain
+    //    and NO ordinary receipt, reply, request-report, or room/read controls appear.
     app.selectedMessageID = InboxDeliveryFixtureCLI.serviceSessionAlertID
     await app.load(ReadQuery(.message, id: InboxDeliveryFixtureCLI.serviceSessionAlertID))
     let protectedOCR = try await renderMessagesWindow(model: app)
@@ -594,6 +607,21 @@ final class MessengerTests: XCTestCase {
     XCTAssertTrue(
       protectedOCR.contains("Help Atlas"),
       "Protected service alert from a worker must keep its Founder Help menu: \(protectedOCR)")
+    for forbiddenOrdinaryControl in [
+      "Handle / defer",
+      "Handle",
+      "defer",
+      "Reply",
+      "Report request state",
+      "Mark read",
+      "Project room",
+      "1:1 chat",
+    ] {
+      XCTAssertFalse(
+        protectedOCR.contains(forbiddenOrdinaryControl),
+        "Protected session alert must not render ordinary control '\(forbiddenOrdinaryControl)': \(protectedOCR)"
+      )
+    }
 
     let sessionAlertRecord = try XCTUnwrap(
       app.inboxPartition().protectedAlerts.first {
@@ -660,16 +688,75 @@ final class MessengerTests: XCTestCase {
     await app.shutdown()
 
     // 7. Cold relaunch with a fresh AppModel against the same fixture transport preserves exact unread
-    //    and pending states, and jumping from an inbox delivery to a direct or project room reuses the
-    //    canonical room without creating duplicates or leaving a stale inbox selection.
+    //    and pending states, verifies the second service alert (kind: "direct", origin: "service")
+    //    retains only its existing Help control with zero ordinary receipt/reply/request-report actions,
+    //    and confirms room navigation reuses canonical rooms without duplicates or stale inbox selection.
     let (relaunched, relaunchedDir) = makeModel(client: fixture)
     defer { try? FileManager.default.removeItem(at: relaunchedDir) }
     await relaunched.connect()
+    relaunched.section = .messages
     XCTAssertEqual(relaunched.inboxPartition().protectedAlerts.count, 2)
     XCTAssertEqual(relaunched.inboxPartition().ordinaryDeliveries.count, 2)
     XCTAssertEqual(relaunched.totalUnreadInboxMessages(), 1)
     XCTAssertEqual(relaunched.totalUnreadRoomMessages(), 0)
     XCTAssertEqual(relaunched.totalUnreadMessages(), 1)
+
+    // 8. Select the direct file-receipt service alert (protected fixture #2): verify Help Ember remains,
+    //    no fabricated screen-session button appears, no ordinary receipt/reply/request-report controls
+    //    appear, and unread count decrements to 0 after visible display.
+    relaunched.selectedRoomID = nil
+    relaunched.selectedMessageID = InboxDeliveryFixtureCLI.serviceDirectAlertID
+    await relaunched.load(ReadQuery(.message, id: InboxDeliveryFixtureCLI.serviceDirectAlertID))
+    let directProtectedOCR = try await renderMessagesWindow(model: relaunched)
+    for _ in 0..<80 {
+      if !relaunched.writing,
+        relaunched.proposals.contains(where: {
+          $0.mutation.kind == .messageRead
+            && $0.mutation.target == InboxDeliveryFixtureCLI.serviceDirectAlertID
+            && $0.state == .accepted
+        })
+      {
+        break
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+
+    XCTAssertTrue(
+      directProtectedOCR.contains("BravoReceiptCheck"),
+      "Second service alert body must render in detail pane: \(directProtectedOCR)")
+    XCTAssertTrue(
+      directProtectedOCR.contains("Help Ember"),
+      "Direct service alert from Ember must retain its existing Help Ember menu: \(directProtectedOCR)"
+    )
+    XCTAssertFalse(
+      directProtectedOCR.contains("Open screen session"),
+      "Service receipt alert without a help session payload must not fabricate a screen session button."
+    )
+    for forbiddenOrdinaryControl in [
+      "Handle / defer",
+      "Handle",
+      "defer",
+      "Reply",
+      "Report request state",
+      "Mark read",
+      "Project room",
+      "1:1 chat",
+    ] {
+      XCTAssertFalse(
+        directProtectedOCR.contains(forbiddenOrdinaryControl),
+        "Protected direct service alert must not render ordinary control '\(forbiddenOrdinaryControl)': \(directProtectedOCR)"
+      )
+    }
+
+    XCTAssertEqual(relaunched.inboxPartition().unreadProtectedCount, 0)
+    XCTAssertEqual(relaunched.inboxPartition().unreadOrdinaryCount, 0)
+    XCTAssertEqual(relaunched.totalUnreadInboxMessages(), 0)
+    XCTAssertEqual(relaunched.totalUnreadMessages(), 0)
+
+    let rawSessionAlert = await fixture.message(InboxDeliveryFixtureCLI.serviceSessionAlertID)
+    let rawDirectAlert = await fixture.message(InboxDeliveryFixtureCLI.serviceDirectAlertID)
+    XCTAssertEqual(rawSessionAlert?["state"]?.string, "pending")
+    XCTAssertEqual(rawDirectAlert?["state"]?.string, "pending")
 
     relaunched.selectedMessageID = InboxDeliveryFixtureCLI.humanAnnouncementID
     relaunched.openProjectRoom(projectID: PreviewIDs.project)
@@ -682,6 +769,10 @@ final class MessengerTests: XCTestCase {
     XCTAssertEqual(directRoom.id, PreviewIDs.atlasRoom)
     await relaunched.load(ReadQuery(.rooms))
     XCTAssertEqual(relaunched.rooms().count, 3)
+
+    let postRelaunchMutations = await fixture.recordedMutations.map(\.mutation.kind)
+    XCTAssertFalse(postRelaunchMutations.contains(.requestReport))
+    XCTAssertFalse(postRelaunchMutations.contains(.messageReceipt))
 
     await relaunched.shutdown()
   }
