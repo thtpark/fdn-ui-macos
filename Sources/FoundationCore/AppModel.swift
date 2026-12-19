@@ -613,7 +613,9 @@ public final class AppModel {
       let response = try await request(actual, transport: client)
       guard session == attempt else { return }
       let value = response.data
-      if [.diagnostics, .operation].contains(query.kind) { try query.validate(value) }
+      if [.diagnostics, .operation, .taskRecurrence].contains(query.kind) {
+        try query.validate(value)
+      }
       if query.isPaged {
         if shouldReset { state.resetPages() }
         state.installPage(
@@ -1201,7 +1203,9 @@ public final class AppModel {
               }
             case .failure(let query, let failure):
               if let query {
-                self.resource(self.baseQuery(query)).failure = failure.localizedDescription
+                let state = self.resource(self.baseQuery(query))
+                state.failure = failure.localizedDescription
+                state.loading = false
               } else {
                 self.observingReady = false
                 self.watchError = failure.localizedDescription
@@ -1460,6 +1464,16 @@ public final class AppModel {
     return value
   }
   private func receiveObservation(_ query: ReadQuery, response: CLIResponse) {
+    if query.kind == .taskRecurrence {
+      do {
+        try query.validate(response.data)
+      } catch {
+        let state = resource(baseQuery(query))
+        state.failure = error.localizedDescription
+        state.loading = false
+        return
+      }
+    }
     if query.isPaged {
       let state = resource(baseQuery(query))
       state.installPage(
@@ -2230,7 +2244,7 @@ public final class AppModel {
     case .commentAdd, .commentEdit, .worklog:
       relatedKinds = [.discussion, .task, .taskHistory, .mentions]
     case .projectCreate, .projectChange:
-      relatedKinds = [.projects, .project]
+      relatedKinds = [.projects, .project, .taskRecurrence]
     case .noteSet:
       relatedKinds = [.note, .noteHistory, .noteContext]
     case .messageSend, .messageRead, .messageReceipt, .requestReport, .announcementSend:
@@ -2253,16 +2267,20 @@ public final class AppModel {
       relatedKinds = [.workspaces]
     case .cliCommand:
       relatedKinds = [
-        .tasks, .taskSummary, .task, .projects, .agents, .rooms, .room, .roomMessages, .note,
-        .files, .publications,
+        .tasks, .taskSummary, .task, .taskRecurrence, .taskOccurrences, .projects, .agents, .rooms,
+        .room, .roomMessages, .note, .files, .publications,
       ]
     default:
       relatedKinds = []
     }
     let alreadyRefreshed = Set(activeQueries)
     let candidates = resources.keys.filter { query in
-      query.cursor.isEmpty && relatedKinds.contains(query.kind) && !alreadyRefreshed.contains(query)
-        && resources[query]?.value != nil
+      guard query.cursor.isEmpty, relatedKinds.contains(query.kind),
+        !alreadyRefreshed.contains(query)
+      else { return false }
+      let existing = resources[query]
+      return existing?.value != nil || existing?.failure != nil
+        || additionalQueries[query, default: 0] > 0
     }
     for query in candidates {
       await load(query)
