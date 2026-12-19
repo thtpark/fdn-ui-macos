@@ -123,6 +123,47 @@ final class ThreadingTests: XCTestCase {
     XCTAssertEqual(discussion.threads.first?.loadedCount, 1)
   }
 
+  func testSameSecondAndLaterCommentEditsPreserveReplyGroupingAndSeparateWorklogs() {
+    let rootSameSecond: JSONValue = .object([
+      "id": .string("root_same_sec"), "task_id": .string(PreviewIDs.task),
+      "kind": .string("comment"), "author_id": .string(PreviewIDs.mira),
+      "body": .string("Rapidly edited root"), "created_at": .integer(100),
+      "updated_at": .integer(100), "revision": .integer(2), "generation": .integer(2),
+    ])
+    let replyUnedited = entry("reply_rev1", parent: "root_same_sec", time: 110)
+    let replyLaterEdit: JSONValue = .object([
+      "id": .string("reply_later"), "task_id": .string(PreviewIDs.task),
+      "kind": .string("comment"), "parent_id": .string("root_same_sec"),
+      "author_id": .string(PreviewIDs.atlas), "body": .string("Later edited reply"),
+      "created_at": .integer(120), "updated_at": .integer(420), "revision": .integer(2),
+      "generation": .integer(2),
+    ])
+    let legacyRoot: JSONValue = .object([
+      "id": .string("legacy_root"), "task_id": .string(PreviewIDs.task),
+      "kind": .string("comment"), "author_id": .string(PreviewIDs.ember),
+      "body": .string("Legacy edited root without revision"),
+      "created_at": .integer(200), "updated_at": .integer(260),
+    ])
+    let log = entry("worklog_entry", kind: "worklog", time: 150)
+
+    let entries = [replyLaterEdit, log, legacyRoot, replyUnedited, rootSameSecond]
+    let discussion = TaskDiscussion(
+      taskID: PreviewIDs.task, entries: entries, ancestor: { _ in nil })
+    XCTAssertEqual(discussion.threads.map(\.id), ["root_same_sec", "legacy_root"])
+    XCTAssertEqual(discussion.threads[0].original, rootSameSecond)
+    XCTAssertEqual(
+      discussion.threads[0].replies.compactMap(\.id), ["reply_rev1", "reply_later"])
+    XCTAssertEqual(discussion.threads[1].original, legacyRoot)
+    XCTAssertTrue(discussion.threads[1].replies.isEmpty)
+    XCTAssertEqual(discussion.worklogs, [log])
+
+    XCTAssertEqual(TaskPresentation.commentEditedAt(rootSameSecond), 100)
+    XCTAssertNil(TaskPresentation.commentEditedAt(replyUnedited))
+    XCTAssertEqual(TaskPresentation.commentEditedAt(replyLaterEdit), 420)
+    XCTAssertEqual(TaskPresentation.commentEditedAt(legacyRoot), 260)
+    XCTAssertNil(TaskPresentation.commentEditedAt(log))
+  }
+
   func testExpandedPreviewHasDistinctTopicsAndSeparateCommentAndWorklogCollections() async throws {
     let preview = PreviewCLI()
     let messagePage = try await preview.query(ReadQuery(.messageHistory, folder: "all", limit: 200))
