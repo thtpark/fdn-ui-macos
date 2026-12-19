@@ -722,7 +722,15 @@ final class FounderChatViewTests: XCTestCase {
       InformationWorkspace(model: app, section: .providers), width: 1200, height: 860,
       highResolution: true)
     XCTAssertTrue(providersRendered.contains("providers on this Mac"), providersRendered)
-    XCTAssertTrue(providersRendered.contains("Configure GEMINI_API_KEY"), providersRendered)
+    // Check the exact shared label separately from Vision's reading of the
+    // disabled button. Its low-contrast ligature and capital I are ambiguous
+    // on the CI display. The rendered instructions also spell out the key.
+    XCTAssertEqual(LocalProviderTerminalRequest.geminiKeyButtonTitle, "Configure GEMINI_API_KEY...")
+    XCTAssertTrue(providersRendered.contains("GEMINI_API_KEY"), providersRendered)
+    XCTAssertNotNil(
+      providersRendered.range(
+        of: #"Con[ft]igure GEMINI_AP[IL|]_KEY"#, options: .regularExpression),
+      providersRendered)
 
     await app.shutdown()
   }

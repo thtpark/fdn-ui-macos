@@ -3,6 +3,8 @@ import FoundationCore
 import SwiftUI
 
 struct LocalProviderTerminalRequest: Identifiable, Equatable, Sendable {
+  static let geminiKeyButtonTitle = "Configure GEMINI_API_KEY..."
+
   enum Kind: Equatable, Sendable {
     case installOrUpdate(provider: String)
     case login(provider: String, flag: String?)
@@ -368,7 +370,7 @@ struct LocalProviderManagementCard: View {
           .disabled(model.preview)
           .accessibilityIdentifier("provider-install-antigravity")
 
-          Button("Configure GEMINI_API_KEY...") {
+          Button(LocalizedStringKey(LocalProviderTerminalRequest.geminiKeyButtonTitle)) {
             terminalRequest = LocalProviderTerminalRequest(
               kind: .login(provider: "antigravity", flag: "--gemini-api-key"))
           }
