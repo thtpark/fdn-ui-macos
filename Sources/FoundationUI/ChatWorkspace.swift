@@ -294,7 +294,7 @@ struct ChatWorkspace: View {
               }
               .buttonStyle(.borderedProminent)
             } else if selected.id == "antigravity" {
-              Button("Configure GEMINI_API_KEY...") {
+              Button(LocalizedStringKey(LocalProviderTerminalRequest.geminiKeyButtonTitle)) {
                 providerTerminalRequest = LocalProviderTerminalRequest(
                   kind: .login(provider: "antigravity", flag: "--gemini-api-key"))
               }

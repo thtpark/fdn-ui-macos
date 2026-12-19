@@ -64,7 +64,9 @@ private actor PermitPool {
     }
 
     public func query(_ query: ReadQuery) async throws -> CLIResponse {
-      let direct = [.additionStatus, .assistanceStatus, .sharingStatus].contains(query.kind)
+      let direct = [
+        .additionStatus, .assistanceStatus, .sharingStatus, .responsibility, .responsibilities,
+      ].contains(query.kind)
       let offline = [.version, .help, .guides, .guide].contains(query.kind)
       let started = await observer.started
       if !direct && (!offline || started) {

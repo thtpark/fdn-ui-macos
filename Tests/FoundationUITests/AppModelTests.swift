@@ -623,3 +623,66 @@ final class AppModelTests: XCTestCase {
     await app.shutdown()
   }
 }
+
+extension AppModelTests {
+  func testFounderCanCreateReassignPauseAndResumeWithFreshBasis() async throws {
+    let app = model()
+    await app.connect()
+    app.section = .agents
+    let all = ReadQuery(.responsibilities, limit: 25)
+    let atlas = ReadQuery(.responsibilities, assignee: PreviewIDs.atlas, limit: 25)
+    app.activeQueries = [all, atlas]
+    await app.refreshCurrent()
+    let original = try XCTUnwrap(app.resource(atlas).items.first)
+    let id = try XCTUnwrap(original.id)
+    let initial = EditorRequest(
+      .responsibilityCreate, basis: .object(["project_id": .string(PreviewIDs.project)]))
+    var create = EditorDraft(request: initial, actorID: PreviewIDs.mira)
+    create.title = "Assess outstanding reviews"
+    create.body = "Check the project for pending review requests."
+    create.assignee = PreviewIDs.ember
+    _ = try await app.perform(create.mutation(for: initial))
+    XCTAssertEqual(app.resource(all).items.count, 2)
+    let edit = EditorRequest(.responsibilityEdit, target: id, basis: original)
+    var change = EditorDraft(request: edit, actorID: PreviewIDs.mira)
+    change.assignee = PreviewIDs.ember
+    change.responsibility?.paused = true
+    let pause = try change.mutation(for: edit)
+    _ = try await app.perform(pause)
+    XCTAssertTrue(app.resource(atlas).items.isEmpty)
+    let current = try XCTUnwrap(app.resource(all).items.first { $0.id == id })
+    XCTAssertEqual(current["paused"], .bool(true))
+    XCTAssertEqual(current["history"], original["history"])
+    do {
+      _ = try await app.perform(pause)
+      XCTFail("A stale edit must stop before dispatch.")
+    } catch let failure as CLIFailure {
+      XCTAssertEqual(failure.code, "conflict")
+    }
+    let resume = EditorRequest(.responsibilityEdit, target: id, basis: current)
+    var next = EditorDraft(request: resume, actorID: PreviewIDs.mira)
+    next.responsibility?.paused = false
+    _ = try await app.perform(next.mutation(for: resume))
+    XCTAssertEqual(app.resource(all).items.first { $0.id == id }?["paused"], .bool(false))
+    await app.shutdown()
+  }
+
+  func testNonFounderCannotEditResponsibilities() async throws {
+    let app = model(client: PreviewCLI(founder: false))
+    await app.connect()
+    let create = EditorRequest(.responsibilityCreate)
+    var draft = EditorDraft(request: create, actorID: PreviewIDs.mira)
+    draft.title = "Review the queue"
+    draft.body = "Find reviews that are waiting."
+    draft.assignee = PreviewIDs.atlas
+    draft.project = PreviewIDs.project
+    do {
+      _ = try await app.perform(draft.mutation(for: create))
+      XCTFail("Only Founder can set standing assignments.")
+    } catch let failure as CLIFailure {
+      XCTAssertEqual(failure.code, "permission-denied")
+    }
+    XCTAssertTrue(app.proposals.isEmpty)
+    await app.shutdown()
+  }
+}

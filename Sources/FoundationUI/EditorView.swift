@@ -353,6 +353,10 @@ struct EditorView: View {
         Text("Reply to entry \(request.basis?.id ?? "unknown").").font(.caption).foregroundStyle(
           .secondary)
       }
+    case .responsibilityCreate, .responsibilityEdit:
+      if let settings = Binding($draft.responsibility) {
+        responsibilityFields(settings)
+      }
     case .note: noteFields
     case .publicationCreate, .publicationEdit:
       field("Title", text: $draft.title)
@@ -501,6 +505,52 @@ struct EditorView: View {
         .secondary)
     }
   }
+  private func responsibilityFields(_ settings: Binding<ResponsibilitySettings>) -> some View {
+    VStack(alignment: .leading, spacing: 18) {
+      field("Responsibility", text: $draft.title)
+      HStack {
+        Picker("Project", selection: $draft.project) {
+          Text("Choose project").tag("")
+          ForEach(
+            model.projects.filter { $0.id != "project_adhoc" && $0["archived"]?.boolean == false },
+            id: \.id
+          ) { project in
+            Text(model.name(for: project.id)).tag(project.id ?? "")
+          }
+        }.disabled(request.kind == .responsibilityEdit)
+        Picker("Owner", selection: $draft.assignee) {
+          Text("Choose agent").tag("")
+          ForEach(
+            model.agents.filter {
+              $0["active"]?.boolean == true && $0["founder"]?.boolean == false
+                && $0["banned"]?.boolean != true
+            }, id: \.id
+          ) { agent in
+            Text(model.name(for: agent.id)).tag(agent.id ?? "")
+          }
+        }
+      }
+      multiline("Instructions", text: $draft.body, height: 100)
+      Picker("Trigger", selection: settings.trigger) {
+        Text("Schedule").tag("schedule")
+        Text("Project activity").tag("project")
+        Text("GitHub pull requests").tag("github")
+      }.pickerStyle(.segmented)
+      if settings.wrappedValue.trigger == "github" {
+        field("GitHub repository (owner/repository)", text: settings.repository)
+      }
+      HStack {
+        Text("Check interval")
+        TextField("Minutes", text: settings.minutes).textFieldStyle(.roundedBorder).frame(width: 80)
+        Text("minutes").foregroundStyle(.secondary)
+        Spacer()
+        Toggle("Paused", isOn: settings.paused).toggleStyle(.switch)
+      }
+      Text("Checks can flag work for follow-up. Existing project approvals still apply.")
+        .font(.callout).foregroundStyle(.secondary)
+    }
+  }
+
   private var taskFields: some View {
     VStack(alignment: .leading, spacing: 20) {
       if request.kind == .taskCreate {

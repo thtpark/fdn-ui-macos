@@ -1,4 +1,11 @@
-# Foundation for macOS 0.4.32 (development)
+# Foundation for macOS 0.4.33 (development)
+
+- Show standing responsibilities across projects and agents for Founder,
+  including triggers, due times, recent outcomes and linked follow-up tasks.
+- Create, edit, pause and resume assignments in manual mode with revision
+  checks, private drafts and exact operation receipts.
+
+## Foundation for macOS 0.4.32 (development)
 
 - Update to Foundation `0.3.84`: add read-only `taskSummary` queries and
   authoritative organization-wide status counts across Tasks.

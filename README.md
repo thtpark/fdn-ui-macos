@@ -9,7 +9,7 @@ access to either, requires separate written permission. Earlier versions
 retain the licenses under which they were released.
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Current development version `0.4.32` pairs with Foundation `0.3.84` (pinned in
+Current development version `0.4.33` pairs with Foundation `0.3.86` (pinned in
 [foundation-source.json](foundation-source.json)) and includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
 rooms), a Finder-style **Files** explorer, idle-generated recurring task
@@ -229,14 +229,12 @@ deletion is not backup, free-page, or recipient-copy erasure.
 
 ## CLI/server compatibility
 
-This source pins its tested Foundation version and commit in
-[foundation-source.json](foundation-source.json) (`0.3.81`, API/schema 2, native
-protocol 2, server SQL15, local SQL1). Additive native DTO updates change the
-locked payload-schema fingerprint even when API/protocol version numbers remain
-2, and newer SQLite migrations cannot be opened by older binaries. Roll out
-compatible `fdn-service`, `agent-identity`, `agent-service`, `agent-cli` and
-native receivers in server-first order under a separately authorized upgrade,
-preserving identity, state and native receipts.
+[foundation-source.json](foundation-source.json) pins Foundation 0.3.86, API and
+native protocol 2, server SQL16 and local SQL1. The native payload fingerprint
+changes in this release. To upgrade from 0.3.85, follow the coordinated cutover
+in the pinned core repository's DEPLOYMENT.md. Prepare every receiver with a
+verified backup and authorization while the old server is available. Activate
+the server and matching workers together. Older servers cannot open SQL16.
 
 Missing CLI capabilities fail explicitly; connecting or updating this app never
 installs or upgrades Foundation, falls back to a shell, adopts old state, or
@@ -249,52 +247,55 @@ Requires Apple Silicon, macOS 14+, npm and Xcode with Swift 6. The current devel
 build was validated with Xcode 27.1 / Swift 6.4 on an arm64 Mac; the deployment
 target is not a claim of runtime qualification on every older macOS version.
 
-From this repository:
+### Build on the Founder's Mac
 
-```sh
-swift test
-bash scripts/build-app.sh
-open .build/Foundation.app --args --preview
-```
-
-The script creates a **development-only, ad-hoc-signed** app. It does not install
-anything in Applications, register services, notarize or publish a release.
-No Foundation binaries are bundled. SwiftPM resolves the pinned SwiftTerm
-terminal dependency; the script uses `npm ci --ignore-scripts` to bundle pinned
-noVNC assets and their notices. The terminal uses CoreGraphics and does not
-require an extra Metal compiler component.
-
-For an optimized, explicitly development-only arm64 bundle:
+From the reviewed checkout, build the optimized app and open it locally.
 
 ```sh
 bash scripts/build-app.sh --development-release
+open .build/Foundation.app
 ```
 
-Distribution requires a clean source checkout and an approved Developer ID
-Application identity, not an Apple Development or iPhone Distribution identity:
+A successful local build is the macOS acceptance check for the reviewed commit.
+Record the commit and build result in the review. This path uses local ad hoc
+signing. It needs no Apple distribution credentials, GitHub Actions run or
+release branch. The build leaves the installed app, CLI, identities and services
+untouched. Quit an older running copy before opening the new app.
+
+To explore fictional data, run `open .build/Foundation.app --args --preview`
+instead. Run `swift test` for additional coverage. For a debug build use
+`bash scripts/build-app.sh`.
+
+SwiftPM resolves the pinned SwiftTerm dependency. The script uses
+`npm ci --ignore-scripts` to bundle pinned noVNC assets and notices. The
+terminal uses CoreGraphics. No Foundation binaries are bundled.
+
+### Optional distribution to other Macs
+
+To distribute a build, use a clean checkout, an approved Developer ID
+Application identity and a fresh output path.
 
 ```sh
 bash scripts/build-app.sh --release \
-  --sign-identity 'Developer ID Application: YOUR APPROVED IDENTITY (TEAM)'
-bash scripts/package-release.sh "$PWD/.build/Foundation.app" \
+  --sign-identity 'Developer ID Application: YOUR APPROVED IDENTITY (TEAM)' \
+  --output "$PWD/.build/distribution-app/Foundation.app"
+bash scripts/package-release.sh "$PWD/.build/distribution-app/Foundation.app" \
   "$PWD/.build/distribution" YOUR_NOTARYTOOL_KEYCHAIN_PROFILE
 ```
 
-Use a fresh output path for distribution (`--output /ABSOLUTE/NEW/Foundation.app`).
 The packaging step requires accepted notarization, stapling, strict signature
 verification and Gatekeeper assessment before producing a ZIP, checksums and
 source manifest. It refuses ad-hoc builds and existing immutable ZIPs.
 Notarization evidence is retained privately; uncertain submissions are inspected,
 not automatically repeated. No signing credentials are stored in this repository.
 
-## Installation and manual updates
+## Manual updates
 
-The first release is private and Apple Silicon-only. Quit Foundation, unpack the
-verified signed/notarized ZIP, then copy `Foundation.app` into `~/Applications`
-or an already-authorized Applications directory. Verify the checksum against
-the release's independently trusted asset digest; do not bypass Gatekeeper.
-For updates, quit first, retain the previous app until the new one opens, and
-replace only the app bundle. There is no auto-updater in the first release.
+For personal use, quit the running app, update the source checkout to the
+reviewed commit, then repeat the local build and open the resulting bundle.
+For a separately distributed build, verify the signed, notarized ZIP against
+the independently trusted digest before installing it. Retain the previous
+app until the new one opens. Never bypass Gatekeeper.
 
 Settings, private drafts and exact original proposals live outside the bundle
 in the current account's Library. Replacement never installs/replaces the CLI,
@@ -342,6 +343,25 @@ keys on that target instead. It does not automatically connect on launch.
 
 You can open [Package.swift](Package.swift) in Xcode. SwiftPM owns the build
 metadata; there is no duplicate hand-maintained Xcode project.
+
+## Standing responsibilities
+
+Founder can open **Agents → All responsibilities**, or select an agent or project
+for a focused list. Each assignment shows its owner, trigger, interval, latest
+outcome and next due time. Expand a row for instructions, recent checks and
+linked tasks. Use **Refresh** to fetch current results.
+
+In manual mode, use **New** to assign work to an active agent. Choose a
+schedule, project activity or a GitHub repository. **Edit** changes the owner,
+instructions, interval or paused state. Each save checks the reviewed revision.
+Checks may propose follow-up tasks under the normal project policy. A
+responsibility grants no new authority to approve, merge or deploy.
+
+This view uses `responsibility list`, `responsibility show` and
+`responsibility set` on the installed CLI. The app can use other workspaces
+with a compatible older CLI and server pair. Keep the CLI and server versions
+matched during rollout. A 0.3.86 binary cannot establish a session with an
+older peer.
 
 ## Add agents and sign in without leaving the app
 
@@ -536,26 +556,12 @@ screenshots can be regenerated with
 synthetic data and no enrollment. Both optional variables are required to run
 all cross-language/offline checks without skips.
 
-Release CI also sets `FOUNDATION_APP_UNDER_TEST` to the built app and
-`FOUNDATION_REQUIRE_CONTRACT_FIXTURES=1`; missing fixtures then fail rather than
-skip. It uses pinned Xcode 26.3 on the macOS 15 runner and the exact Foundation
-source lock, including the installation/update preservation test.
+For stricter local checks, set `FOUNDATION_APP_UNDER_TEST` to the absolute path
+of the built app and `FOUNDATION_REQUIRE_CONTRACT_FIXTURES=1` to require all
+fixtures. Use the exact source identified by the lock file. The local tests
+include a check that updating the app preserves private settings and drafts.
 
-The pinned Foundation source repository is public; contract CI uses the normal
-read-only Actions token and needs no additional cross-repository secret.
-Signed publication runs only after a merged PR into `release`,
-requires fresh exact-head acceptance, and uses the protected `macos-release`
-environment. Configure the approved team material there, never in source:
-
-- Secrets: `MACOS_DEVELOPER_ID_P12` (base64 certificate export),
-  `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_PRIVATE_KEY`.
-- Variables: `MACOS_SIGNING_IDENTITY`, `MACOS_NOTARY_KEY_ID`,
-  `MACOS_NOTARY_ISSUER_ID`.
-
-The workflow uses an ephemeral Keychain and removes its imported material.
-No release is published without the signing/notarization checks.
-
-Live acceptance is a separate, explicit operator activity, never CI's default:
+Only run live acceptance with explicit operator authorization.
 `swift run FoundationLiveAcceptance CLI CONFIG QA_BASELINE PRIVATE_STATE OUTPUT`.
 It requires the retained, labeled unassigned draft QA records and an active
 manual Founder, uses the actual app model/native renderer, and verifies migrated
@@ -564,8 +570,7 @@ manual writes without inference. Its private proposal store must be new; retaine
 accepted/uncertain operations are inspected, not automatically replaced.
 
 Final Developer ID signing, notarization and Gatekeeper distribution require the
-owner-provided Apple prerequisites above; local ad-hoc builds and preview renders
-do not certify signed distribution or full accessibility qualification.
+owner’s approved Apple credentials. Local builds verify personal use only.
 
 ## Companion references
 
