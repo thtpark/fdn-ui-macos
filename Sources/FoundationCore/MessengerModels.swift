@@ -200,3 +200,303 @@ public struct RoomMessageRecord: Identifiable, Hashable, Sendable {
     readBy.contains { $0.agentID == agentID && $0.readAt > 0 }
   }
 }
+
+public struct InboxPartition: Equatable, Sendable {
+  public let protectedAlerts: [JSONValue]
+  public let ordinaryDeliveries: [JSONValue]
+
+  public init(protectedAlerts: [JSONValue] = [], ordinaryDeliveries: [JSONValue] = []) {
+    self.protectedAlerts = protectedAlerts
+    self.ordinaryDeliveries = ordinaryDeliveries
+  }
+
+  public var allItems: [JSONValue] {
+    protectedAlerts + ordinaryDeliveries
+  }
+
+  public var unreadProtectedCount: Int {
+    protectedAlerts.filter(Self.isUnread).count
+  }
+
+  public var unreadOrdinaryCount: Int {
+    ordinaryDeliveries.filter(Self.isUnread).count
+  }
+
+  public var totalUnreadCount: Int {
+    unreadProtectedCount + unreadOrdinaryCount
+  }
+
+  public static func isRuntimeControl(_ message: JSONValue) -> Bool {
+    let kind = (message["kind"]?.string ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if kind == "agent-operation" { return true }
+    if let op = message["agent_operation"], op != .null { return true }
+    return false
+  }
+
+  public static func isRoomMessage(
+    _ message: JSONValue, roomMessageIDs: Set<String> = []
+  ) -> Bool {
+    if let roomID = message["room_id"]?.string?
+      .trimmingCharacters(in: .whitespacesAndNewlines),
+      !roomID.isEmpty
+    {
+      return true
+    }
+    if let id = message.id?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !id.isEmpty,
+      roomMessageIDs.contains(id)
+    {
+      return true
+    }
+    return false
+  }
+
+  public static func isProtectedAlert(_ message: JSONValue) -> Bool {
+    guard !isRuntimeControl(message) else { return false }
+    let kind = (message["kind"]?.string ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    let origin = (message["origin"]?.string ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if [
+      "authentication", "authentication-refresh", "authentication-control",
+      "permission", "session", "health",
+    ].contains(kind) {
+      return true
+    }
+    if origin == "service" {
+      return true
+    }
+    if let help = message["help"], help != .null {
+      return true
+    }
+    if let refresh = message["authentication_refresh"], refresh != .null {
+      return true
+    }
+    if let receipt = message["file_download"], receipt != .null {
+      return true
+    }
+    return false
+  }
+
+  public static func isUnread(_ message: JSONValue) -> Bool {
+    (message["read_at"]?.integer ?? 0) <= 0
+  }
+
+  public static func isAnnouncement(_ message: JSONValue) -> Bool {
+    if let announcement = message["announcement"], announcement != .null {
+      return true
+    }
+    return false
+  }
+
+  public static func isOperationalRequest(_ message: JSONValue) -> Bool {
+    let kind = (message["kind"]?.string ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if kind == "request" { return true }
+    if let req = message["request"], req != .null { return true }
+    return false
+  }
+
+  public static func categoryTitle(for message: JSONValue) -> String {
+    let kind = (message["kind"]?.string ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if isProtectedAlert(message) {
+      switch kind {
+      case "authentication", "authentication-refresh", "authentication-control":
+        return "Sign-in alert"
+      case "permission":
+        return "Permission alert"
+      case "session":
+        return "Session handoff"
+      case "health":
+        return "Health alert"
+      default:
+        if let receipt = message["file_download"], receipt != .null {
+          return "File receipt"
+        }
+        return "Service alert"
+      }
+    }
+    if isAnnouncement(message) {
+      return "Announcement"
+    }
+    if isOperationalRequest(message) {
+      return "Request"
+    }
+    if kind == "request-update"
+      || (message["request_update"] != nil && message["request_update"] != .null)
+    {
+      return "Request update"
+    }
+    return "Direct"
+  }
+
+  public static func symbol(for message: JSONValue) -> String {
+    let kind = (message["kind"]?.string ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if isProtectedAlert(message) {
+      switch kind {
+      case "authentication", "authentication-refresh", "authentication-control":
+        return "key.fill"
+      case "permission":
+        return "lock.shield.fill"
+      case "session":
+        return "rectangle.connected.to.line.below"
+      case "health":
+        return "bolt.heart.fill"
+      default:
+        return "exclamationmark.triangle.fill"
+      }
+    }
+    if isAnnouncement(message) {
+      return "megaphone.fill"
+    }
+    if isOperationalRequest(message) {
+      return "tray.full.fill"
+    }
+    if kind == "request-update" {
+      return "checkmark.message.fill"
+    }
+    return "envelope.fill"
+  }
+
+  public static func projectID(for message: JSONValue) -> String? {
+    let candidates: [String?] = [
+      message["announcement"]?["project_id"]?.string,
+      message["request"]?["action"]?["project_id"]?.string,
+      message["project_id"]?.string,
+      message["help"]?["project_id"]?.string,
+      message["authentication_refresh"]?["project_id"]?.string,
+    ]
+    for candidate in candidates {
+      if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !trimmed.isEmpty
+      {
+        return trimmed
+      }
+    }
+    return nil
+  }
+
+  public static func taskID(for message: JSONValue) -> String? {
+    let candidates: [String?] = [
+      message["request"]?["action"]?["task_id"]?.string,
+      message["task_id"]?.string,
+    ]
+    for candidate in candidates {
+      if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !trimmed.isEmpty
+      {
+        return trimmed
+      }
+    }
+    return nil
+  }
+
+  public static func headlineAndPreview(
+    for message: JSONValue
+  ) -> (headline: String?, preview: String) {
+    let rawBody = (message["body"]?.string ?? "")
+      .replacingOccurrences(
+        of: #"!\[([^\]\r\n]*)\]\(foundation-file://file_[0-9a-f]{32}\)"#,
+        with: "[$1]",
+        options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+
+    if rawBody.isEmpty {
+      let attachmentCount = message["attachments"]?.array?.count ?? 0
+      if attachmentCount == 1,
+        let name = message["attachments"]?.array?.first?["name"]?.string,
+        !name.isEmpty
+      {
+        return (nil, "Shared \(name)")
+      }
+      if attachmentCount > 1 {
+        return (nil, "Shared \(attachmentCount) attachments")
+      }
+      return (nil, "No message text")
+    }
+
+    if isAnnouncement(message) {
+      let parts = rawBody.components(separatedBy: "\n\n")
+      let firstLine =
+        parts.first?
+        .components(separatedBy: .newlines)
+        .first?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let remainder = parts.dropFirst()
+        .joined(separator: " ")
+        .components(separatedBy: .whitespacesAndNewlines)
+        .filter { !$0.isEmpty }
+        .joined(separator: " ")
+      if !firstLine.isEmpty && !remainder.isEmpty {
+        return (firstLine, remainder)
+      }
+    }
+
+    let collapsed =
+      rawBody
+      .components(separatedBy: .whitespacesAndNewlines)
+      .filter { !$0.isEmpty }
+      .joined(separator: " ")
+    return (nil, collapsed)
+  }
+
+  public static func partition(
+    _ items: [JSONValue], actorID: String?, roomMessageIDs: Set<String> = []
+  ) -> InboxPartition {
+    let normalizedActor = actorID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    var seenIDs = Set<String>()
+    var protectedAlerts: [JSONValue] = []
+    var ordinaryDeliveries: [JSONValue] = []
+
+    for item in items {
+      guard !isRuntimeControl(item) else { continue }
+      if let state = item["state"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !state.isEmpty, state != "pending"
+      {
+        continue
+      }
+      if !normalizedActor.isEmpty,
+        let recipient = item["recipient_id"]?.string?
+          .trimmingCharacters(in: .whitespacesAndNewlines),
+        !recipient.isEmpty,
+        recipient != normalizedActor
+      {
+        continue
+      }
+      guard !isRoomMessage(item, roomMessageIDs: roomMessageIDs) else { continue }
+      guard let id = item.id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+        continue
+      }
+      guard seenIDs.insert(id).inserted else { continue }
+
+      if isProtectedAlert(item) {
+        protectedAlerts.append(item)
+      } else {
+        ordinaryDeliveries.append(item)
+      }
+    }
+
+    let sortNewestFirst: (JSONValue, JSONValue) -> Bool = { left, right in
+      let leftTime = left["created_at"]?.integer ?? 0
+      let rightTime = right["created_at"]?.integer ?? 0
+      if leftTime != rightTime { return leftTime > rightTime }
+      return (left.id ?? "") > (right.id ?? "")
+    }
+
+    protectedAlerts.sort(by: sortNewestFirst)
+    ordinaryDeliveries.sort(by: sortNewestFirst)
+
+    return InboxPartition(
+      protectedAlerts: protectedAlerts,
+      ordinaryDeliveries: ordinaryDeliveries)
+  }
+}

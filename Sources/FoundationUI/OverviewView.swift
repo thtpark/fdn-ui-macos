@@ -158,9 +158,17 @@ struct OverviewView: View {
         }.contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel("Open unread messages")
       ResourceContent(state: model.resource(ReadQuery(.rooms))) { _ in
+        let roomUnread = model.totalUnreadRoomMessages()
+        let inboxUnread = model.totalUnreadInboxMessages()
+        let inboxTotal = model.inboxPartition().allItems.count
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text("\(model.totalUnreadRoomMessages())").font(.system(size: 30, weight: .semibold))
-          Text("across \(model.rooms().count) rooms").font(.caption).foregroundStyle(.secondary)
+          Text("\(roomUnread + inboxUnread)").font(.system(size: 30, weight: .semibold))
+          Text(
+            inboxTotal > 0
+              ? "across \(model.rooms().count) rooms and \(inboxTotal) inbox items"
+              : "across \(model.rooms().count) rooms"
+          )
+          .font(.caption).foregroundStyle(.secondary)
         }
       }
     }
@@ -179,6 +187,9 @@ struct OverviewView: View {
         }
         ForEach(Array(rooms.prefix(3))) { room in
           Button {
+            if model.selectedMessageID?.hasPrefix("message_") == true {
+              model.selectedMessageID = nil
+            }
             model.selectedRoomID = room.id
             model.section = .messages
           } label: {
