@@ -18,6 +18,7 @@ public enum PreviewIDs {
 public actor PreviewCLI: AgentCLI {
   private var agents: [JSONValue]
   private var projects: [JSONValue]
+  private var responsibilities: [JSONValue]
   private var tasks: [JSONValue]
   private var messages: [JSONValue]
   private var rooms: [JSONValue]
@@ -56,6 +57,25 @@ public actor PreviewCLI: AgentCLI {
     agents = [
       agent(PreviewIDs.mira, "Mira", founder), agent(PreviewIDs.atlas, "Atlas", false),
       agent(PreviewIDs.ember, "Ember", false),
+    ]
+    let check: JSONValue = .object([
+      "checked_at": .integer(now - 300), "owner_id": .string(PreviewIDs.atlas),
+      "outcome": .string("attention"),
+      "summary": .string("One field test needs a second reviewer."),
+      "task_id": .string(PreviewIDs.task),
+    ])
+    responsibilities = [
+      .object([
+        "id": .string("responsibility_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        "project_id": .string(PreviewIDs.project), "owner_id": .string(PreviewIDs.atlas),
+        "title": .string("Review field tests"),
+        "instructions": .string("Flag field tests that need independent review before release."),
+        "trigger": .string("project"), "interval_minutes": .integer(30),
+        "paused": .bool(false), "revision": .integer(1),
+        "last_checked_at": .integer(now - 300), "next_check_at": .integer(now + 1500),
+        "last_outcome": .string("attention"), "last_summary": check["summary"] ?? .null,
+        "last_task_id": .string(PreviewIDs.task), "history": .array([check]),
+      ])
     ]
     projects = [
       .object([
@@ -689,7 +709,7 @@ public actor PreviewCLI: AgentCLI {
             "status", "agent identity", "agent list", "task list", "message inbox", "message list",
             "message thread-page", "room list", "room show", "room create", "room change",
             "room messages", "room message", "room send", "room read", "room message-read",
-            "note show",
+            "note show", "responsibility list", "responsibility show", "responsibility set",
             "discussion list", "discussion show", "task run",
             "agent diagnose", "agent reset", "agent repair", "agent restart", "agent operation",
             "local-model init", "local-model status",
@@ -920,6 +940,13 @@ public actor PreviewCLI: AgentCLI {
             .object(["agent_id": $0["id"] ?? .null, "name": $0["name"] ?? .null])
           }),
       ])
+    case .responsibilities:
+      data = page(
+        responsibilities.filter {
+          (query.project.isEmpty || $0["project_id"]?.string == query.project)
+            && (query.assignee.isEmpty || $0["owner_id"]?.string == query.assignee)
+        })
+    case .responsibility: data = try find(responsibilities, query.id)
     case .projects: data = .array(projects)
     case .project: data = try find(projects, query.id)
     case .tasks:
@@ -1517,6 +1544,37 @@ public actor PreviewCLI: AgentCLI {
       entry["updated_at"] = .integer(Int64(Date().timeIntervalSince1970))
       entries[index] = .object(entry)
       result = entries[index]
+    case .responsibilitySet:
+      guard agents[0]["founder"]?.boolean == true else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Only Founder may assign responsibilities.")
+      }
+      let owner = try find(agents, mutation.body.requiredString("owner_id"))
+      let project = try find(projects, mutation.body.requiredString("project_id"))
+      guard owner["founder"]?.boolean == false, owner["active"]?.boolean == true,
+        project["archived"]?.boolean == false
+      else {
+        throw CLIFailure.invalid("Choose an active project and agent.")
+      }
+      if mutation.target.isEmpty {
+        object["id"] = .string(
+          "responsibility_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        )
+      } else {
+        let current = try find(responsibilities, mutation.target)
+        guard current["project_id"] == object["project_id"],
+          current["revision"]?.integer == mutation.revision
+        else { throw CLIFailure(code: "conflict", message: "This responsibility has changed.") }
+        for key in ["history", "last_summary", "last_checked_at", "last_outcome", "last_task_id"] {
+          object[key] = current[key]
+        }
+      }
+      object["revision"] = .integer((mutation.revision ?? 0) + 1)
+      object["next_check_at"] = .integer(
+        object["paused"]?.boolean == true ? 0 : Int64(Date().timeIntervalSince1970))
+      result = .object(object)
+      responsibilities.removeAll { $0.id == result.id }
+      responsibilities.append(result)
     case .noteSet:
       let scope = try mutation.body.requiredString("scope")
       let target = object["target_id"]?.string ?? ""

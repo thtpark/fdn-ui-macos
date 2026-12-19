@@ -8,6 +8,52 @@ import XCTest
 
 @testable import FoundationUI
 
+// Draw at Retina resolution even on a 1× runner, preserving the view's logical layout.
+@MainActor
+func captureRetinaBitmap(_ view: NSView) throws -> NSBitmapImageRep {
+  view.layoutSubtreeIfNeeded()
+  let size = view.bounds.size
+  let image = try XCTUnwrap(
+    NSBitmapImageRep(
+      bitmapDataPlanes: nil, pixelsWide: Int(ceil(size.width * 2)),
+      pixelsHigh: Int(ceil(size.height * 2)), bitsPerSample: 8, samplesPerPixel: 4,
+      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+  image.size = size
+  view.cacheDisplay(in: view.bounds, to: image)
+  return image
+}
+
+// A larger target bitmap alone still magnifies 1x glyphs. Render dense labels at
+// the desired backing scale from layout onward, including SwiftUI's text layers.
+@MainActor
+private final class HighResolutionWindow: NSWindow {
+  override var backingScaleFactor: CGFloat { 3 }
+}
+
+@MainActor
+func labelTestWindow(frame: NSRect, highResolution: Bool) -> NSWindow {
+  if highResolution {
+    return HighResolutionWindow(
+      contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+  }
+  return NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+}
+
+@MainActor
+func nativeLabelText(in view: NSView) throws -> String {
+  let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+  view.cacheDisplay(in: view.bounds, to: bitmap)
+  let image = try XCTUnwrap(bitmap.cgImage)
+  let request = VNRecognizeTextRequest()
+  request.recognitionLevel = .accurate
+  request.recognitionLanguages = ["en-US"]
+  request.usesLanguageCorrection = true
+  request.customWords = ["GEMINI_API_KEY", "Antigravity", "Foundation"]
+  try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+  return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    .joined(separator: " ")
+}
+
 private actor DiagnosticRenderingCLI: AgentCLI {
   let diagnostic: JSONValue
   let preview = PreviewCLI()
@@ -577,11 +623,15 @@ final class NativeRenderTests: XCTestCase {
     _ content: Content, name: String, width: CGFloat, height: CGFloat
   ) async throws -> String {
     _ = NSApplication.shared
-    let host = NSHostingView(
-      rootView: content.background(Color.workspaceCanvas).environment(\.colorScheme, .light))
+    let highResolution = [
+      "named-entity-links", "named-entity-preview", "task-board-separated-lanes",
+    ].contains(name)
     let frame = NSRect(x: 0, y: 0, width: width, height: height)
-    let window = NSWindow(
-      contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    let window = labelTestWindow(frame: frame, highResolution: highResolution)
+    let host = NSHostingView(
+      rootView: content.background(Color.workspaceCanvas).environment(\.colorScheme, .light)
+        .environment(\.displayScale, window.backingScaleFactor))
+    if highResolution { host.sizingOptions = [] }
     window.appearance = NSAppearance(named: .aqua)
     host.appearance = NSAppearance(named: .aqua)
     window.contentView = host
@@ -590,9 +640,7 @@ final class NativeRenderTests: XCTestCase {
     host.layoutSubtreeIfNeeded()
     try await Task.sleep(for: .milliseconds(200))
     host.layoutSubtreeIfNeeded()
-    try save(host, name: name)
-    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let bitmap = try save(host, name: name)
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["en-US"]
@@ -607,7 +655,11 @@ final class NativeRenderTests: XCTestCase {
       "\u{0441}": "c", "\u{0435}": "e", "\u{043E}": "o", "\u{0440}": "p",
       "\u{0445}": "x",
     ]
-    return String(recognized.map { homoglyphs[$0] ?? $0 })
+    let text = String(recognized.map { homoglyphs[$0] ?? $0 })
+    if highResolution {
+      return try text + "\n" + nativeLabelText(in: host)
+    }
+    return text
   }
 
   func testNativeManualEditorsDarkAppearanceAndNarrowLayout() async throws {
@@ -635,6 +687,7 @@ final class NativeRenderTests: XCTestCase {
       EditorRequest(.note, target: "note_company", basis: note),
       EditorRequest(.signInRequest, target: PreviewIDs.atlas),
       EditorRequest(.publicationCreate),
+      EditorRequest(.responsibilityCreate),
     ]
     for request in cases {
       model.editor = request
@@ -777,10 +830,9 @@ final class NativeRenderTests: XCTestCase {
     window.contentView = nil
   }
 
-  private func save<V: View>(_ host: NSHostingView<V>, name: String) throws {
-    host.layoutSubtreeIfNeeded()
-    let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: image)
+  @discardableResult
+  private func save<V: View>(_ host: NSHostingView<V>, name: String) throws -> NSBitmapImageRep {
+    let image = try captureRetinaBitmap(host)
     if name.hasPrefix("editor-") {
       let background = try XCTUnwrap(image.colorAt(x: 4, y: 4))
       XCTAssertGreaterThan(
@@ -808,6 +860,7 @@ final class NativeRenderTests: XCTestCase {
       try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
       try bytes.write(to: output.appendingPathComponent("\(name).png"))
     }
+    return image
   }
 
   func testNativeMessageContentAcknowledgesVisibleIncomingMessagesOnly() async throws {

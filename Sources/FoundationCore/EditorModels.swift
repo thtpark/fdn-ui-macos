@@ -10,9 +10,12 @@ public enum EditorKind: String, Codable, Sendable {
   case workspaceBind, workspaceEnable, workspaceDisable
   case signInRequest, modelRequest, usageReset
   case publicationCreate, publicationEdit
+  case responsibilityCreate, responsibilityEdit
 
   public var title: String {
     switch self {
+    case .responsibilityCreate: "New responsibility"
+    case .responsibilityEdit: "Edit responsibility"
     case .usageReset: "Reset agent credit usage"
     case .publicationCreate: "New publication"
     case .publicationEdit: "Edit publication"
@@ -59,8 +62,10 @@ public enum EditorKind: String, Codable, Sendable {
     case .messageRead: "Mark read"
     case .messageReceipt: "Update disposition"
     case .requestReport: "Send update"
+    case .responsibilityCreate: "Assign responsibility"
     case .taskCreate: "Create task"
-    case .taskEdit, .taskRecurrence, .commentEdit, .knowledge, .projectEdit, .status, .preferences,
+    case .responsibilityEdit, .taskEdit, .taskRecurrence, .commentEdit, .knowledge, .projectEdit,
+      .status, .preferences,
       .publicationEdit:
       "Save changes"
     case .taskRecurrenceReconcile: "Reconcile schedule"
@@ -141,6 +146,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var allowProjectEdits: Bool?
   public var catalogBinding: JSONValue?
   public var relatedTaskID: String?
+  public var responsibility: ResponsibilitySettings?
   public var repetitive = false
   public var configureRecurrence = false
   public var recurrenceCadence = "weekly"
@@ -222,6 +228,10 @@ public struct EditorDraft: Codable, Hashable, Sendable {
       recipient = request.target
       body =
         "Please choose and publish your own preferred provider/model for future calls from the fresh authenticated options on your computer. Explain the choice. You may change your preferred default again as needed. Do not change task-specific provider/model choices, task approvals, mode, spending authority, retry budgets or retained work. If no provider is authenticated, report the sign-in prerequisite; do not start login or invent a model choice."
+    case .responsibilityCreate, .responsibilityEdit:
+      assignee = basis?["owner_id"]?.string ?? ""
+      body = basis?["instructions"]?.string ?? ""
+      responsibility = ResponsibilitySettings(basis)
     case .taskCreate: provider = ""
     case .reply:
       recipient = MessageConversation.otherParty(basis, actorID: actorID) ?? ""
@@ -530,6 +540,11 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         request.kind == .publicationCreate ? .publicationCreate : .publicationChange,
         target: request.target, body: .object(fields),
         revision: request.kind == .publicationEdit ? revision : nil)
+    case .responsibilityCreate, .responsibilityEdit:
+      guard let responsibility else {
+        throw CLIFailure.invalid("Choose how this responsibility should be checked.")
+      }
+      result = try responsibility.mutation(request, draft: self)
     case .note:
       guard let basis = request.basis else {
         throw CLIFailure.invalid("Read the note scope and revision first.")

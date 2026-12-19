@@ -15,6 +15,20 @@ struct RegistryWorkspace: View {
     selected.wrappedValue.map { ReadQuery(agentRegistry ? .agent : .project, id: $0) }
   }
 
+  private var responsibilityQuery: ReadQuery? {
+    guard model.actor?.founder == true else { return nil }
+    let id = selected.wrappedValue ?? ""
+    if (agentRegistry && id == model.actor?.id) || (!agentRegistry && id == "project_adhoc") {
+      return nil
+    }
+    return ReadQuery(
+      .responsibilities, project: agentRegistry ? "" : id, assignee: agentRegistry ? id : "",
+      limit: 25)
+  }
+  private var queries: [ReadQuery] {
+    [query, detailQuery, responsibilityQuery].compactMap { $0 }
+  }
+
   var body: some View {
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 16) {
@@ -44,6 +58,14 @@ struct RegistryWorkspace: View {
         ResourceContent(state: model.resource(query)) { _ in
           Text("\(model.resource(query).items.count) registry records").font(.caption)
             .foregroundStyle(.secondary)
+        }
+        if model.actor?.founder == true {
+          Button {
+            selected.wrappedValue = nil
+          } label: {
+            Label("All responsibilities", systemImage: "checklist.checked")
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }.accessibilityIdentifier("all-responsibilities")
         }
         List(selection: selected) {
           ForEach(
@@ -85,6 +107,8 @@ struct RegistryWorkspace: View {
         VStack(alignment: .leading, spacing: 22) {
           if let detailQuery {
             ResourceContent(state: model.resource(detailQuery)) { value in detail(value) }
+          } else if let responsibilityQuery {
+            ResponsibilitiesCard(model: model, query: responsibilityQuery)
           } else {
             ContentUnavailableView(
               agentRegistry ? "Choose an agent" : "Choose a project",
@@ -93,14 +117,12 @@ struct RegistryWorkspace: View {
         }.padding(28)
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .task(id: [query] + (detailQuery.map { [$0] } ?? [])) {
-      if let detailQuery {
-        model.activeQueries = [query, detailQuery]
-        await model.load(query)
-        await model.load(detailQuery)
-      } else {
-        model.activeQueries = [query]
-        await model.load(query)
+    .task(id: queries) {
+      let current = queries
+      model.activeQueries = current
+      for request in current {
+        guard !Task.isCancelled else { return }
+        await model.load(request, reset: request.kind == .responsibilities)
       }
     }
   }
@@ -290,6 +312,9 @@ struct RegistryWorkspace: View {
           JSONInspector(value: value, title: agentRegistry ? "Agent JSON" : "Project JSON")
         }.padding(.top, 8)
       }
+    }
+    if let responsibilityQuery {
+      ResponsibilitiesCard(model: model, query: responsibilityQuery)
     }
     if agentRegistry, let id = value.id {
       AgentCreditUsageCard(

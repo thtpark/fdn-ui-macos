@@ -45,7 +45,8 @@ public enum HumanWritePolicy {
       default:
         basisRevision = basis?["revision"]?.integer
       }
-      guard basis != nil, basisRevision == revision else {
+      let creating = mutation.kind == .responsibilitySet && mutation.target.isEmpty && revision == 0
+      guard creating || (basis != nil && basisRevision == revision) else {
         throw CLIFailure(
           code: "conflict",
           message:
@@ -176,6 +177,14 @@ public enum HumanWritePolicy {
     case .projectChange:
       guard projectAuthority else {
         throw denied("This project requires current Founder/delegate authority.")
+      }
+    case .responsibilitySet:
+      guard actor.founder, project?["archived"]?.boolean == false,
+        project?.id == mutation.body["project_id"]?.string,
+        mutation.target.isEmpty
+          || (basis?.id == mutation.target && basis?["project_id"] == mutation.body["project_id"])
+      else {
+        throw denied("Only Founder can assign responsibilities within the selected active project.")
       }
     case .noteSet:
       if mutation.body["scope"]?.string == "company" && !actor.founder {
