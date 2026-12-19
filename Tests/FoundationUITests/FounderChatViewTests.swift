@@ -899,6 +899,6 @@ final class FounderChatViewTests: XCTestCase {
       "\u{0441}": "c", "\u{0435}": "e", "\u{043E}": "o", "\u{0440}": "p",
       "\u{0445}": "x",
     ]
-    return String(recognized.map { homoglyphs[$0] ?? $0 })
+    return try String(recognized.map { homoglyphs[$0] ?? $0 }) + "\n" + nativeLabelText(in: view)
   }
 }

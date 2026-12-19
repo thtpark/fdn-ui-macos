@@ -67,11 +67,10 @@ final class AdministrationViewTests: XCTestCase {
         client: PreviewCLI(founder: founder))
       model.setVisible(true)
       await model.connect()
-      let view = NSHostingView(rootView: RegistryWorkspace(model: model, kind: .agents))
       let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
         styleMask: [.titled], backing: .buffered, defer: false)
-      window.contentView = view
+      let view = host(RegistryWorkspace(model: model, kind: .agents), in: window)
       view.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
       view.layoutSubtreeIfNeeded()
       try await Task.sleep(for: .milliseconds(150))
@@ -97,11 +96,10 @@ final class AdministrationViewTests: XCTestCase {
       model.selectedAgentID = PreviewIDs.atlas
       await model.load(ReadQuery(.agent, id: PreviewIDs.atlas))
 
-      let registry = NSHostingView(rootView: RegistryWorkspace(model: model, kind: .agents))
       let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 1200, height: 1250),
         styleMask: [.titled], backing: .buffered, defer: false)
-      window.contentView = registry
+      let registry = host(RegistryWorkspace(model: model, kind: .agents), in: window)
       registry.frame = NSRect(x: 0, y: 0, width: 1200, height: 1250)
       registry.layoutSubtreeIfNeeded()
       try await Task.sleep(for: .milliseconds(200))
@@ -113,8 +111,7 @@ final class AdministrationViewTests: XCTestCase {
         registryText.contains("reset usage"), founder,
         "Reset usage button must be Founder-only: \(registryText)")
 
-      let usageView = NSHostingView(rootView: CreditUsageWorkspace(model: model))
-      window.contentView = usageView
+      let usageView = host(CreditUsageWorkspace(model: model), in: window)
       usageView.frame = NSRect(x: 0, y: 0, width: 1200, height: 900)
       usageView.layoutSubtreeIfNeeded()
       try await Task.sleep(for: .milliseconds(200))
@@ -133,6 +130,16 @@ final class AdministrationViewTests: XCTestCase {
     }
   }
 
+  private func host<Content: View>(_ content: Content, in window: NSWindow) -> NSView {
+    // Match WorkspaceView's opaque canvas so the bitmap includes the background behind labels.
+    let view = NSHostingView(
+      rootView: content.background(Color.workspaceCanvas).environment(\.colorScheme, .light))
+    window.appearance = NSAppearance(named: .aqua)
+    view.appearance = window.appearance
+    window.contentView = view
+    return view
+  }
+
   private func renderedText(_ view: NSView) throws -> String {
     let bitmap = try captureRetinaBitmap(view)
     let image = try XCTUnwrap(bitmap.cgImage)
@@ -141,8 +148,9 @@ final class AdministrationViewTests: XCTestCase {
     request.recognitionLanguages = ["en-US"]
     request.usesLanguageCorrection = false
     try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(
-      separator: " ")
+    let recognized = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+      .joined(separator: " ")
+    return try recognized + "\n" + nativeLabelText(in: view)
   }
 
   func testProtectedTerminalKeepsAlternateScreenPromptThroughCollapsedLayout() {

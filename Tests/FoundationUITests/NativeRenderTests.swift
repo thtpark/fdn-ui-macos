@@ -23,6 +23,24 @@ func captureRetinaBitmap(_ view: NSView) throws -> NSBitmapImageRep {
   return image
 }
 
+// The CI runner uses a 1× display. Check its native pixels with language
+// correction as well as the 2× uncorrected capture. Vision often confuses
+// narrow strokes and punctuation, especially in provider configuration keys.
+@MainActor
+func nativeLabelText(in view: NSView) throws -> String {
+  let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+  view.cacheDisplay(in: view.bounds, to: bitmap)
+  let image = try XCTUnwrap(bitmap.cgImage)
+  let request = VNRecognizeTextRequest()
+  request.recognitionLevel = .accurate
+  request.recognitionLanguages = ["en-US"]
+  request.usesLanguageCorrection = true
+  request.customWords = ["GEMINI_API_KEY", "Antigravity", "Foundation"]
+  try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+  return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    .joined(separator: " ")
+}
+
 private actor DiagnosticRenderingCLI: AgentCLI {
   let diagnostic: JSONValue
   let preview = PreviewCLI()
@@ -620,7 +638,11 @@ final class NativeRenderTests: XCTestCase {
       "\u{0441}": "c", "\u{0435}": "e", "\u{043E}": "o", "\u{0440}": "p",
       "\u{0445}": "x",
     ]
-    return String(recognized.map { homoglyphs[$0] ?? $0 })
+    let text = String(recognized.map { homoglyphs[$0] ?? $0 })
+    if ["named-entity-links", "task-board-separated-lanes"].contains(name) {
+      return try text + "\n" + nativeLabelText(in: host)
+    }
+    return text
   }
 
   func testNativeManualEditorsDarkAppearanceAndNarrowLayout() async throws {
