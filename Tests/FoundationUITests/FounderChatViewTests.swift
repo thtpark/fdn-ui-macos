@@ -719,7 +719,8 @@ final class FounderChatViewTests: XCTestCase {
 
     app.section = .providers
     let providersRendered = try await renderView(
-      InformationWorkspace(model: app, section: .providers), width: 1200, height: 860)
+      InformationWorkspace(model: app, section: .providers), width: 1200, height: 860,
+      highResolution: true)
     XCTAssertTrue(providersRendered.contains("providers on this Mac"), providersRendered)
     XCTAssertTrue(providersRendered.contains("Configure GEMINI_API_KEY"), providersRendered)
 
@@ -867,19 +868,22 @@ final class FounderChatViewTests: XCTestCase {
     return nil
   }
 
-  private func renderView<V: View>(_ root: V, width: CGFloat, height: CGFloat) async throws
+  private func renderView<V: View>(
+    _ root: V, width: CGFloat, height: CGFloat, highResolution: Bool = false
+  ) async throws
     -> String
   {
+    let frame = NSRect(x: 0, y: 0, width: width, height: height)
+    let window = labelTestWindow(frame: frame, highResolution: highResolution)
     let view = NSHostingView(
-      rootView: root.background(Color.workspaceCanvas).environment(\.colorScheme, .light))
-    let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-      styleMask: [.titled], backing: .buffered, defer: false)
+      rootView: root.background(Color.workspaceCanvas).environment(\.colorScheme, .light)
+        .environment(\.displayScale, window.backingScaleFactor))
+    if highResolution { view.sizingOptions = [] }
     window.appearance = NSAppearance(named: .aqua)
     view.appearance = NSAppearance(named: .aqua)
     defer { window.contentView = nil }
     window.contentView = view
-    view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+    view.frame = frame
     view.layoutSubtreeIfNeeded()
     try await Task.sleep(for: .milliseconds(200))
     view.layoutSubtreeIfNeeded()

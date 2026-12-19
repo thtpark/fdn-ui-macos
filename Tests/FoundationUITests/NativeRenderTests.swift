@@ -23,9 +23,22 @@ func captureRetinaBitmap(_ view: NSView) throws -> NSBitmapImageRep {
   return image
 }
 
-// The CI runner uses a 1× display. Check its native pixels with language
-// correction as well as the 2× uncorrected capture. Vision often confuses
-// narrow strokes and punctuation, especially in provider configuration keys.
+// A larger target bitmap alone still magnifies 1x glyphs. Render dense labels at
+// the desired backing scale from layout onward, including SwiftUI's text layers.
+@MainActor
+private final class HighResolutionWindow: NSWindow {
+  override var backingScaleFactor: CGFloat { 3 }
+}
+
+@MainActor
+func labelTestWindow(frame: NSRect, highResolution: Bool) -> NSWindow {
+  if highResolution {
+    return HighResolutionWindow(
+      contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+  }
+  return NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+}
+
 @MainActor
 func nativeLabelText(in view: NSView) throws -> String {
   let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
@@ -610,11 +623,15 @@ final class NativeRenderTests: XCTestCase {
     _ content: Content, name: String, width: CGFloat, height: CGFloat
   ) async throws -> String {
     _ = NSApplication.shared
-    let host = NSHostingView(
-      rootView: content.background(Color.workspaceCanvas).environment(\.colorScheme, .light))
+    let highResolution = [
+      "named-entity-links", "named-entity-preview", "task-board-separated-lanes",
+    ].contains(name)
     let frame = NSRect(x: 0, y: 0, width: width, height: height)
-    let window = NSWindow(
-      contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    let window = labelTestWindow(frame: frame, highResolution: highResolution)
+    let host = NSHostingView(
+      rootView: content.background(Color.workspaceCanvas).environment(\.colorScheme, .light)
+        .environment(\.displayScale, window.backingScaleFactor))
+    if highResolution { host.sizingOptions = [] }
     window.appearance = NSAppearance(named: .aqua)
     host.appearance = NSAppearance(named: .aqua)
     window.contentView = host
@@ -639,7 +656,7 @@ final class NativeRenderTests: XCTestCase {
       "\u{0445}": "x",
     ]
     let text = String(recognized.map { homoglyphs[$0] ?? $0 })
-    if ["named-entity-links", "task-board-separated-lanes"].contains(name) {
+    if highResolution {
       return try text + "\n" + nativeLabelText(in: host)
     }
     return text
