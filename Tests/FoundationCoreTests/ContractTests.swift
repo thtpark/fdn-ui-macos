@@ -137,6 +137,12 @@ final class ContractTests: XCTestCase {
     ])
     XCTAssertNil(TaskPresentation.commentEditedAt(uneditedRev1))
 
+    let uneditedRev1CrossedSecond: JSONValue = .object([
+      "id": .string("comment_rev1_crossed_second"), "kind": .string("comment"),
+      "created_at": .integer(base), "updated_at": .integer(base + 1), "revision": .integer(1),
+    ])
+    XCTAssertNil(TaskPresentation.commentEditedAt(uneditedRev1CrossedSecond))
+
     let uneditedRev1MissingCreated: JSONValue = .object([
       "id": .string("comment_rev1_no_created"), "kind": .string("comment"),
       "updated_at": .integer(base), "revision": .integer(1),
@@ -166,6 +172,12 @@ final class ContractTests: XCTestCase {
       "created_at": .integer(base), "updated_at": .integer(base + 120),
     ])
     XCTAssertEqual(TaskPresentation.commentEditedAt(legacyLaterEdit), base + 120)
+
+    let legacyZeroRevisionEdit: JSONValue = .object([
+      "id": .string("comment_legacy_zero_rev"), "kind": .string("comment"),
+      "created_at": .integer(base), "updated_at": .integer(base + 120), "revision": .integer(0),
+    ])
+    XCTAssertEqual(TaskPresentation.commentEditedAt(legacyZeroRevisionEdit), base + 120)
 
     for worklog: JSONValue in [
       .object([
