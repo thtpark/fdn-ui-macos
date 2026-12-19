@@ -768,16 +768,85 @@ public final class AppModel {
   }
 
   public func rooms(_ query: ReadQuery = ReadQuery(.rooms)) -> [RoomRecord] {
-    resource(query).items.compactMap { try? RoomRecord($0) }
+    var seen = Set<String>()
+    var unique: [RoomRecord] = []
+    for item in resource(query).items {
+      guard let room = try? RoomRecord(item), seen.insert(room.id).inserted else { continue }
+      unique.append(room)
+    }
+    return unique
   }
 
   public func roomMessages(_ roomID: String) -> [RoomMessageRecord] {
     let raw = resource(ReadQuery(.roomMessages, id: roomID)).items
-    return chronological(raw).compactMap { try? RoomMessageRecord($0) }
+    var seen = Set<String>()
+    var unique: [RoomMessageRecord] = []
+    for item in chronological(raw) {
+      guard let record = try? RoomMessageRecord(item), seen.insert(record.id).inserted else {
+        continue
+      }
+      unique.append(record)
+    }
+    return unique
+  }
+
+  public func knownRoomMessageIDs() -> Set<String> {
+    var ids = Set<String>()
+    for (loadedQuery, state) in resources {
+      switch loadedQuery.kind {
+      case .rooms:
+        for item in state.items {
+          if let lastID = item["last_message_id"]?.string?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !lastID.isEmpty
+          {
+            ids.insert(lastID)
+          }
+        }
+      case .room:
+        if let lastID = state.value?["last_message_id"]?.string?
+          .trimmingCharacters(in: .whitespacesAndNewlines),
+          !lastID.isEmpty
+        {
+          ids.insert(lastID)
+        }
+      case .roomMessages:
+        for item in state.items {
+          if let id = item.id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            ids.insert(id)
+          }
+        }
+      case .roomMessage:
+        if let id = state.value?.id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+          ids.insert(id)
+        }
+      default:
+        break
+      }
+    }
+    return ids
+  }
+
+  public func inboxPartition(_ query: ReadQuery = ReadQuery(.inbox)) -> InboxPartition {
+    InboxPartition.partition(
+      resource(query).items,
+      actorID: actor?.id,
+      roomMessageIDs: knownRoomMessageIDs())
   }
 
   public func totalUnreadRoomMessages(_ query: ReadQuery = ReadQuery(.rooms)) -> Int {
-    rooms(query).reduce(0) { $0 + $1.unreadCount }
+    rooms(query).reduce(0) { $0 + max(0, $1.unreadCount) }
+  }
+
+  public func totalUnreadInboxMessages(_ query: ReadQuery = ReadQuery(.inbox)) -> Int {
+    inboxPartition(query).totalUnreadCount
+  }
+
+  public func totalUnreadMessages(
+    roomsQuery: ReadQuery = ReadQuery(.rooms),
+    inboxQuery: ReadQuery = ReadQuery(.inbox)
+  ) -> Int {
+    totalUnreadRoomMessages(roomsQuery) + totalUnreadInboxMessages(inboxQuery)
   }
 
   public func openDirectRoom(with peerID: String) async throws -> RoomRecord {
@@ -793,12 +862,18 @@ public final class AppModel {
       throw CLIFailure.protocolError("Room creation omitted its room record.")
     }
     let room = try RoomRecord(raw)
+    if selectedMessageID?.hasPrefix("message_") == true {
+      selectedMessageID = nil
+    }
     selectedRoomID = room.id
     section = .messages
     return room
   }
 
   public func openProjectRoom(projectID: String) {
+    if selectedMessageID?.hasPrefix("message_") == true {
+      selectedMessageID = nil
+    }
     selectedRoomID = RoomRecord.projectRoomID(projectID)
     section = .messages
   }
@@ -822,6 +897,9 @@ public final class AppModel {
       Mutation(.roomSend, target: roomID, body: .object(payload)),
       notifyOnSuccess: !navigate)
     if navigate {
+      if selectedMessageID?.hasPrefix("message_") == true {
+        selectedMessageID = nil
+      }
       selectedRoomID = roomID
       section = .messages
     } else {
@@ -856,7 +934,7 @@ public final class AppModel {
   public func refreshOverview() async {
     guard let id = actor?.id else { return }
     for query in [
-      ReadQuery(.status), ReadQuery(.work), ReadQuery(.rooms),
+      ReadQuery(.status), ReadQuery(.work), ReadQuery(.rooms), ReadQuery(.inbox),
       ReadQuery(.taskSummary), ReadQuery(.tasks, status: "completed"),
       ReadQuery(.tasks, assignee: id),
       ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
@@ -886,9 +964,12 @@ public final class AppModel {
     case .messages:
       let scope = roomFilter == "all" ? "" : roomFilter
       await load(ReadQuery(.rooms, scope: scope))
+      await load(ReadQuery(.inbox))
       if let selectedRoomID {
         await load(ReadQuery(.room, id: selectedRoomID))
         await load(ReadQuery(.roomMessages, id: selectedRoomID))
+      } else if let selectedMessageID, selectedMessageID.hasPrefix("message_") {
+        await load(ReadQuery(.message, id: selectedMessageID))
       }
     case .agents:
       await load(ReadQuery(.agents))
@@ -1426,7 +1507,8 @@ public final class AppModel {
     ]
     if section == .overview {
       queries += [
-        ReadQuery(.work), ReadQuery(.rooms), ReadQuery(.tasks, assignee: actor.id),
+        ReadQuery(.work), ReadQuery(.rooms), ReadQuery(.inbox),
+        ReadQuery(.tasks, assignee: actor.id),
         ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
         ReadQuery(.note, id: actor.id, scope: "agent"),
       ]

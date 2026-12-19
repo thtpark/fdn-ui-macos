@@ -71,6 +71,8 @@ struct MessagesWorkspace: View {
       Divider()
       if model.section == .chat {
         ChatWorkspace(model: model)
+      } else if let inboxMessage = selectedInboxMessage {
+        InboxMessageDetailPane(model: model, message: inboxMessage)
       } else if let roomID = model.selectedRoomID {
         roomConversationPane(roomID: roomID)
       } else {
@@ -107,11 +109,19 @@ struct MessagesWorkspace: View {
         composerError = error.localizedDescription
       }
     }
-    .task(id: [roomsQuery.scope, model.selectedRoomID ?? ""]) {
+    .task(
+      id: [
+        model.actor?.id ?? "", roomsQuery.scope, model.selectedRoomID ?? "",
+        selectedInboxID ?? "",
+      ]
+    ) {
+      guard model.connected else { return }
       var queries: [ReadQuery] = [roomsQuery, ReadQuery(.inbox)]
       if let id = model.selectedRoomID {
         queries.append(ReadQuery(.room, id: id))
         queries.append(ReadQuery(.roomMessages, id: id))
+      } else if let inboxID = selectedInboxID {
+        queries.append(ReadQuery(.message, id: inboxID))
       }
       model.activeQueries = queries
       await model.load(roomsQuery)
@@ -119,7 +129,11 @@ struct MessagesWorkspace: View {
       if let id = model.selectedRoomID {
         await model.load(ReadQuery(.room, id: id))
         await model.load(ReadQuery(.roomMessages, id: id))
-      } else if let first = model.rooms(roomsQuery).first {
+      } else if let inboxID = selectedInboxID {
+        await model.load(ReadQuery(.message, id: inboxID))
+      } else if !showingAssistant, model.inboxPartition().allItems.isEmpty,
+        let first = model.rooms(roomsQuery).first
+      {
         model.selectedRoomID = first.id
       }
     }
@@ -131,12 +145,100 @@ struct MessagesWorkspace: View {
     }
   }
 
-  private var protectedHandoffs: [JSONValue] {
-    model.resource(ReadQuery(.inbox)).items.filter { msg in
-      let kind = msg["kind"]?.string ?? ""
-      let origin = msg["origin"]?.string ?? ""
-      return ["authentication", "authentication-refresh", "permission", "session", "health"]
-        .contains(kind) || (origin == "service" && kind == "direct")
+  private enum SidebarSelection: Hashable {
+    case inbox(String)
+    case room(String)
+  }
+
+  private var selectedInboxID: String? {
+    guard model.selectedRoomID == nil,
+      let id = model.selectedMessageID,
+      id.hasPrefix("message_")
+    else { return nil }
+    return id
+  }
+
+  private var selectedInboxMessage: JSONValue? {
+    guard let id = selectedInboxID else { return nil }
+    let partition = model.inboxPartition()
+    if let match = partition.allItems.first(where: { $0.id == id }) {
+      return match
+    }
+    if let cached = model.resource(ReadQuery(.message, id: id)).value,
+      !InboxPartition.isRuntimeControl(cached),
+      !InboxPartition.isRoomMessage(cached, roomMessageIDs: model.knownRoomMessageIDs())
+    {
+      return cached
+    }
+    return nil
+  }
+
+  private var sidebarSelection: Binding<SidebarSelection?> {
+    Binding(
+      get: {
+        guard model.section != .chat else { return nil }
+        if let inboxID = selectedInboxID {
+          return .inbox(inboxID)
+        }
+        if let roomID = model.selectedRoomID {
+          return .room(roomID)
+        }
+        return nil
+      },
+      set: { next in
+        guard let next else { return }
+        switch next {
+        case .inbox(let id):
+          model.selectedRoomID = nil
+          model.selectedMessageID = id
+        case .room(let roomID):
+          if model.selectedMessageID?.hasPrefix("message_") == true {
+            model.selectedMessageID = nil
+          }
+          model.selectedRoomID = roomID
+        }
+        if model.section == .chat {
+          model.section = .messages
+        }
+      })
+  }
+
+  private var inboxPartition: InboxPartition {
+    model.inboxPartition()
+  }
+
+  private func matchesSearch(_ message: JSONValue) -> Bool {
+    let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return true }
+    let senderName = model.name(for: message["sender_id"]?.string)
+    let category = InboxPartition.categoryTitle(for: message)
+    let body = message["body"]?.string ?? ""
+    let kind = message["kind"]?.string ?? ""
+    let projectName = InboxPartition.projectID(for: message).map { model.name(for: $0) } ?? ""
+    return senderName.localizedCaseInsensitiveContains(trimmed)
+      || category.localizedCaseInsensitiveContains(trimmed)
+      || body.localizedCaseInsensitiveContains(trimmed)
+      || kind.localizedCaseInsensitiveContains(trimmed)
+      || projectName.localizedCaseInsensitiveContains(trimmed)
+  }
+
+  private var visibleProtectedAlerts: [JSONValue] {
+    inboxPartition.protectedAlerts.filter(matchesSearch)
+  }
+
+  private var visibleOrdinaryDeliveries: [JSONValue] {
+    inboxPartition.ordinaryDeliveries.filter { msg in
+      switch model.roomFilter {
+      case "group":
+        return false
+      case "project":
+        guard InboxPartition.projectID(for: msg) != nil else { return false }
+      case "direct":
+        guard InboxPartition.projectID(for: msg) == nil else { return false }
+      default:
+        break
+      }
+      return matchesSearch(msg)
     }
   }
 
@@ -181,20 +283,6 @@ struct MessagesWorkspace: View {
           .disabled(!model.manualAvailable || model.writing)
           .accessibilityIdentifier("new-room-button")
         }
-      }
-
-      if !protectedHandoffs.isEmpty {
-        DisclosureGroup("Agent alerts & handoffs (\(protectedHandoffs.count))") {
-          VStack(alignment: .leading, spacing: 10) {
-            ForEach(protectedHandoffs, id: \.id) { handoff in
-              ConversationMessageView(model: model, message: handoff)
-              Divider()
-            }
-          }
-          .padding(.top, 6)
-        }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.orange)
       }
 
       HStack(spacing: 8) {
@@ -274,25 +362,80 @@ struct MessagesWorkspace: View {
       ResourceContent(state: model.resource(roomsQuery)) { _ in
         EmptyView()
       }
+      if let inboxFailure = model.resource(ReadQuery(.inbox)).failure {
+        HStack(spacing: 8) {
+          ErrorNotice(message: inboxFailure)
+          Button("Retry") {
+            Task { await model.load(ReadQuery(.inbox), reset: true) }
+          }
+          .controlSize(.small)
+        }
+      }
 
-      List(
-        selection: Binding(
-          get: { model.section == .chat ? nil : model.selectedRoomID },
-          set: { newID in
-            if let newID {
-              model.selectedRoomID = newID
-              if model.section == .chat { model.section = .messages }
+      List(selection: sidebarSelection) {
+        if !visibleProtectedAlerts.isEmpty {
+          Section {
+            ForEach(visibleProtectedAlerts, id: \.id) { handoff in
+              if let id = handoff.id {
+                InboxSidebarRow(model: model, message: handoff, isProtected: true)
+                  .tag(SidebarSelection.inbox(id))
+                  .accessibilityIdentifier("inbox-alert-row-\(id)")
+              }
             }
-          })
-      ) {
-        ForEach(loadedRooms) { room in
-          RoomSidebarRow(model: model, room: room)
-            .tag(room.id)
+          } header: {
+            InboxSectionHeader(
+              title: "Agent alerts & handoffs",
+              totalCount: visibleProtectedAlerts.count,
+              unreadCount: visibleProtectedAlerts.filter(InboxPartition.isUnread).count,
+              tint: .orange
+            )
+            .accessibilityIdentifier("messages-protected-alerts-section")
+          }
+        }
+
+        if !visibleOrdinaryDeliveries.isEmpty {
+          Section {
+            ForEach(visibleOrdinaryDeliveries, id: \.id) { delivery in
+              if let id = delivery.id {
+                InboxSidebarRow(model: model, message: delivery, isProtected: false)
+                  .tag(SidebarSelection.inbox(id))
+                  .accessibilityIdentifier("inbox-delivery-row-\(id)")
+              }
+            }
+          } header: {
+            InboxSectionHeader(
+              title: "Announcements & requests",
+              totalCount: visibleOrdinaryDeliveries.count,
+              unreadCount: visibleOrdinaryDeliveries.filter(InboxPartition.isUnread).count,
+              tint: Color.foundationAccent
+            )
+            .accessibilityIdentifier("messages-ordinary-inbox-section")
+          }
+        }
+
+        if !visibleProtectedAlerts.isEmpty || !visibleOrdinaryDeliveries.isEmpty {
+          Section {
+            ForEach(loadedRooms) { room in
+              RoomSidebarRow(model: model, room: room)
+                .tag(SidebarSelection.room(room.id))
+            }
+          } header: {
+            Text("Conversations")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(.secondary)
+          }
+        } else {
+          ForEach(loadedRooms) { room in
+            RoomSidebarRow(model: model, room: room)
+              .tag(SidebarSelection.room(room.id))
+          }
         }
       }
       .listStyle(.plain)
 
-      if model.resource(roomsQuery).value != nil && loadedRooms.isEmpty {
+      if model.resource(roomsQuery).value != nil && loadedRooms.isEmpty
+        && visibleProtectedAlerts.isEmpty && visibleOrdinaryDeliveries.isEmpty
+      {
         Text("No matching conversations.")
           .font(.callout).foregroundStyle(.secondary)
           .padding(.vertical, 8)
@@ -1380,5 +1523,367 @@ struct ConversationMessageView: View {
       MessageContent(model: model, message: message)
       HumanHelpButton(model: model, message: message)
     }
+  }
+}
+
+private struct InboxSectionHeader: View {
+  let title: String
+  let totalCount: Int
+  let unreadCount: Int
+  let tint: Color
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Text("\(title) (\(totalCount))")
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(tint)
+      Spacer(minLength: 4)
+      if unreadCount > 0 {
+        Text("\(unreadCount) unread")
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(.white)
+          .padding(.horizontal, 6).padding(.vertical, 1)
+          .background(tint, in: Capsule())
+      }
+    }
+    .padding(.vertical, 2)
+  }
+}
+
+private struct InboxSidebarRow: View {
+  let model: AppModel
+  let message: JSONValue
+  let isProtected: Bool
+
+  private var unread: Bool {
+    InboxPartition.isUnread(message)
+  }
+
+  private var tint: Color {
+    isProtected ? .orange : Color.foundationAccent
+  }
+
+  var body: some View {
+    let summary = InboxPartition.headlineAndPreview(for: message)
+    HStack(alignment: .top, spacing: 10) {
+      ZStack {
+        Circle()
+          .fill(tint.opacity(0.14))
+          .frame(width: 34, height: 34)
+        Image(systemName: InboxPartition.symbol(for: message))
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(tint)
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 5) {
+          Text(model.name(for: message["sender_id"]?.string))
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+          if message["origin"]?.string == "ai" {
+            Text("AI")
+              .font(.system(size: 9, weight: .semibold))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 5).padding(.vertical, 1)
+              .background(Color.secondary.opacity(0.14), in: Capsule())
+          }
+          Spacer(minLength: 4)
+          Text(InboxPartition.categoryTitle(for: message))
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(tint.opacity(0.12), in: Capsule())
+        }
+        if let headline = summary.headline {
+          Text(headline)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+        }
+        HStack(alignment: .center, spacing: 6) {
+          Text(summary.preview)
+            .font(.caption)
+            .foregroundStyle(unread ? .primary : .secondary)
+            .fontWeight(unread ? .medium : .regular)
+            .lineLimit(2)
+          Spacer(minLength: 4)
+          if let reqState = message["request"]?["state"]?.string, !reqState.isEmpty {
+            StateBadge(text: reqState)
+          }
+          if unread {
+            Circle()
+              .fill(tint)
+              .frame(width: 8, height: 8)
+              .accessibilityLabel("Unread")
+          }
+        }
+      }
+    }
+    .padding(.vertical, 5)
+  }
+}
+
+private struct InboxMessageDetailPane: View {
+  let model: AppModel
+  let message: JSONValue
+
+  private var isProtected: Bool {
+    InboxPartition.isProtectedAlert(message)
+  }
+
+  private var unread: Bool {
+    InboxPartition.isUnread(message)
+  }
+
+  private var tint: Color {
+    isProtected ? .orange : Color.foundationAccent
+  }
+
+  private var existingDirectRoom: RoomRecord? {
+    guard let other = MessageConversation.otherParty(message, actorID: model.actor?.id),
+      let actorID = model.actor?.id
+    else { return nil }
+    let targetID = RoomRecord.directRoomID(actorID, other)
+    return model.rooms().first { $0.id == targetID }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      header
+      Divider()
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          if isProtected {
+            VStack(alignment: .leading, spacing: 12) {
+              ConversationMessageView(model: model, message: message)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+              Color(nsColor: .controlBackgroundColor),
+              in: RoundedRectangle(cornerRadius: 14)
+            )
+            .overlay(
+              RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
+            )
+            .accessibilityIdentifier("protected-alert-detail-card")
+          } else {
+            OrdinaryInboxDeliveryCard(model: model, message: message)
+              .accessibilityIdentifier("ordinary-inbox-detail-card")
+
+            actionRow
+          }
+        }
+        .padding(22)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color.workspaceCanvas)
+  }
+
+  private var header: some View {
+    HStack(spacing: 12) {
+      ZStack {
+        Circle()
+          .fill(tint.opacity(0.14))
+          .frame(width: 38, height: 38)
+        Image(systemName: InboxPartition.symbol(for: message))
+          .foregroundStyle(tint)
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 8) {
+          Text(InboxPartition.categoryTitle(for: message))
+            .font(.headline)
+          if let state = message["state"]?.string, !state.isEmpty {
+            StateBadge(text: state)
+          }
+          Text(unread ? "Unread" : "Read")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(unread ? tint : .secondary)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(
+              (unread ? tint : Color.secondary).opacity(0.14),
+              in: Capsule()
+            )
+            .accessibilityIdentifier("inbox-detail-read-badge")
+        }
+        HStack(spacing: 6) {
+          Text("From \(model.name(for: message["sender_id"]?.string))")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          if let created = message["created_at"]?.integer, created > 0 {
+            Text("·")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Text(Date(timeIntervalSince1970: TimeInterval(created)), style: .date)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            Text(Date(timeIntervalSince1970: TimeInterval(created)), style: .time)
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+      }
+      Spacer()
+      if !isProtected,
+        unread,
+        let id = message.id,
+        message["recipient_id"]?.string == model.actor?.id
+      {
+        Button("Mark read") {
+          Task {
+            _ = try? await model.perform(
+              Mutation(.messageRead, target: id), notifyOnSuccess: false)
+          }
+        }
+        .controlSize(.small)
+        .disabled(!model.messageReadAvailable || model.writing)
+        .accessibilityIdentifier("inbox-mark-read-button")
+      }
+      if !isProtected, let projectID = InboxPartition.projectID(for: message) {
+        Button {
+          model.selectedMessageID = nil
+          model.openProjectRoom(projectID: projectID)
+        } label: {
+          Label("Project room", systemImage: "folder")
+        }
+        .controlSize(.small)
+        .accessibilityIdentifier("inbox-open-project-room-button")
+      }
+      if !isProtected, let directRoom = existingDirectRoom {
+        Button {
+          model.selectedMessageID = nil
+          model.selectedRoomID = directRoom.id
+        } label: {
+          Label("1:1 chat", systemImage: "bubble.left")
+        }
+        .controlSize(.small)
+        .accessibilityIdentifier("inbox-open-direct-room-button")
+      }
+    }
+    .padding(.horizontal, 20)
+    .padding(.vertical, 12)
+    .background(.background)
+  }
+
+  @ViewBuilder
+  private var actionRow: some View {
+    if !isProtected, let id = message.id {
+      HStack(spacing: 10) {
+        if MessageConversation.otherParty(message, actorID: model.actor?.id) != nil,
+          ["direct", "request", "request-update"].contains(message["kind"]?.string ?? "")
+        {
+          ManualButton(
+            title: "Reply",
+            symbol: "arrowshape.turn.up.left",
+            model: model,
+            request: EditorRequest(.reply, target: id, basis: message))
+        }
+        if message["recipient_id"]?.string == model.actor?.id,
+          !InboxPartition.isRuntimeControl(message)
+        {
+          if InboxPartition.isOperationalRequest(message) {
+            ManualButton(
+              title: "Report request state…",
+              symbol: "text.badge.checkmark",
+              model: model,
+              request: EditorRequest(.requestReport, target: id, basis: message))
+          } else {
+            ManualButton(
+              title: "Handle / defer…",
+              symbol: "checkmark.circle",
+              model: model,
+              request: EditorRequest(.messageReceipt, target: id, basis: message))
+          }
+        }
+        Spacer(minLength: 0)
+      }
+    }
+  }
+}
+
+private struct OrdinaryInboxDeliveryCard: View {
+  let model: AppModel
+  let message: JSONValue
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 8) {
+        EntityLink(message["sender_id"]?.string)
+          .font(.subheadline.weight(.semibold))
+        if message["origin"]?.string == "ai" {
+          Text("AI")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Color.secondary.opacity(0.14), in: Capsule())
+        }
+        Spacer()
+        StateBadge(text: InboxPartition.categoryTitle(for: message))
+      }
+
+      if let announcement = message["announcement"]?.object {
+        HStack(spacing: 10) {
+          if let scope = announcement["scope"]?.string, !scope.isEmpty {
+            StateBadge(text: "scope: \(scope)")
+          }
+          if let kind = announcement["kind"]?.string, !kind.isEmpty {
+            StateBadge(text: kind)
+          }
+          if let projectID = InboxPartition.projectID(for: message) {
+            EntityLink(projectID)
+              .font(.caption.weight(.medium))
+          }
+        }
+      }
+
+      if let request = message["request"]?.object {
+        VStack(alignment: .leading, spacing: 6) {
+          HStack(spacing: 10) {
+            StateBadge(text: request["state"]?.string ?? "queued")
+            if let actionKind = request["action"]?["kind"]?.string, !actionKind.isEmpty {
+              StateBadge(text: "action: \(actionKind)")
+            }
+            if let projectID = InboxPartition.projectID(for: message) {
+              EntityLink(projectID)
+                .font(.caption.weight(.medium))
+            }
+            if let taskID = InboxPartition.taskID(for: message) {
+              EntityLink(taskID)
+                .font(.caption.weight(.medium))
+            }
+          }
+          if let reason = request["reason"]?.string, !reason.isEmpty {
+            Text("Decision note: \(reason)")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+        }
+      }
+
+      if let update = message["request_update"]?.object {
+        HStack(spacing: 10) {
+          if let state = update["state"]?.string, !state.isEmpty {
+            StateBadge(text: state)
+          }
+          if let reqID = update["request_id"]?.string, !reqID.isEmpty {
+            EntityLink(reqID)
+              .font(.caption.weight(.medium))
+          }
+        }
+      }
+
+      MessageContent(model: model, message: message)
+    }
+    .padding(18)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      Color(nsColor: .controlBackgroundColor),
+      in: RoundedRectangle(cornerRadius: 14)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 14)
+        .strokeBorder(Color.secondary.opacity(0.16), lineWidth: 1)
+    )
   }
 }

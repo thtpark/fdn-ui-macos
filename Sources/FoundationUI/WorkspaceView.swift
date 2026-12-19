@@ -226,7 +226,7 @@ public struct WorkspaceView: View {
 
   private func primaryNavButton(_ destination: PrimaryDestination) -> some View {
     let selected = activeDestination == destination
-    let unread = destination == .messages && model.connected ? model.totalUnreadRoomMessages() : 0
+    let unread = destination == .messages && model.connected ? model.totalUnreadMessages() : 0
     return Button {
       switch destination {
       case .tasks: model.section = .tasks
