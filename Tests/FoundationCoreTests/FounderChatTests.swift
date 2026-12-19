@@ -16,6 +16,9 @@ final class FounderChatTests: XCTestCase {
   }
 
   override func tearDown() async throws {
+    #if os(macOS)
+      AntigravityACPClient.shutdownWarmRunners()
+    #endif
     if let directory, FileManager.default.fileExists(atPath: directory.path) {
       try FileManager.default.removeItem(at: directory)
     }
@@ -221,17 +224,22 @@ final class FounderChatTests: XCTestCase {
 
   #if os(macOS)
     func testCopilotCodexAndAntigravityNativeModelAdaptersWithFixtureBinaries() async throws {
-      let client = NativeChatModelClient()
+      let fakeHome = directory.appendingPathComponent("home", isDirectory: true)
+      try FileManager.default.createDirectory(
+        at: fakeHome, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let client = NativeChatModelClient(homeDirectory: fakeHome)
 
       let copilotBin = directory.appendingPathComponent("fixture-copilot")
       let copilotScript = """
         #!/usr/bin/env python3
-        import json, sys
+        import json, os, sys
         args = sys.argv[1:]
         assert "--output-format" in args and "json" in args
         assert "--available-tools=" in args
         assert "--no-ask-user" in args and "--no-auto-update" in args
         assert "--disable-builtin-mcps" in args
+        assert os.environ.get("HOME") == \(String(reflecting: fakeHome.standardizedFileURL.path))
+        assert not any(k.startswith("ANTIGRAVITY_") for k in os.environ)
         prompt = sys.stdin.read()
         assert "FDN_TEST_PROMPT" in prompt
         assert "FDN_TEST_PROMPT" not in " ".join(args)
@@ -255,10 +263,12 @@ final class FounderChatTests: XCTestCase {
       let codexBin = directory.appendingPathComponent("fixture-codex")
       let codexScript = """
         #!/usr/bin/env python3
-        import json, pathlib, sys
+        import json, os, pathlib, sys
         args = sys.argv[1:]
         assert "--sandbox" in args and "read-only" in args
         assert "features.shell_tool=false" in args
+        assert os.environ.get("HOME") == \(String(reflecting: fakeHome.standardizedFileURL.path))
+        assert not any(k.startswith("ANTIGRAVITY_") for k in os.environ)
         out_index = args.index("--output-last-message")
         out_file = pathlib.Path(args[out_index + 1])
         prompt = sys.stdin.read()
@@ -281,10 +291,16 @@ final class FounderChatTests: XCTestCase {
       let agyBin = directory.appendingPathComponent("fixture-agy")
       let agyScript = """
         #!/usr/bin/env python3
-        import json, sys
+        import json, os, pathlib, sys
         args = sys.argv[1:]
         assert args[0] == "acp" and "--stdio" in args
         assert "--gemini-dir" in args
+        assert os.environ.get("HOME") == \(String(reflecting: fakeHome.standardizedFileURL.path))
+        assert os.environ.get("GEMINI_API_KEY") is None
+        assert not any(k.startswith("ANTIGRAVITY_") for k in os.environ)
+        gdir_root = pathlib.Path(args[args.index("--gemini-dir") + 1])
+        assert (gdir_root / "antigravity-cli/settings.json").is_file()
+        assert (gdir_root / "config/agents/fdn-founder-chat/agent.md").is_file()
         while True:
             raw = sys.stdin.readline()
             if not raw:
@@ -314,7 +330,6 @@ final class FounderChatTests: XCTestCase {
       try FileManager.default.setAttributes(
         [.posixPermissions: 0o700], ofItemAtPath: agyBin.path)
 
-      let fakeHome = directory.appendingPathComponent("home", isDirectory: true)
       let invDir = fakeHome.appendingPathComponent("inv_1", isDirectory: true)
       try FileManager.default.createDirectory(
         at: invDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -322,6 +337,22 @@ final class FounderChatTests: XCTestCase {
         executable: agyBin.path, prompt: "FDN_AGY_PROMPT", model: "gemini-fixture",
         home: fakeHome, invocationDir: invDir, timeout: 15)
       XCTAssertEqual(try ChatStepEnvelope.parse(agyReply).reply, "Antigravity fixture ok")
+
+      let agyViaClient = try await client.complete(
+        prompt: "FDN_AGY_PROMPT",
+        provider: ChatProviderOption(
+          id: "antigravity", version: "1.6.1", path: agyBin.path,
+          authentication: "authenticated", models: ["gemini-fixture"]),
+        model: "gemini-fixture", timeout: 15)
+      XCTAssertEqual(try ChatStepEnvelope.parse(agyViaClient).reply, "Antigravity fixture ok")
+
+      let isolatedScratch = fakeHome.appendingPathComponent(
+        "Library/Application Support/FoundationDesktop/.chat-invocations", isDirectory: true)
+      XCTAssertTrue(FileManager.default.fileExists(atPath: isolatedScratch.path))
+      let leftoverInvocations = try FileManager.default.contentsOfDirectory(
+        atPath: isolatedScratch.path
+      ).filter { $0.hasPrefix("inv_") }
+      XCTAssertTrue(leftoverInvocations.isEmpty, "Expected invocation dirs cleaned up: \(leftoverInvocations)")
 
       let shell = LocalShellRunner()
       let shellResult = try await shell.execute(
@@ -937,6 +968,32 @@ final class FounderChatTests: XCTestCase {
       XCTAssertEqual(rpcEvents.filter { $0 == "session/new" }.count, 1)
       XCTAssertEqual(rpcEvents.filter { $0 == "session/prompt" }.count, 2)
       XCTAssertEqual(rpcEvents.filter { $0 == "session/close" }.count, 1)
+
+      // 7. Verify warm ACP directory removal while a runner is parked evicts the stale runner
+      // and recreates owner-only 0600 settings.json/agent.md without Code 260 failures.
+      let warmDirsBefore = try FileManager.default.contentsOfDirectory(
+        at: fakeHome, includingPropertiesForKeys: nil
+      ).filter { $0.lastPathComponent.hasPrefix(".warm-acp-") }
+      XCTAssertFalse(warmDirsBefore.isEmpty)
+      for warmDir in warmDirsBefore {
+        try FileManager.default.removeItem(at: warmDir)
+      }
+      let recoveryInv = fakeHome.appendingPathComponent("inv_warm_recreated", isDirectory: true)
+      let recoveredReply = try await AntigravityACPClient.complete(
+        executable: managedAgy.path, prompt: "Recover after warm dir removal", model: "",
+        home: fakeHome, invocationDir: recoveryInv, stateDir: customState.path, timeout: 15)
+      XCTAssertTrue(recoveredReply.contains("turn_sess_1:p1:"), recoveredReply)
+      let warmDirsAfter = try FileManager.default.contentsOfDirectory(
+        at: fakeHome, includingPropertiesForKeys: nil
+      ).filter { $0.lastPathComponent.hasPrefix(".warm-acp-") }
+      XCTAssertEqual(warmDirsAfter.count, 1)
+      let recreatedSettings = warmDirsAfter[0].appendingPathComponent(
+        "antigravity-gemini/antigravity-cli/settings.json")
+      var settingsStat = stat()
+      XCTAssertEqual(Darwin.lstat(recreatedSettings.path, &settingsStat), 0)
+      XCTAssertEqual(settingsStat.st_mode & 0o777, 0o600)
+      XCTAssertNil(
+        AntigravityACPClient.resolveAntigravityAPIKey(home: fakeHome, stateDir: customState))
     }
   #endif
 
