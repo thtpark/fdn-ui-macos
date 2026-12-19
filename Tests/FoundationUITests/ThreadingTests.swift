@@ -130,7 +130,13 @@ final class ThreadingTests: XCTestCase {
       "body": .string("Rapidly edited root"), "created_at": .integer(100),
       "updated_at": .integer(100), "revision": .integer(2), "generation": .integer(2),
     ])
-    let replyUnedited = entry("reply_rev1", parent: "root_same_sec", time: 110)
+    let replyUnedited: JSONValue = .object([
+      "id": .string("reply_rev1"), "task_id": .string(PreviewIDs.task),
+      "kind": .string("comment"), "parent_id": .string("root_same_sec"),
+      "author_id": .string(PreviewIDs.atlas), "body": .string("Unedited reply across second"),
+      "created_at": .integer(110), "updated_at": .integer(111), "revision": .integer(1),
+      "generation": .integer(1),
+    ])
     let replyLaterEdit: JSONValue = .object([
       "id": .string("reply_later"), "task_id": .string(PreviewIDs.task),
       "kind": .string("comment"), "parent_id": .string("root_same_sec"),
