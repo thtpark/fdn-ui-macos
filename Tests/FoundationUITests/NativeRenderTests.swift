@@ -8,6 +8,21 @@ import XCTest
 
 @testable import FoundationUI
 
+// Draw at Retina resolution even on a 1× runner, preserving the view's logical layout.
+@MainActor
+func captureRetinaBitmap(_ view: NSView) throws -> NSBitmapImageRep {
+  view.layoutSubtreeIfNeeded()
+  let size = view.bounds.size
+  let image = try XCTUnwrap(
+    NSBitmapImageRep(
+      bitmapDataPlanes: nil, pixelsWide: Int(ceil(size.width * 2)),
+      pixelsHigh: Int(ceil(size.height * 2)), bitsPerSample: 8, samplesPerPixel: 4,
+      hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+  image.size = size
+  view.cacheDisplay(in: view.bounds, to: image)
+  return image
+}
+
 private actor DiagnosticRenderingCLI: AgentCLI {
   let diagnostic: JSONValue
   let preview = PreviewCLI()
@@ -590,9 +605,7 @@ final class NativeRenderTests: XCTestCase {
     host.layoutSubtreeIfNeeded()
     try await Task.sleep(for: .milliseconds(200))
     host.layoutSubtreeIfNeeded()
-    try save(host, name: name)
-    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let bitmap = try save(host, name: name)
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["en-US"]
@@ -777,10 +790,9 @@ final class NativeRenderTests: XCTestCase {
     window.contentView = nil
   }
 
-  private func save<V: View>(_ host: NSHostingView<V>, name: String) throws {
-    host.layoutSubtreeIfNeeded()
-    let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: image)
+  @discardableResult
+  private func save<V: View>(_ host: NSHostingView<V>, name: String) throws -> NSBitmapImageRep {
+    let image = try captureRetinaBitmap(host)
     if name.hasPrefix("editor-") {
       let background = try XCTUnwrap(image.colorAt(x: 4, y: 4))
       XCTAssertGreaterThan(
@@ -808,6 +820,7 @@ final class NativeRenderTests: XCTestCase {
       try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
       try bytes.write(to: output.appendingPathComponent("\(name).png"))
     }
+    return image
   }
 
   func testNativeMessageContentAcknowledgesVisibleIncomingMessagesOnly() async throws {

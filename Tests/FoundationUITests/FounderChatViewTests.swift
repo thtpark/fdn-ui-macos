@@ -883,8 +883,7 @@ final class FounderChatViewTests: XCTestCase {
     view.layoutSubtreeIfNeeded()
     try await Task.sleep(for: .milliseconds(200))
     view.layoutSubtreeIfNeeded()
-    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-    view.cacheDisplay(in: view.bounds, to: bitmap)
+    let bitmap = try captureRetinaBitmap(view)
     let image = try XCTUnwrap(bitmap.cgImage)
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate

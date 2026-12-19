@@ -134,8 +134,7 @@ final class AdministrationViewTests: XCTestCase {
   }
 
   private func renderedText(_ view: NSView) throws -> String {
-    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-    view.cacheDisplay(in: view.bounds, to: bitmap)
+    let bitmap = try captureRetinaBitmap(view)
     let image = try XCTUnwrap(bitmap.cgImage)
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
