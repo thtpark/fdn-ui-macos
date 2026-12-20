@@ -1432,7 +1432,27 @@ public enum CopilotEventParser {
 
 #if os(macOS)
   public struct NativeChatModelClient: ChatModelClient {
-    public init() {}
+    private let homeDirectoryOverride: URL?
+
+    public init(homeDirectory: URL? = nil) {
+      self.homeDirectoryOverride = homeDirectory
+    }
+
+    private func resolvedHomeDirectory() -> URL {
+      if let homeDirectoryOverride {
+        return homeDirectoryOverride.standardizedFileURL
+      }
+      if let envHome = ProcessInfo.processInfo.environment["HOME"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+        envHome.hasPrefix("/")
+      {
+        let candidate = URL(fileURLWithPath: envHome, isDirectory: true).standardizedFileURL
+        if AntigravityACPClient.isOwnedRealDirectory(candidate) {
+          return candidate
+        }
+      }
+      return FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+    }
 
     public func discoverProviders(cli: any AgentCLI, settings: ConnectionSettings) async
       -> [ChatProviderOption]
@@ -1568,7 +1588,7 @@ public enum CopilotEventParser {
         return content
       }
 
-      let home = FileManager.default.homeDirectoryForCurrentUser
+      let home = resolvedHomeDirectory()
       let scratchBase = home.appendingPathComponent(
         "Library/Application Support/FoundationDesktop/.chat-invocations", isDirectory: true)
       try Self.ensurePrivateDirectory(scratchBase)
@@ -1578,6 +1598,7 @@ public enum CopilotEventParser {
         at: invocationDir, withIntermediateDirectories: false,
         attributes: [.posixPermissions: 0o700])
       defer { try? FileManager.default.removeItem(at: invocationDir) }
+      let subprocessEnv = AntigravityACPClient.providerSubprocessEnvironment(home: home)
 
       switch provider.id {
       case "copilot":
@@ -1591,14 +1612,14 @@ public enum CopilotEventParser {
           args += ["--model", model]
           if ChatModelContextWindow.supportsCopilotLongContextTier(model: model),
             await Self.copilotSupportsContextFlag(
-              executable: provider.path, directory: invocationDir)
+              executable: provider.path, directory: invocationDir, environment: subprocessEnv)
           {
             args += ["--context", "long_context"]
           }
         }
         let output = try await ProviderSubprocess.run(
           executable: provider.path, arguments: args, directory: invocationDir,
-          input: promptData, timeout: timeout)
+          environment: subprocessEnv, input: promptData, timeout: timeout)
         guard output.exitStatus == 0 else {
           throw CLIFailure(
             code: "provider-failed",
@@ -1633,13 +1654,19 @@ public enum CopilotEventParser {
         args += ["--output-last-message", replyFile.path, "-"]
         let output = try await ProviderSubprocess.run(
           executable: provider.path, arguments: args, directory: invocationDir,
-          input: promptData, timeout: timeout)
+          environment: subprocessEnv, input: promptData, timeout: timeout)
         guard output.exitStatus == 0 else {
           throw CLIFailure(
             code: "provider-failed",
             message: "Codex exited with status \(output.exitStatus).")
         }
-        let replyData = try Data(contentsOf: replyFile)
+        guard
+          let replyData = AntigravityACPClient.readOwnedRegularFileBytes(
+            at: replyFile, maxBytes: 2 * 1024 * 1024 + 1)
+        else {
+          throw CLIFailure(
+            code: "provider-failed", message: "Codex did not produce a readable response file.")
+        }
         guard replyData.count <= 2 * 1024 * 1024 else {
           throw CLIFailure(
             code: "provider-failed", message: "Codex response exceeded the 2 MiB limit.")
@@ -1678,7 +1705,7 @@ public enum CopilotEventParser {
       {
         return nil
       }
-      let home = FileManager.default.homeDirectoryForCurrentUser
+      let home = resolvedHomeDirectory()
       let scratchBase = home.appendingPathComponent(
         "Library/Application Support/FoundationDesktop/.chat-invocations", isDirectory: true)
       guard (try? Self.ensurePrivateDirectory(scratchBase)) != nil else { return nil }
@@ -1710,15 +1737,16 @@ public enum CopilotEventParser {
     private static let capabilityLock = NSLock()
     nonisolated(unsafe) private static var copilotContextFlagCache: [String: Bool] = [:]
 
-    private static func copilotSupportsContextFlag(executable: String, directory: URL) async -> Bool
-    {
+    private static func copilotSupportsContextFlag(
+      executable: String, directory: URL, environment: [String: String]
+    ) async -> Bool {
       if let cached = capabilityLock.withLock({ copilotContextFlagCache[executable] }) {
         return cached
       }
       guard
         let output = try? await ProviderSubprocess.run(
-          executable: executable, arguments: ["--help"], directory: directory, input: Data(),
-          timeout: 5),
+          executable: executable, arguments: ["--help"], directory: directory,
+          environment: environment, input: Data(), timeout: 5),
         output.exitStatus == 0
       else {
         return false
@@ -1785,6 +1813,7 @@ public enum CopilotEventParser {
     private let executable: String
     private let arguments: [String]
     private let directory: URL
+    private let environment: [String: String]
     private let input: Data
     private let timeout: Int
     private var process: Process?
@@ -1794,26 +1823,32 @@ public enum CopilotEventParser {
     private var stderrBytes = 0
 
     private init(
-      executable: String, arguments: [String], directory: URL, input: Data, timeout: Int
+      executable: String, arguments: [String], directory: URL, environment: [String: String],
+      input: Data, timeout: Int
     ) {
       self.executable = executable
       self.arguments = arguments
       self.directory = directory
+      self.environment = environment
       self.input = input
       self.timeout = timeout
     }
 
     static func run(
-      executable: String, arguments: [String], directory: URL, input: Data, timeout: Int
+      executable: String, arguments: [String], directory: URL, environment: [String: String],
+      input: Data, timeout: Int
     ) async throws -> ProcessOutput {
       let runner = ProviderSubprocess(
-        executable: executable, arguments: arguments, directory: directory, input: input,
-        timeout: timeout)
-      return try await withTaskCancellationHandler {
-        try await Task.detached(priority: .userInitiated) { try runner.execute() }.value
+        executable: executable, arguments: arguments, directory: directory,
+        environment: environment, input: input, timeout: timeout)
+      let result: Result<ProcessOutput, any Error> = await withTaskCancellationHandler {
+        await Task.detached(priority: .userInitiated) {
+          Result { try runner.execute() }
+        }.value
       } onCancel: {
         runner.stop(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
       }
+      return try result.get()
     }
 
     private func execute() throws -> ProcessOutput {
@@ -1827,7 +1862,7 @@ public enum CopilotEventParser {
       child.executableURL = URL(fileURLWithPath: executable)
       child.arguments = arguments
       child.currentDirectoryURL = directory
-      child.environment = ProcessInfo.processInfo.environment
+      child.environment = environment
       child.standardOutput = outPipe
       child.standardError = errPipe
       child.standardInput = inPipe
@@ -1944,6 +1979,7 @@ public enum CopilotEventParser {
 
   public enum AntigravityACPClient {
     private static let agentName = "fdn-founder-chat"
+    private static let environmentLock = NSLock()
     private static let sharedAuthFiles = [
       "antigravity-oauth-token", "installation_id", "jetski_state.pbtxt",
       "google_accounts.json", "oauth_creds.json",
@@ -1951,124 +1987,174 @@ public enum CopilotEventParser {
 
     fileprivate struct PreparedEnvironment: Sendable {
       let executable: String
+      let executableSignature: String
+      let home: URL
+      let rawStateDir: String
       let warmBase: URL
+      let warmBaseSignature: String
+      let agentDir: URL
+      let agentDirSignature: String
+      let agentFile: URL
+      let agentFileSignature: String
       let settingsDir: URL
+      let settingsDirSignature: String
+      let settingsFile: URL
+      let settingsFileSignature: String
       let oauthSourceDir: URL?
       let apiKey: String?
+      let environment: [String: String]
       let poolKey: String
       let args: [String]
+    }
+
+    public static func shutdownWarmRunners() {
+      WarmACPRunnerPool.shared.shutdownAll()
     }
 
     private static func prepareEnvironment(
       executable: String, home: URL, invocationDir: URL, stateDir: String
     ) throws -> PreparedEnvironment {
-      let homePath = home.standardizedFileURL.path
-      let invPath = invocationDir.standardizedFileURL.path
-      guard invPath.hasPrefix(homePath + "/") else {
+      guard isSubpath(invocationDir, of: home) else {
         throw CLIFailure(
           code: "prerequisite",
           message: "Antigravity isolated invocation state must reside inside HOME.")
       }
 
-      let resolvedStateDir = effectiveStateDir(stateDir: stateDir, executable: executable)
-      let apiKey = resolveAntigravityAPIKey(home: home, stateDir: resolvedStateDir)
-      let oauthSourceDir: URL? =
-        apiKey == nil ? resolveAntigravityOAuthDir(home: home, stateDir: resolvedStateDir) : nil
-      let authKeyMaterial =
-        apiKey.map {
-          "apikey:" + SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
+      return try environmentLock.withLock {
+        let resolvedStateDir = effectiveStateDir(stateDir: stateDir, executable: executable)
+        let apiKey = resolveAntigravityAPIKey(home: home, stateDir: resolvedStateDir)
+        let oauthSourceDir: URL? =
+          apiKey == nil ? resolveAntigravityOAuthDir(home: home, stateDir: resolvedStateDir) : nil
+        let authKeyMaterial =
+          apiKey.map {
+            "apikey:" + SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
+          }
+          ?? ("oauth:" + (oauthSourceDir?.standardizedFileURL.path ?? ""))
+        let identityDigest = String(
+          SHA256.hash(data: Data("\(executable)|\(authKeyMaterial)".utf8))
+            .map { String(format: "%02x", $0) }.joined().prefix(16))
+
+        let warmBase = invocationDir.deletingLastPathComponent()
+          .appendingPathComponent(".warm-acp-\(identityDigest)", isDirectory: true)
+        let geminiDir = warmBase.appendingPathComponent("antigravity-gemini", isDirectory: true)
+        guard isSubpath(geminiDir, of: home) else {
+          throw CLIFailure(
+            code: "prerequisite",
+            message: "Antigravity isolated invocation state must reside inside HOME.")
         }
-        ?? ("oauth:" + (oauthSourceDir?.standardizedFileURL.path ?? ""))
-      let identityDigest = String(
-        SHA256.hash(data: Data("\(executable)|\(authKeyMaterial)".utf8))
-          .map { String(format: "%02x", $0) }.joined().prefix(16))
+        let geminiPath = geminiDir.standardizedFileURL.path
+        let configDir = geminiDir.appendingPathComponent("config", isDirectory: true)
+        let agentsRootDir = configDir.appendingPathComponent("agents", isDirectory: true)
+        let agentDir = agentsRootDir.appendingPathComponent(agentName, isDirectory: true)
+        let settingsDir = geminiDir.appendingPathComponent("antigravity-cli", isDirectory: true)
 
-      let warmBase = invocationDir.deletingLastPathComponent()
-        .appendingPathComponent(".warm-acp-\(identityDigest)", isDirectory: true)
-      let geminiDir = warmBase.appendingPathComponent("antigravity-gemini", isDirectory: true)
-      let geminiPath = geminiDir.standardizedFileURL.path
-      guard geminiPath.hasPrefix(homePath + "/") else {
-        throw CLIFailure(
-          code: "prerequisite",
-          message: "Antigravity isolated invocation state must reside inside HOME.")
-      }
-      let agentDir = geminiDir.appendingPathComponent(
-        "config/agents/\(agentName)", isDirectory: true)
-      let settingsDir = geminiDir.appendingPathComponent("antigravity-cli", isDirectory: true)
-      try FileManager.default.createDirectory(
-        at: agentDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      try FileManager.default.createDirectory(
-        at: settingsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      let agentDefinition = """
-        ---
-        name: \(agentName)
-        description: Foundation Founder chat adapter.
-        tools: []
-        excludeDefaultComponents: true
-        inheritMcp: false
-        inheritCustomizations: false
-        mainAgent: true
-        subagent: false
-        model: inherit
-        commandExecutionPolicy: off
-        mcpServers: []
-        skills: []
-        plugins: []
-        ---
+        try ensureOwnedPrivateDirectory(invocationDir)
+        try ensureOwnedPrivateDirectory(warmBase)
+        try ensureOwnedPrivateDirectory(geminiDir)
+        try ensureOwnedPrivateDirectory(configDir)
+        try ensureOwnedPrivateDirectory(agentsRootDir)
+        try ensureOwnedPrivateDirectory(agentDir)
+        try ensureOwnedPrivateDirectory(settingsDir)
 
-        # Instructions
+        let agentDefinition = """
+          ---
+          name: \(agentName)
+          description: Foundation Founder chat adapter.
+          tools: []
+          excludeDefaultComponents: true
+          inheritMcp: false
+          inheritCustomizations: false
+          mainAgent: true
+          subagent: false
+          model: inherit
+          commandExecutionPolicy: off
+          mcpServers: []
+          skills: []
+          plugins: []
+          ---
 
-        CRITICAL: Do NOT call ANY native tools or functions (including `send_message`, `schedule`, `run_command`, `view_file`, or any other tool). Native provider tools are disabled and forbidden. Respond ONLY with a single raw JSON object as plain assistant text matching {"reply": "...", "actions": [...], "done": false|true}. Emit all read, UI, CLI, or shell operations strictly inside the JSON "actions" array.
-        """
-      let agentFile = agentDir.appendingPathComponent("agent.md")
-      if (try? String(contentsOf: agentFile, encoding: .utf8)) != agentDefinition {
-        try Data(agentDefinition.utf8).write(to: agentFile, options: .atomic)
-      }
-      let settings: JSONValue = .object([
-        "agentMode": .string(""),
-        "toolPermission": .string("strict"),
-        "disableSlashCommands": .bool(true),
-        "permissions": .object([
-          "allow": .array([]), "ask": .array([]),
-          "deny": .array(
-            [
-              "command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
-              "mcp(*)",
-            ].map(JSONValue.string)),
-        ]),
-      ])
-      let encodedSettings = try settings.encoded()
-      let settingsFile = settingsDir.appendingPathComponent("settings.json")
-      if (try? Data(contentsOf: settingsFile)) != encodedSettings {
-        try encodedSettings.write(to: settingsFile, options: .atomic)
-      }
+          # Instructions
 
-      if let sharedAuthDir = oauthSourceDir {
-        for name in sharedAuthFiles {
-          let src = sharedAuthDir.appendingPathComponent(name)
-          let dst = settingsDir.appendingPathComponent(name)
-          if FileManager.default.fileExists(atPath: src.path),
-            !FileManager.default.fileExists(atPath: dst.path)
-          {
-            try? FileManager.default.createSymbolicLink(at: dst, withDestinationURL: src)
+          CRITICAL: Do NOT call ANY native tools or functions (including `send_message`, `schedule`, `run_command`, `view_file`, or any other tool). Native provider tools are disabled and forbidden. Respond ONLY with a single raw JSON object as plain assistant text matching {"reply": "...", "actions": [...], "done": false|true}. Emit all read, UI, CLI, or shell operations strictly inside the JSON "actions" array.
+          """
+        let agentFile = agentDir.appendingPathComponent("agent.md")
+        try writeOwnedPrivateFileIfNeeded(at: agentFile, contents: Data(agentDefinition.utf8))
+
+        let settings: JSONValue = .object([
+          "agentMode": .string(""),
+          "toolPermission": .string("strict"),
+          "disableSlashCommands": .bool(true),
+          "permissions": .object([
+            "allow": .array([]), "ask": .array([]),
+            "deny": .array(
+              [
+                "command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
+                "mcp(*)",
+              ].map(JSONValue.string)),
+          ]),
+        ])
+        let encodedSettings = try settings.encoded()
+        let settingsFile = settingsDir.appendingPathComponent("settings.json")
+        try writeOwnedPrivateFileIfNeeded(at: settingsFile, contents: encodedSettings)
+
+        if let sharedAuthDir = oauthSourceDir {
+          for name in sharedAuthFiles {
+            let src = sharedAuthDir.appendingPathComponent(name)
+            let dst = settingsDir.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: src.path) else { continue }
+            var dstStat = stat()
+            if Darwin.lstat(dst.path, &dstStat) == 0 {
+              if (dstStat.st_mode & S_IFMT) == S_IFLNK,
+                !FileManager.default.fileExists(atPath: dst.path)
+              {
+                _ = Darwin.unlink(dst.path)
+                _ = Darwin.symlink(src.path, dst.path)
+              }
+            } else {
+              _ = Darwin.symlink(src.path, dst.path)
+            }
           }
         }
-      }
 
-      let execSig = fileStatSignature(executable)
-      let poolKey = "\(executable)|\(execSig)|\(geminiPath)|\(authKeyMaterial)"
-      let args = [
-        "acp", "--stdio", "--include-default-customizations=false", "--disable-telemetry",
-        "--gemini-dir", geminiPath, "--agent", agentName,
-      ]
-      return PreparedEnvironment(
-        executable: executable,
-        warmBase: warmBase,
-        settingsDir: settingsDir,
-        oauthSourceDir: oauthSourceDir,
-        apiKey: apiKey,
-        poolKey: poolKey,
-        args: args)
+        let execSig = fileStatSignature(executable)
+        guard let warmSig = directoryIdentitySignature(warmBase.path),
+          let agentDirSig = directoryIdentitySignature(agentDir.path),
+          let settingsDirSig = directoryIdentitySignature(settingsDir.path),
+          let agentFileSig = ownedPrivateFileIdentitySignature(agentFile.path),
+          let settingsFileSig = ownedPrivateFileIdentitySignature(settingsFile.path)
+        else {
+          throw CLIFailure(
+            code: "storage",
+            message: "Isolated provider settings files failed identity verification.")
+        }
+        let poolKey =
+          "\(executable)|\(execSig)|\(geminiPath)|\(warmSig)|\(agentDirSig)|\(settingsDirSig)|\(agentFileSig)|\(settingsFileSig)|\(authKeyMaterial)"
+        let args = [
+          "acp", "--stdio", "--include-default-customizations=false", "--disable-telemetry",
+          "--gemini-dir", geminiPath, "--agent", agentName,
+        ]
+        let subprocessEnv = acpSubprocessEnvironment(home: home, apiKey: apiKey)
+        return PreparedEnvironment(
+          executable: executable,
+          executableSignature: execSig,
+          home: home.standardizedFileURL,
+          rawStateDir: stateDir,
+          warmBase: warmBase,
+          warmBaseSignature: warmSig,
+          agentDir: agentDir,
+          agentDirSignature: agentDirSig,
+          agentFile: agentFile,
+          agentFileSignature: agentFileSig,
+          settingsDir: settingsDir,
+          settingsDirSignature: settingsDirSig,
+          settingsFile: settingsFile,
+          settingsFileSignature: settingsFileSig,
+          oauthSourceDir: oauthSourceDir,
+          apiKey: apiKey,
+          environment: subprocessEnv,
+          poolKey: poolKey,
+          args: args)
+      }
     }
 
     public static func openTurnSession(
@@ -2095,60 +2181,65 @@ public enum CopilotEventParser {
         }
       }
       let activeBox = ActiveACPRunnerBox()
-      return try await withTaskCancellationHandler {
-        try await Task.detached(priority: .userInitiated) {
-          if let warm = WarmACPRunnerPool.shared.checkout(key: env.poolKey) {
-            activeBox.set(warm)
+      let outcome: Result<String, any Error> = await withTaskCancellationHandler {
+        await Task.detached(priority: .userInitiated) {
+          Result {
+            var activeEnv = env
+            if let warm = WarmACPRunnerPool.shared.checkout(key: activeEnv.poolKey) {
+              activeBox.set(warm)
+              do {
+                let result = try warm.runSession(
+                  prompt: prompt, model: model, sessionDirectory: invocationDir, timeout: timeout)
+                if !Task.isCancelled && warm.isReusable {
+                  WarmACPRunnerPool.shared.checkin(key: activeEnv.poolKey, runner: warm)
+                } else {
+                  warm.shutdown(waitForExit: true)
+                }
+                return result
+              } catch let prePrompt as ACPPrePromptFailure {
+                warm.shutdown(waitForExit: true)
+                if prePrompt.underlying.code == "cancelled" || Task.isCancelled {
+                  throw prePrompt.underlying
+                }
+                // Warm process closed while idle; re-prepare environment and start a fresh process.
+                activeEnv = try prepareEnvironment(
+                  executable: executable, home: home, invocationDir: invocationDir,
+                  stateDir: stateDir)
+              } catch {
+                warm.shutdown(waitForExit: true)
+                throw error
+              }
+            }
+            let fresh = ACPSessionProcess(env: activeEnv)
+            activeBox.set(fresh)
             do {
-              let result = try warm.runSession(
+              try fresh.startAndAuthenticate(timeout: min(max(timeout, 15), 30))
+              let result = try fresh.runSession(
                 prompt: prompt, model: model, sessionDirectory: invocationDir, timeout: timeout)
-              if !Task.isCancelled && warm.isReusable {
-                WarmACPRunnerPool.shared.checkin(key: env.poolKey, runner: warm)
+              if !Task.isCancelled && fresh.isReusable {
+                WarmACPRunnerPool.shared.checkin(key: activeEnv.poolKey, runner: fresh)
               } else {
-                warm.shutdown()
+                fresh.shutdown(waitForExit: true)
               }
               return result
             } catch let prePrompt as ACPPrePromptFailure {
-              warm.shutdown()
-              if prePrompt.underlying.code == "cancelled" || Task.isCancelled {
-                throw prePrompt.underlying
-              }
-              // Warm process closed while idle; fall through to a clean fresh process.
+              fresh.shutdown(waitForExit: true)
+              throw prePrompt.underlying
             } catch {
-              warm.shutdown()
+              fresh.shutdown(waitForExit: true)
               throw error
             }
-          }
-          let fresh = ACPSessionProcess(
-            executable: env.executable, arguments: env.args, directory: env.warmBase,
-            apiKey: env.apiKey)
-          activeBox.set(fresh)
-          do {
-            try fresh.startAndAuthenticate(timeout: min(max(timeout, 15), 30))
-            let result = try fresh.runSession(
-              prompt: prompt, model: model, sessionDirectory: invocationDir, timeout: timeout)
-            if !Task.isCancelled && fresh.isReusable {
-              WarmACPRunnerPool.shared.checkin(key: env.poolKey, runner: fresh)
-            } else {
-              fresh.shutdown()
-            }
-            return result
-          } catch let prePrompt as ACPPrePromptFailure {
-            fresh.shutdown()
-            throw prePrompt.underlying
-          } catch {
-            fresh.shutdown()
-            throw error
           }
         }.value
       } onCancel: {
         activeBox.cancel(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
       }
+      return try outcome.get()
     }
 
     fileprivate final class AntigravityTurnSession: ChatTurnSession, @unchecked Sendable {
       private let lock = NSLock()
-      private let env: PreparedEnvironment
+      private var env: PreparedEnvironment
       private let model: String
       private let invocationDir: URL
       private let maxPromptBytes: Int
@@ -2174,32 +2265,40 @@ public enum CopilotEventParser {
         -> ChatCompletionResult
       {
         let activeBox = ActiveACPRunnerBox()
-        return try await withTaskCancellationHandler {
-          try await Task.detached(priority: .userInitiated) {
-            try self.sendBlocking(
-              fullPrompt: fullPrompt, incrementalPrompt: incrementalPrompt, timeout: timeout,
-              activeBox: activeBox)
+        let outcome: Result<ChatCompletionResult, any Error> = await withTaskCancellationHandler {
+          await Task.detached(priority: .userInitiated) {
+            Result {
+              try self.sendBlocking(
+                fullPrompt: fullPrompt, incrementalPrompt: incrementalPrompt, timeout: timeout,
+                activeBox: activeBox)
+            }
           }.value
         } onCancel: {
           activeBox.cancel(CLIFailure(code: "cancelled", message: "Chat generation was stopped."))
         }
+        return try outcome.get()
       }
 
       private func sendBlocking(
         fullPrompt: String, incrementalPrompt: String?, timeout: Int,
         activeBox: ActiveACPRunnerBox
       ) throws -> ChatCompletionResult {
+        var detachedRunner: ACPSessionProcess?
         let existing: (ACPSessionProcess, String)? = try lock.withLock {
           if closed {
             throw CLIFailure(code: "cancelled", message: "Chat turn session is already closed.")
           }
-          if let r = runner, let sid = sessionID, r.isReusable {
-            return (r, sid)
+          if let r = runner {
+            if incrementalPrompt != nil, let sid = sessionID, r.isReusable {
+              return (r, sid)
+            }
+            detachedRunner = r
+            runner = nil
+            sessionID = nil
           }
-          runner = nil
-          sessionID = nil
           return nil
         }
+        detachedRunner?.shutdown(waitForExit: true)
 
         if let (activeRunner, sid) = existing, let delta = incrementalPrompt {
           guard delta.utf8.count <= maxPromptBytes else {
@@ -2214,7 +2313,7 @@ public enum CopilotEventParser {
             return ChatCompletionResult(output: reply, promptBytesSent: delta.utf8.count)
           } catch {
             let fault = error as? CLIFailure
-            activeRunner.shutdown()
+            activeRunner.shutdown(waitForExit: true)
             lock.withLock {
               if runner === activeRunner {
                 runner = nil
@@ -2237,35 +2336,46 @@ public enum CopilotEventParser {
           )
         }
 
-        if let warm = WarmACPRunnerPool.shared.checkout(key: env.poolKey) {
+        let initialEnv = lock.withLock { self.env }
+        var refreshedEnv = try AntigravityACPClient.prepareEnvironment(
+          executable: initialEnv.executable, home: initialEnv.home,
+          invocationDir: invocationDir, stateDir: initialEnv.rawStateDir)
+        lock.withLock { self.env = refreshedEnv }
+
+        if let warm = WarmACPRunnerPool.shared.checkout(key: refreshedEnv.poolKey) {
           activeBox.set(warm)
           do {
             let sid = try warm.openSession(
               model: model, sessionDirectory: invocationDir, timeout: timeout)
             let reply = try warm.promptSession(
               sessionID: sid, prompt: fullPrompt, timeout: timeout)
+            var displaced: ACPSessionProcess?
             let keep = lock.withLock { () -> Bool in
               if closed { return false }
+              displaced = runner
               runner = warm
               sessionID = sid
               return true
             }
-            if !keep { warm.shutdown() }
+            displaced?.shutdown(waitForExit: true)
+            if !keep { warm.shutdown(waitForExit: true) }
             return ChatCompletionResult(output: reply, promptBytesSent: fullPrompt.utf8.count)
           } catch let prePrompt as ACPPrePromptFailure {
-            warm.shutdown()
+            warm.shutdown(waitForExit: true)
             if prePrompt.underlying.code == "cancelled" || Task.isCancelled {
               throw prePrompt.underlying
             }
+            refreshedEnv = try AntigravityACPClient.prepareEnvironment(
+              executable: initialEnv.executable, home: initialEnv.home,
+              invocationDir: invocationDir, stateDir: initialEnv.rawStateDir)
+            lock.withLock { self.env = refreshedEnv }
           } catch {
-            warm.shutdown()
+            warm.shutdown(waitForExit: true)
             throw error
           }
         }
 
-        let fresh = ACPSessionProcess(
-          executable: env.executable, arguments: env.args, directory: env.warmBase,
-          apiKey: env.apiKey)
+        let fresh = ACPSessionProcess(env: refreshedEnv)
         activeBox.set(fresh)
         do {
           try fresh.startAndAuthenticate(timeout: min(max(timeout, 15), 30))
@@ -2273,53 +2383,58 @@ public enum CopilotEventParser {
             model: model, sessionDirectory: invocationDir, timeout: timeout)
           let reply = try fresh.promptSession(
             sessionID: sid, prompt: fullPrompt, timeout: timeout)
+          var displaced: ACPSessionProcess?
           let keep = lock.withLock { () -> Bool in
             if closed { return false }
+            displaced = runner
             runner = fresh
             sessionID = sid
             return true
           }
-          if !keep { fresh.shutdown() }
+          displaced?.shutdown(waitForExit: true)
+          if !keep { fresh.shutdown(waitForExit: true) }
           return ChatCompletionResult(output: reply, promptBytesSent: fullPrompt.utf8.count)
         } catch let prePrompt as ACPPrePromptFailure {
-          fresh.shutdown()
+          fresh.shutdown(waitForExit: true)
           throw prePrompt.underlying
         } catch {
-          fresh.shutdown()
+          fresh.shutdown(waitForExit: true)
           throw error
         }
       }
 
       func close() async {
-        let (activeRunner, sid): (ACPSessionProcess?, String?) = lock.withLock {
-          if closed { return (nil, nil) }
-          closed = true
-          let r = runner
-          let s = sessionID
-          runner = nil
-          sessionID = nil
-          return (r, s)
-        }
+        let (activeRunner, sid, currentEnv): (ACPSessionProcess?, String?, PreparedEnvironment?) =
+          lock.withLock {
+            if closed { return (nil, nil, nil) }
+            closed = true
+            let r = runner
+            let s = sessionID
+            let e = env
+            runner = nil
+            sessionID = nil
+            return (r, s, e)
+          }
         await Task.detached(priority: .utility) {
           if let activeRunner {
-            if let sid, activeRunner.isReusable {
+            if let sid, let currentEnv, activeRunner.isReusable {
               do {
                 try activeRunner.closeSession(sessionID: sid, timeout: 10)
                 if !Task.isCancelled && activeRunner.isReusable {
-                  WarmACPRunnerPool.shared.checkin(key: self.env.poolKey, runner: activeRunner)
+                  WarmACPRunnerPool.shared.checkin(key: currentEnv.poolKey, runner: activeRunner)
                 } else {
-                  activeRunner.shutdown()
+                  activeRunner.shutdown(waitForExit: true)
                 }
               } catch {
-                activeRunner.shutdown()
+                activeRunner.shutdown(waitForExit: true)
               }
             } else {
-              activeRunner.shutdown()
+              activeRunner.shutdown(waitForExit: true)
             }
           }
-          if let oauthSourceDir = self.env.oauthSourceDir {
+          if let currentEnv, let oauthSourceDir = currentEnv.oauthSourceDir {
             AntigravityACPClient.syncRefreshedOAuthToken(
-              from: self.env.settingsDir, to: oauthSourceDir)
+              from: currentEnv.settingsDir, to: oauthSourceDir)
           }
           if self.ownsInvocationDir {
             try? FileManager.default.removeItem(at: self.invocationDir)
@@ -2328,11 +2443,231 @@ public enum CopilotEventParser {
       }
     }
 
-    private static func fileStatSignature(_ path: String) -> String {
+    fileprivate static func fileStatSignature(_ path: String) -> String {
       var st = stat()
       guard Darwin.lstat(path, &st) == 0 else { return "missing" }
       return
         "\(st.st_dev):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec)"
+    }
+
+    fileprivate static func directoryIdentitySignature(_ path: String) -> String? {
+      var st = stat()
+      guard Darwin.lstat(path, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFDIR,
+        st.st_uid == Darwin.geteuid(),
+        (st.st_mode & 0o077) == 0
+      else { return nil }
+      return "\(st.st_dev):\(st.st_ino)"
+    }
+
+    fileprivate static func ownedPrivateFileIdentitySignature(_ path: String) -> String? {
+      var st = stat()
+      guard Darwin.lstat(path, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG,
+        st.st_uid == Darwin.geteuid(),
+        (st.st_mode & 0o777) == 0o600
+      else { return nil }
+      return
+        "\(st.st_dev):\(st.st_ino):\(st.st_size):\(st.st_mtimespec.tv_sec):\(st.st_mtimespec.tv_nsec):\(st.st_ctimespec.tv_sec):\(st.st_ctimespec.tv_nsec)"
+    }
+
+    fileprivate static func isOwnedRegularFile(_ url: URL) -> Bool {
+      var st = stat()
+      guard Darwin.lstat(url.path, &st) == 0 else { return false }
+      return (st.st_mode & S_IFMT) == S_IFREG
+        && st.st_uid == Darwin.geteuid()
+        && (st.st_mode & 0o077) == 0
+    }
+
+    private static func canonicalPath(_ url: URL) -> String {
+      var current = url.standardizedFileURL
+      var trailing: [String] = []
+      while current.path != "/" && !FileManager.default.fileExists(atPath: current.path) {
+        trailing.append(current.lastPathComponent)
+        current = current.deletingLastPathComponent()
+      }
+      var resolved = current.resolvingSymlinksInPath().standardizedFileURL
+      for component in trailing.reversed() {
+        resolved.appendPathComponent(component, isDirectory: false)
+      }
+      return resolved.standardizedFileURL.path
+    }
+
+    private static func isSubpath(_ child: URL, of parent: URL) -> Bool {
+      let stdParent = parent.standardizedFileURL.path
+      let stdChild = child.standardizedFileURL.path
+      let stdPrefix = stdParent == "/" ? "/" : stdParent + "/"
+      if stdChild.hasPrefix(stdPrefix) {
+        return true
+      }
+      let canonParent = canonicalPath(parent)
+      let canonChild = canonicalPath(child)
+      let canonPrefix = canonParent == "/" ? "/" : canonParent + "/"
+      return canonChild.hasPrefix(canonPrefix)
+    }
+
+    static func isIsolatedHome(_ home: URL) -> Bool {
+      canonicalPath(home) != canonicalPath(FileManager.default.homeDirectoryForCurrentUser)
+    }
+
+    private static func ensureOwnedPrivateDirectory(_ directory: URL) throws {
+      var st = stat()
+      if Darwin.lstat(directory.path, &st) != 0 {
+        try FileManager.default.createDirectory(
+          at: directory, withIntermediateDirectories: true,
+          attributes: [.posixPermissions: 0o700])
+      }
+      guard Darwin.lstat(directory.path, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFDIR,
+        st.st_uid == Darwin.geteuid()
+      else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Isolated provider directory must be an owned real directory.")
+      }
+      if (st.st_mode & 0o077) != 0 {
+        guard Darwin.chmod(directory.path, 0o700) == 0 else {
+          throw CLIFailure(
+            code: "permission-denied",
+            message: "Could not enforce owner-only permissions on isolated provider directory.")
+        }
+      }
+    }
+
+    fileprivate static func readOwnedRegularFileBytes(at url: URL, maxBytes: Int) -> Data? {
+      let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
+      guard fd >= 0 else { return nil }
+      defer { Darwin.close(fd) }
+      var st = stat()
+      guard Darwin.fstat(fd, &st) == 0,
+        (st.st_mode & S_IFMT) == S_IFREG,
+        st.st_uid == Darwin.geteuid(),
+        st.st_size >= 0,
+        st.st_size <= off_t(maxBytes)
+      else { return nil }
+      let length = Int(st.st_size)
+      if length == 0 { return Data() }
+      var buffer = [UInt8](repeating: 0, count: length)
+      var offset = 0
+      while offset < length {
+        let count = buffer.withUnsafeMutableBytes { raw -> Int in
+          guard let base = raw.baseAddress else { return -1 }
+          return Darwin.read(fd, base.advanced(by: offset), length - offset)
+        }
+        if count < 0 {
+          if errno == EINTR { continue }
+          return nil
+        }
+        if count == 0 { break }
+        offset += count
+      }
+      guard offset == length else { return nil }
+      return Data(buffer)
+    }
+
+    private static func writeOwnedPrivateFileIfNeeded(at url: URL, contents: Data) throws {
+      let parent = url.deletingLastPathComponent()
+      try ensureOwnedPrivateDirectory(parent)
+      var existingStat = stat()
+      if Darwin.lstat(url.path, &existingStat) == 0,
+        (existingStat.st_mode & S_IFMT) == S_IFREG,
+        existingStat.st_uid == Darwin.geteuid(),
+        (existingStat.st_mode & 0o777) == 0o600,
+        existingStat.st_size == off_t(contents.count),
+        let existingBytes = readOwnedRegularFileBytes(at: url, maxBytes: contents.count),
+        existingBytes == contents
+      {
+        return
+      }
+
+      let tmp = parent.appendingPathComponent(
+        ".tmp-\(url.lastPathComponent)-\(UUID().uuidString.lowercased())", isDirectory: false)
+      let fd = Darwin.open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+      guard fd >= 0 else {
+        throw CLIFailure(
+          code: "storage",
+          message: "Could not create isolated provider settings file \(url.lastPathComponent).")
+      }
+      var writtenTotal = 0
+      let writeOK = contents.withUnsafeBytes { raw -> Bool in
+        guard let base = raw.baseAddress else { return contents.isEmpty }
+        while writtenTotal < raw.count {
+          let n = Darwin.write(fd, base.advanced(by: writtenTotal), raw.count - writtenTotal)
+          if n < 0 {
+            if errno == EINTR { continue }
+            return false
+          }
+          writtenTotal += n
+        }
+        return true
+      }
+      _ = Darwin.fsync(fd)
+      Darwin.close(fd)
+      guard writeOK, writtenTotal == contents.count else {
+        _ = Darwin.unlink(tmp.path)
+        throw CLIFailure(
+          code: "storage",
+          message: "Could not write isolated provider settings file \(url.lastPathComponent).")
+      }
+      guard Darwin.rename(tmp.path, url.path) == 0 else {
+        _ = Darwin.unlink(tmp.path)
+        throw CLIFailure(
+          code: "storage",
+          message: "Could not commit isolated provider settings file \(url.lastPathComponent).")
+      }
+      guard isOwnedRegularFile(url) else {
+        throw CLIFailure(
+          code: "storage",
+          message: "Isolated provider settings file \(url.lastPathComponent) failed verification.")
+      }
+    }
+
+    static func providerSubprocessEnvironment(
+      home: URL, base: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+      let isolated = isIsolatedHome(home)
+      var env: [String: String] = [:]
+      for (key, value) in base {
+        let upper = key.uppercased()
+        if upper.hasPrefix("ANTIGRAVITY_") || upper.hasPrefix("FDN_WORK") {
+          continue
+        }
+        if isolated
+          && [
+            "GEMINI_API_KEY", "GOOGLE_API_KEY", "CODEX_HOME", "COPILOT_HOME",
+            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+          ].contains(upper)
+        {
+          continue
+        }
+        env[key] = value
+      }
+      env["HOME"] = home.standardizedFileURL.path
+      return env
+    }
+
+    static func acpSubprocessEnvironment(
+      home: URL, apiKey: String?, base: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+      var allowed: Set<String> = [
+        "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM",
+      ]
+      if !isIsolatedHome(home) {
+        allowed.formUnion([
+          "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+          "AGY_ADC_AUTH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
+          "GOOGLE_APPLICATION_CREDENTIALS",
+        ])
+      }
+      var env: [String: String] = [:]
+      for (key, value) in base where allowed.contains(key) {
+        env[key] = value
+      }
+      env["HOME"] = home.standardizedFileURL.path
+      if let apiKey, !apiKey.isEmpty {
+        env["GEMINI_API_KEY"] = apiKey
+      }
+      return env
     }
 
     static func effectiveStateDir(stateDir: String, executable: String) -> URL? {
@@ -2374,7 +2709,7 @@ public enum CopilotEventParser {
       return dirs
     }
 
-    private static func isOwnedRealDirectory(_ url: URL) -> Bool {
+    fileprivate static func isOwnedRealDirectory(_ url: URL) -> Bool {
       var st = stat()
       guard Darwin.lstat(url.path, &st) == 0 else { return false }
       return (st.st_mode & S_IFMT) == S_IFDIR && st.st_uid == Darwin.geteuid()
@@ -2410,17 +2745,47 @@ public enum CopilotEventParser {
       return trimmed
     }
 
-    static func resolveAntigravityAPIKey(home: URL, stateDir: URL?) -> String? {
+    private static func hasDedicatedStateHomeOAuth(home: URL, stateDir: URL?) -> Bool {
+      guard let stateDir else { return false }
+      let foundationDir = stateDir.deletingLastPathComponent()
+      guard foundationDir.lastPathComponent == ".foundation" else { return false }
+      let stateHome = foundationDir.deletingLastPathComponent().standardizedFileURL
+      guard canonicalPath(stateHome) != canonicalPath(home) else { return false }
+      let oauthCandidate = stateHome.appendingPathComponent(
+        ".gemini/antigravity-cli", isDirectory: true)
+      guard isOwnedRealDirectory(oauthCandidate) else { return false }
+      return sharedAuthFiles.contains {
+        FileManager.default.fileExists(atPath: oauthCandidate.appendingPathComponent($0).path)
+      }
+    }
+
+    static func resolveAntigravityAPIKey(
+      home: URL, stateDir: URL?, environment: [String: String]? = nil
+    ) -> String? {
       if let stateDir,
         let key = readOwnedPrivateKeyFile(
           stateDir.appendingPathComponent("providers/antigravity/gemini-api-key"))
       {
         return key
       }
-      if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"],
-        let valid = validateGeminiAPIKey(envKey)
-      {
-        return valid
+      if let environment {
+        if let envKey = environment["GEMINI_API_KEY"],
+          let valid = validateGeminiAPIKey(envKey)
+        {
+          return valid
+        }
+      } else {
+        let hostEnv = ProcessInfo.processInfo.environment
+        let inAutomatedWorker =
+          hostEnv["ANTIGRAVITY_AGENT"] != nil || hostEnv["FDN_WORK_RUN"] != nil
+        if !isIsolatedHome(home),
+          !inAutomatedWorker,
+          !hasDedicatedStateHomeOAuth(home: home, stateDir: stateDir),
+          let envKey = hostEnv["GEMINI_API_KEY"],
+          let valid = validateGeminiAPIKey(envKey)
+        {
+          return valid
+        }
       }
       let defaultStateKey = home.standardizedFileURL.appendingPathComponent(
         ".foundation/state/providers/antigravity/gemini-api-key")
@@ -2458,7 +2823,8 @@ public enum CopilotEventParser {
         (st.st_mode & S_IFMT) == S_IFREG,
         st.st_uid == Darwin.geteuid(),
         st.st_size > 0, st.st_size <= 64 * 1024,
-        let refreshed = try? Data(contentsOf: dstToken), !refreshed.isEmpty
+        let refreshed = readOwnedRegularFileBytes(at: dstToken, maxBytes: 64 * 1024),
+        !refreshed.isEmpty
       else { return }
       try? FileManager.default.createDirectory(
         at: sourceDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -2538,13 +2904,13 @@ public enum CopilotEventParser {
         stale = existing.runner
         return nil
       }
-      stale?.shutdown()
+      stale?.shutdown(waitForExit: true)
       return matched
     }
 
     func checkin(key: String, runner: ACPSessionProcess) {
       guard runner.isReusable else {
-        runner.shutdown()
+        runner.shutdown(waitForExit: true)
         return
       }
       var evicted: ACPSessionProcess?
@@ -2555,7 +2921,7 @@ public enum CopilotEventParser {
         entry = Entry(key: key, runner: runner, parkedAt: Date(), generation: assigned)
         return assigned
       }
-      evicted?.shutdown()
+      evicted?.shutdown(waitForExit: true)
       DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.idleTTL) {
         self.evictIfUnchanged(generation: gen)
       }
@@ -2567,16 +2933,37 @@ public enum CopilotEventParser {
         entry = nil
         return current.runner
       }
-      expired?.shutdown()
+      expired?.shutdown(waitForExit: true)
+    }
+
+    func shutdownAll() {
+      let parked: ACPSessionProcess? = lock.withLock {
+        let existing = entry?.runner
+        entry = nil
+        nextGeneration &+= 1
+        return existing
+      }
+      parked?.shutdown(waitForExit: true)
     }
   }
 
   private final class ACPSessionProcess: @unchecked Sendable {
     private let lock = NSLock()
     private let executable: String
+    private let executableSignature: String
     private let arguments: [String]
     private let directory: URL
+    private let warmBaseSignature: String
+    private let agentDir: URL
+    private let agentDirSignature: String
+    private let agentFile: URL
+    private let agentFileSignature: String
+    private let settingsDir: URL
+    private let settingsDirSignature: String
+    private let settingsFile: URL
+    private let settingsFileSignature: String
     private let apiKey: String?
+    private let environment: [String: String]
     private var process: Process?
     private var outPipe: Pipe?
     private var inPipe: Pipe?
@@ -2586,18 +2973,46 @@ public enum CopilotEventParser {
     private var nextID: Int64 = 1
     private var activeCallToken: UInt64 = 0
 
-    init(executable: String, arguments: [String], directory: URL, apiKey: String?) {
-      self.executable = executable
-      self.arguments = arguments
-      self.directory = directory
-      self.apiKey = apiKey
+    init(env: AntigravityACPClient.PreparedEnvironment) {
+      self.executable = env.executable
+      self.executableSignature = env.executableSignature
+      self.arguments = env.args
+      self.directory = env.warmBase
+      self.warmBaseSignature = env.warmBaseSignature
+      self.agentDir = env.agentDir
+      self.agentDirSignature = env.agentDirSignature
+      self.agentFile = env.agentFile
+      self.agentFileSignature = env.agentFileSignature
+      self.settingsDir = env.settingsDir
+      self.settingsDirSignature = env.settingsDirSignature
+      self.settingsFile = env.settingsFile
+      self.settingsFileSignature = env.settingsFileSignature
+      self.apiKey = env.apiKey
+      self.environment = env.environment
+    }
+
+    deinit {
+      shutdown(waitForExit: false)
+    }
+
+    private var hasIntactBackingState: Bool {
+      executableSignature != "missing"
+        && AntigravityACPClient.fileStatSignature(executable) == executableSignature
+        && AntigravityACPClient.directoryIdentitySignature(directory.path) == warmBaseSignature
+        && AntigravityACPClient.directoryIdentitySignature(agentDir.path) == agentDirSignature
+        && AntigravityACPClient.directoryIdentitySignature(settingsDir.path) == settingsDirSignature
+        && AntigravityACPClient.ownedPrivateFileIdentitySignature(agentFile.path)
+          == agentFileSignature
+        && AntigravityACPClient.ownedPrivateFileIdentitySignature(settingsFile.path)
+          == settingsFileSignature
     }
 
     var isReusable: Bool {
-      lock.withLock {
+      let running = lock.withLock {
         guard !finished, failure == nil, let child = process else { return false }
         return child.isRunning
       }
+      return running && hasIntactBackingState
     }
 
     func startAndAuthenticate(timeout: Int) throws {
@@ -2612,11 +3027,7 @@ public enum CopilotEventParser {
       child.executableURL = URL(fileURLWithPath: executable)
       child.arguments = arguments
       child.currentDirectoryURL = directory
-      var env = ProcessInfo.processInfo.environment
-      if let apiKey, !apiKey.isEmpty {
-        env["GEMINI_API_KEY"] = apiKey
-      }
-      child.environment = env
+      child.environment = environment
       child.standardOutput = stdoutPipe
       child.standardError = errPipe
       child.standardInput = stdinPipe
@@ -2901,7 +3312,7 @@ public enum CopilotEventParser {
       }
     }
 
-    func shutdown() {
+    func shutdown(waitForExit: Bool = false) {
       let (child, outH, inH): (Process?, FileHandle?, FileHandle?) = lock.withLock {
         if finished { return (nil, nil, nil) }
         finished = true
@@ -2911,12 +3322,26 @@ public enum CopilotEventParser {
       try? inH?.close()
       try? outH?.close()
       if let child {
+        let pid = child.processIdentifier
         if child.isRunning { child.terminate() }
-        DispatchQueue.global(qos: .utility).async {
-          child.waitUntilExit()
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
-          if child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
+        if waitForExit {
+          let termDeadline = Date().addingTimeInterval(0.3)
+          while child.isRunning && Date() < termDeadline {
+            usleep(2_000)
+          }
+          if child.isRunning && pid > 0 {
+            _ = Darwin.kill(pid, SIGKILL)
+          }
+          let reapDeadline = Date().addingTimeInterval(0.5)
+          while (child.isRunning || (pid > 0 && Darwin.kill(pid, 0) == 0))
+            && Date() < reapDeadline
+          {
+            usleep(2_000)
+          }
+        } else {
+          DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+            if child.isRunning && pid > 0 { _ = Darwin.kill(pid, SIGKILL) }
+          }
         }
       }
     }
