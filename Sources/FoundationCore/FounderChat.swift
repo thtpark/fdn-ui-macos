@@ -1660,8 +1660,9 @@ public enum CopilotEventParser {
             code: "provider-failed",
             message: "Codex exited with status \(output.exitStatus).")
         }
-        guard let replyData = AntigravityACPClient.readOwnedRegularFileBytes(
-          at: replyFile, maxBytes: 2 * 1024 * 1024 + 1)
+        guard
+          let replyData = AntigravityACPClient.readOwnedRegularFileBytes(
+            at: replyFile, maxBytes: 2 * 1024 * 1024 + 1)
         else {
           throw CLIFailure(
             code: "provider-failed", message: "Codex did not produce a readable response file.")

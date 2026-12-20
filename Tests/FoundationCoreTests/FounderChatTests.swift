@@ -352,7 +352,8 @@ final class FounderChatTests: XCTestCase {
       let leftoverInvocations = try FileManager.default.contentsOfDirectory(
         atPath: isolatedScratch.path
       ).filter { $0.hasPrefix("inv_") }
-      XCTAssertTrue(leftoverInvocations.isEmpty, "Expected invocation dirs cleaned up: \(leftoverInvocations)")
+      XCTAssertTrue(
+        leftoverInvocations.isEmpty, "Expected invocation dirs cleaned up: \(leftoverInvocations)")
 
       let shell = LocalShellRunner()
       let shellResult = try await shell.execute(
@@ -1001,7 +1002,7 @@ final class FounderChatTests: XCTestCase {
         executable: managedAgy, home: fakeHome, stateDir: customState.path)
     }
 
-    func testAntigravityParkedFileReplacementAndMidTurnSettingsDeletionCleanUpOldProcessAndRecoverWithFullPrompt()
+    func testAntigravityParkedFileReplacementAndMidTurnSettingsDeletionCleanUpAndRecover()
       async throws
     {
       let fakeHome = directory.appendingPathComponent("lifecycle-home", isDirectory: true)
