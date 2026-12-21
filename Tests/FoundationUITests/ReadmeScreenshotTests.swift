@@ -1597,6 +1597,7 @@ final class ReadmeScreenshotTests: XCTestCase {
     let savedConfig = UserDefaults.standard.string(forKey: "cliConfiguration")
     let savedTaskViewMode = UserDefaults.standard.string(forKey: "foundation.tasks.viewMode")
     let savedFilesViewMode = UserDefaults.standard.string(forKey: "foundation.files.viewMode")
+    let savedFilesFolders = UserDefaults.standard.object(forKey: "foundation.files.showFolders")
     let savedFilesInspector = UserDefaults.standard.object(forKey: "foundation.files.showInspector")
 
     defer {
@@ -1619,6 +1620,11 @@ final class ReadmeScreenshotTests: XCTestCase {
         UserDefaults.standard.set(savedFilesViewMode, forKey: "foundation.files.viewMode")
       } else {
         UserDefaults.standard.removeObject(forKey: "foundation.files.viewMode")
+      }
+      if let savedFilesFolders {
+        UserDefaults.standard.set(savedFilesFolders, forKey: "foundation.files.showFolders")
+      } else {
+        UserDefaults.standard.removeObject(forKey: "foundation.files.showFolders")
       }
       if let savedFilesInspector {
         UserDefaults.standard.set(savedFilesInspector, forKey: "foundation.files.showInspector")
@@ -1830,6 +1836,7 @@ final class ReadmeScreenshotTests: XCTestCase {
     // 5. Library — Finder-Style Shared Files Explorer
     UserDefaults.standard.set(
       SharedFileViewMode.icons.rawValue, forKey: "foundation.files.viewMode")
+    UserDefaults.standard.set(true, forKey: "foundation.files.showFolders")
     UserDefaults.standard.set(true, forKey: "foundation.files.showInspector")
     model.section = .files
     model.selectedFileID = MockIDs.fileLatencyPNG

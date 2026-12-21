@@ -216,31 +216,63 @@ public struct AttachmentDownload: View {
   }
   public var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack {
-        Label(
-          file.name,
-          systemImage: file.inlineVideo ? "film" : file.inlineImage ? "photo" : "paperclip")
-        Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))
-          .font(.caption).foregroundStyle(.secondary)
-        Spacer()
-        if let local {
-          ShareLink(item: local) { Label("Export copy", systemImage: "square.and.arrow.up") }
-        } else {
-          Button {
-            downloading = true
-            failure = nil
-            Task {
-              defer { downloading = false }
-              do { local = try await model.downloadFile(file) } catch {
-                failure = error.localizedDescription
-              }
-            }
-          } label: {
-            Label(downloading ? "Downloading..." : "Download", systemImage: "arrow.down.circle")
-          }.disabled(downloading || !model.manualAvailable || model.writing || model.preview)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          fileLabel
+            .lineLimit(1)
+            .truncationMode(.middle)
+          sizeLabel
+          Spacer(minLength: 8)
+          actionControl
+            .fixedSize()
+        }
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(spacing: 6) {
+            fileLabel
+              .lineLimit(1)
+              .truncationMode(.middle)
+            Spacer(minLength: 4)
+            sizeLabel
+          }
+          actionControl
+            .fixedSize()
         }
       }
       if let failure { problem(failure) }
+    }
+  }
+
+  private var fileLabel: some View {
+    Label(
+      file.name,
+      systemImage: file.inlineVideo ? "film" : file.inlineImage ? "photo" : "paperclip")
+  }
+
+  private var sizeLabel: some View {
+    Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .fixedSize()
+  }
+
+  @ViewBuilder
+  private var actionControl: some View {
+    if let local {
+      ShareLink(item: local) { Label("Export copy", systemImage: "square.and.arrow.up") }
+    } else {
+      Button {
+        downloading = true
+        failure = nil
+        Task {
+          defer { downloading = false }
+          do { local = try await model.downloadFile(file) } catch {
+            failure = error.localizedDescription
+          }
+        }
+      } label: {
+        Label(downloading ? "Downloading..." : "Download", systemImage: "arrow.down.circle")
+      }
+      .disabled(downloading || !model.manualAvailable || model.writing || model.preview)
     }
   }
 }
