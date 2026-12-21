@@ -4,15 +4,34 @@ import XCTest
 @testable import FoundationCore
 
 private actor ReferenceCountingCLI: AgentCLI {
-  let preview = PreviewCLI()
+  let preview: PreviewCLI
   private var counts: [ReadQuery: Int] = [:]
+  private var mutationCalls = 0
+  init(founder: Bool = true) { preview = PreviewCLI(founder: founder) }
   func count(_ query: ReadQuery) -> Int { counts[query, default: 0] }
+  func mutations() -> Int { mutationCalls }
   func query(_ query: ReadQuery) async throws -> CLIResponse {
     counts[query, default: 0] += 1
+    if query == ReadQuery(.responsibility, id: "responsibility_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
+      return CLIResponse(
+        data: .object([
+          "id": .string("responsibility_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+          "project_id": .string(PreviewIDs.project),
+          "owner_id": .string(PreviewIDs.mira),
+          "title": .string("Triage incoming bugs"),
+          "instructions": .string("Check newly filed issues without mutating tasks."),
+          "trigger": .string("schedule"),
+          "interval_minutes": .integer(60),
+          "paused": .bool(false),
+          "revision": .integer(1),
+        ]),
+        operationID: nil, warnings: [])
+    }
     return try await preview.query(query)
   }
   func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
-    try await preview.mutate(mutation, operationID: operationID)
+    mutationCalls += 1
+    return try await preview.mutate(mutation, operationID: operationID)
   }
   func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
     await preview.watch(since: since)
@@ -109,6 +128,7 @@ final class EntityLinkTests: XCTestCase {
       ("agent", WorkspaceSection.agents), ("project", .projects), ("task", .tasks),
       ("note_agent", .notes), ("run", .reference), ("comment", .reference),
       ("worklog", .reference), ("file", .files), ("publication", .reference),
+      ("responsibility", .reference),
     ] {
       let reference = try XCTUnwrap(
         EntityReference(id: "\(prefix)_11111111111111111111111111111111"))
@@ -136,5 +156,71 @@ final class EntityLinkTests: XCTestCase {
       .object(["id": .string(PreviewIDs.ember), "name": .string("duplicate")]),
     ])
     XCTAssertNil(model.agentNamed("DUPLICATE"))
+  }
+
+  func testStandingResponsibilityReferencesResolveAuthorizedDetailAndExplicitDeniedOrUnavailable()
+    async throws
+  {
+    let founderTransport = ReferenceCountingCLI(founder: true)
+    let founderModel = try model(client: founderTransport)
+    await founderModel.connect()
+    let responsibility = try XCTUnwrap(
+      EntityReference(id: "responsibility_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    let missing = try XCTUnwrap(
+      EntityReference(id: "responsibility_cccccccccccccccccccccccccccccccc"))
+
+    founderModel.section = .tasks
+    founderModel.selectedTaskID = PreviewIDs.task
+    await founderModel.loadReferences([responsibility, responsibility])
+    let showCount = await founderTransport.count(responsibility.query)
+    let listCount = await founderTransport.count(ReadQuery(.responsibilities))
+    let founderMutations = await founderTransport.mutations()
+    XCTAssertEqual(showCount, 1)
+    XCTAssertEqual(listCount, 0)
+    XCTAssertEqual(founderMutations, 0)
+    XCTAssertEqual(try founderModel.referenceTitle(responsibility), "Review field tests")
+    XCTAssertEqual(founderModel.referenceRecord(responsibility)?.id, responsibility.id)
+    XCTAssertNil(founderModel.editor)
+    XCTAssertTrue(founderModel.proposals.isEmpty)
+
+    founderModel.openReference(responsibility)
+    XCTAssertEqual(founderModel.section, .reference)
+    XCTAssertEqual(founderModel.selectedReference, responsibility)
+    XCTAssertNil(founderModel.selectedProjectID)
+    XCTAssertNil(founderModel.selectedAgentID)
+    founderModel.goBack()
+    XCTAssertEqual(founderModel.section, .tasks)
+    XCTAssertEqual(founderModel.selectedTaskID, PreviewIDs.task)
+
+    await founderModel.loadReferences([missing, missing])
+    let missingCount = await founderTransport.count(missing.query)
+    XCTAssertEqual(missingCount, 1)
+    XCTAssertNotNil(founderModel.resource(missing.query).failure)
+    XCTAssertNil(founderModel.referenceRecord(missing))
+    XCTAssertEqual(try founderModel.referenceTitle(missing), "Responsibility unavailable")
+
+    let workerTransport = ReferenceCountingCLI(founder: false)
+    let workerModel = try model(client: workerTransport)
+    await workerModel.connect()
+    let owned = try XCTUnwrap(
+      EntityReference(id: "responsibility_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+    await workerModel.loadReferences([owned, owned])
+    let ownedCount = await workerTransport.count(owned.query)
+    XCTAssertEqual(ownedCount, 1)
+    XCTAssertEqual(workerModel.referenceRecord(owned)?.id, owned.id)
+    XCTAssertEqual(try workerModel.referenceTitle(owned), "Triage incoming bugs")
+
+    workerModel.openReference(responsibility)
+    await workerModel.load(responsibility.query)
+    let deniedFailure = try XCTUnwrap(workerModel.resource(responsibility.query).failure)
+    XCTAssertTrue(
+      deniedFailure.contains("Only the Founder and current owner can read this responsibility"),
+      deniedFailure)
+    XCTAssertNil(workerModel.referenceRecord(responsibility))
+    XCTAssertEqual(try workerModel.referenceTitle(responsibility), "Responsibility unavailable")
+    let workerMutations = await workerTransport.mutations()
+    XCTAssertEqual(workerMutations, 0)
+    XCTAssertNil(workerModel.editor)
+    XCTAssertTrue(workerModel.proposals.isEmpty)
   }
 }

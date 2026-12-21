@@ -12,6 +12,7 @@ final class EntityReferenceTests: XCTestCase {
       ("comment", .entry), ("worklog", .entry), ("entry", .entry), ("run", .run),
       ("session", .session), ("assistance", .grant), ("device", .devices), ("file", .file),
       ("publication", .publication), ("publication_version", .publicationVersion),
+      ("responsibility", .responsibility),
     ]
     for (prefix, kind) in queries {
       let reference = try XCTUnwrap(EntityReference(id: "\(prefix)_\(suffix)"))
@@ -35,6 +36,92 @@ final class EntityReferenceTests: XCTestCase {
     XCTAssertEqual(EntityReference(url: foundationProjectRef.url), foundationProjectRef)
     XCTAssertEqual(
       try ReadQuery(.run, id: "run_\(suffix)").arguments(), ["task", "run", "run_\(suffix)"])
+    XCTAssertEqual(
+      try ReadQuery(.responsibility, id: "responsibility_\(suffix)").arguments(),
+      ["responsibility", "show", "responsibility_\(suffix)"])
+  }
+
+  func testStandingResponsibilityReferencesParseRawIDsProseMentionsAndURLsAndIgnoreMalformed()
+    throws
+  {
+    let id = "responsibility_\(suffix)"
+    let reference = try XCTUnwrap(EntityReference(id: id))
+    XCTAssertEqual(reference.kind, .responsibility)
+    XCTAssertEqual(reference.kind.title, "Responsibility")
+    XCTAssertEqual(reference.query, ReadQuery(.responsibility, id: id))
+    XCTAssertEqual(reference.url.absoluteString, "foundation://entity/\(id)")
+    XCTAssertEqual(
+      EntityReference(url: try XCTUnwrap(URL(string: "FOUNDATION://entity/\(id)"))), reference)
+
+    let text =
+      "Check @\(id), brace @{\(id)}, raw \(id), and [schedule](\(reference.url.absoluteString))."
+    XCTAssertEqual(try EntityReference.references(in: text), [reference])
+    let blocks = try AttachmentMarkdown.blocks(
+      text, referenceLabel: { $0 == reference ? "Review field tests" : $0.id })
+    XCTAssertEqual(
+      String(blocks[0].content.characters),
+      "Check Review field tests, brace Review field tests, raw Review field tests, and Review field tests."
+    )
+    XCTAssertEqual(
+      blocks[0].content.runs.compactMap(\.link),
+      [reference.url, reference.url, reference.url, reference.url])
+
+    let literal = """
+      `@\(id)` [@\(id)](https://example.org)
+
+      ```text
+      @\(id)
+      ```
+
+      owner@\(id).org https://example.org/\(id) /\(id) @\(id)x @\(id)_extra @responsibility_short @responsibilities_\(suffix)
+      """
+    XCTAssertTrue(try EntityReference.references(in: literal).isEmpty)
+
+    for invalidID in [
+      "responsibility_short", "responsibility_\(suffix)1", "responsibility_\(suffix.uppercased())",
+      "responsibilities_\(suffix)", "@\(id)", "responsibility_company",
+    ] {
+      XCTAssertNil(EntityReference(id: invalidID), invalidID)
+    }
+    for invalidURL in [
+      "foundation://entity/responsibility_short",
+      "foundation://entity/\(id)/report",
+      "foundation://entity/\(id)?owner=agent_\(suffix)",
+      "foundation://entity/\(id)#edit",
+      "foundation://entity/%72esponsibility_\(suffix)",
+      "https://entity/\(id)",
+    ] {
+      XCTAssertNil(EntityReference(url: try XCTUnwrap(URL(string: invalidURL))), invalidURL)
+    }
+
+    let validRecord: JSONValue = .object([
+      "id": .string(id),
+      "project_id": .string(PreviewIDs.project),
+      "owner_id": .string(PreviewIDs.atlas),
+      "title": .string("Review field tests"),
+      "instructions": .string("Flag field tests needing review."),
+      "trigger": .string("project"),
+      "interval_minutes": .integer(30),
+      "paused": .bool(false),
+      "revision": .integer(1),
+    ])
+    XCTAssertEqual(reference.record(in: validRecord), validRecord)
+    XCTAssertEqual(try reference.title(for: validRecord), "Review field tests")
+    XCTAssertNil(
+      reference.record(in: .object(["id": .string(id), "title": .string("Incomplete")])))
+    XCTAssertNil(
+      reference.record(
+        in: .object([
+          "id": .string("responsibility_" + String(repeating: "b", count: 32)),
+          "project_id": .string(PreviewIDs.project),
+          "owner_id": .string(PreviewIDs.atlas),
+          "title": .string("Other"),
+          "instructions": .string("Other"),
+          "trigger": .string("schedule"),
+          "interval_minutes": .integer(30),
+          "paused": .bool(false),
+          "revision": .integer(1),
+        ])))
   }
 
   func testReferencesUseNamesAndPreserveFormattingPunctuationAndUnicode() throws {

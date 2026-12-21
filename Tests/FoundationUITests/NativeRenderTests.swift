@@ -1036,4 +1036,84 @@ final class NativeRenderTests: XCTestCase {
     }
     await model.shutdown()
   }
+
+  func testStandingResponsibilityReferenceRendersReadOnlyDetailAndExplicitDeniedOrUnavailable()
+    async throws
+  {
+    let founderRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "ResponsibilityRenderFounder-\(UUID().uuidString)")
+    let founderModel = AppModel(
+      preview: true, privateStore: PrivateStore(root: founderRoot),
+      client: PreviewCLI(founder: true))
+    let workerRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "ResponsibilityRenderWorker-\(UUID().uuidString)")
+    let workerModel = AppModel(
+      preview: true, privateStore: PrivateStore(root: workerRoot),
+      client: PreviewCLI(founder: false))
+    addTeardownBlock {
+      _ = await founderModel.shutdown()
+      _ = await workerModel.shutdown()
+      try? FileManager.default.removeItem(at: founderRoot)
+      try? FileManager.default.removeItem(at: workerRoot)
+    }
+
+    await founderModel.connect()
+    let reference = try XCTUnwrap(
+      EntityReference(id: "responsibility_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    await founderModel.load(reference.query)
+    let proseBody = """
+      Mention @\(reference.id), brace @{\(reference.id)}, raw \(reference.id), \
+      [url](\(reference.url.absoluteString)), and malformed @responsibility_short.
+      """
+    let proseText = try await render(
+      MarkdownContent(proseBody).padding(24).entityLinks(model: founderModel) {
+        founderModel.openReference($0)
+      },
+      name: "responsibility-reference-prose", width: 1000, height: 220)
+    XCTAssertTrue(proseText.contains("Review field tests"), proseText)
+    XCTAssertTrue(proseText.contains("@responsibility_short"), proseText)
+    XCTAssertFalse(proseText.contains(reference.id), proseText)
+
+    let authorizedText = try await render(
+      EntityRecordContent(model: founderModel, reference: reference)
+        .entityLinks(model: founderModel) { founderModel.openReference($0) },
+      name: "responsibility-reference-authorized", width: 1000, height: 760)
+    for expected in [
+      "Responsibility", "Review field tests", "Active", "Atlas", "Fieldwork",
+      "Project activity", "30 min", "Latest check", "Instructions",
+      "Flag field tests that need independent review before release",
+    ] {
+      XCTAssertTrue(
+        authorizedText.contains(expected), "Missing '\(expected)' in: \(authorizedText)")
+    }
+    for forbidden in ["Edit responsibility", "New responsibility", "Assign responsibility"] {
+      XCTAssertFalse(authorizedText.contains(forbidden), authorizedText)
+    }
+    XCTAssertNil(founderModel.editor)
+    XCTAssertTrue(founderModel.proposals.isEmpty)
+
+    let missing = try XCTUnwrap(
+      EntityReference(id: "responsibility_cccccccccccccccccccccccccccccccc"))
+    await founderModel.load(missing.query)
+    let missingText = try await render(
+      EntityRecordContent(model: founderModel, reference: missing)
+        .entityLinks(model: founderModel) { founderModel.openReference($0) },
+      name: "responsibility-reference-missing", width: 900, height: 320)
+    XCTAssertTrue(missingText.contains("Retry lookup"), missingText)
+    XCTAssertFalse(missingText.contains("Review field tests"), missingText)
+
+    await workerModel.connect()
+    await workerModel.load(reference.query)
+    let deniedText = try await render(
+      EntityRecordContent(model: workerModel, reference: reference)
+        .entityLinks(model: workerModel) { workerModel.openReference($0) },
+      name: "responsibility-reference-denied", width: 900, height: 320)
+    XCTAssertTrue(
+      deniedText.contains("Only the Founder and current owner can read this responsibility"),
+      deniedText)
+    XCTAssertTrue(deniedText.contains("Retry lookup"), deniedText)
+    XCTAssertFalse(deniedText.contains("Review field tests"), deniedText)
+    XCTAssertFalse(
+      deniedText.contains("Flag field tests that need independent review"), deniedText)
+  }
 }

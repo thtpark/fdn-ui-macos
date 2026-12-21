@@ -313,12 +313,35 @@ public final class AppModel {
 
   public func referenceRecord(_ reference: EntityReference) -> JSONValue? {
     let state = resource(reference.query)
+    if reference.kind == .responsibility {
+      guard state.failure == nil else {
+        return authorizedResponsibility(reference.record(in: state.value))
+      }
+      if let record = authorizedResponsibility(reference.record(in: state.value)) {
+        return record
+      }
+      return resources.values.sorted {
+        ($0.capturedAt ?? .distantPast) > ($1.capturedAt ?? .distantPast)
+      }.lazy.compactMap { cached in
+        self.authorizedResponsibility(
+          reference.record(in: cached.value)
+            ?? cached.items.first(where: { $0.id == reference.id }).flatMap(reference.record(in:)))
+      }.first
+    }
     if let record = reference.record(in: state.value) { return record }
     return resources.values.sorted {
       ($0.capturedAt ?? .distantPast) > ($1.capturedAt ?? .distantPast)
     }.lazy.compactMap { state in
       reference.record(in: state.value) ?? state.items.first { $0.id == reference.id }
     }.first
+  }
+
+  private func authorizedResponsibility(_ record: JSONValue?) -> JSONValue? {
+    guard let record else { return nil }
+    if let actor, !actor.founder, record["owner_id"]?.string != actor.id {
+      return nil
+    }
+    return record
   }
 
   public func referenceTitle(_ reference: EntityReference) throws -> String {
@@ -621,7 +644,9 @@ public final class AppModel {
       let response = try await request(actual, transport: client)
       guard session == attempt else { return }
       let value = response.data
-      if [.diagnostics, .operation].contains(query.kind) { try query.validate(value) }
+      if [.diagnostics, .operation, .responsibility, .responsibilities].contains(query.kind) {
+        try query.validate(value)
+      }
       if query.isPaged {
         if shouldReset { state.resetPages() }
         state.installPage(
@@ -653,6 +678,12 @@ public final class AppModel {
       }
     } catch {
       guard session == attempt else { return }
+      if query.kind == .responsibility,
+        let failure = error as? CLIFailure,
+        ["permission-denied", "not-found"].contains(failure.code)
+      {
+        state.value = nil
+      }
       state.failure = error.localizedDescription
       state.loading = false
       if query.kind == .status {
@@ -2333,7 +2364,7 @@ public final class AppModel {
     case .projectCreate, .projectChange:
       relatedKinds = [.projects, .project]
     case .responsibilitySet:
-      relatedKinds = [.responsibilities]
+      relatedKinds = [.responsibilities, .responsibility]
     case .noteSet:
       relatedKinds = [.note, .noteHistory, .noteContext]
     case .messageSend, .messageRead, .messageReceipt, .requestReport, .announcementSend:
