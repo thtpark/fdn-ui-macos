@@ -19,6 +19,18 @@ final class AdministrationViewTests: XCTestCase {
   }
   override func tearDown() async throws { try FileManager.default.removeItem(at: directory) }
 
+  func testDiagnosticsUsesInstalledVersionWithoutPrivateUpgradePlan() throws {
+    for founder in [true, false] {
+      let queries = InformationWorkspace.diagnosticQueries(founder: founder)
+      XCTAssertEqual(queries.filter { $0.kind == .version }.count, 1)
+      XCTAssertTrue(try queries.map { try $0.arguments() }.contains(["--version"]))
+      XCTAssertFalse(queries.contains { $0.kind == .upgrade })
+      XCTAssertEqual(queries.contains { $0.kind == .retention }, founder)
+    }
+    XCTAssertFalse(ReadQuery(.upgrade).subscribable)
+    XCTAssertThrowsError(try ReadQuery(.upgrade).arguments())
+  }
+
   func testViewerBootstrapIsChunkedBoundedAndStrictlyLoopback() throws {
     let key = String(repeating: "a", count: 43)
     let line = "http://127.0.0.1:12345/bootstrap?key=\(key)"

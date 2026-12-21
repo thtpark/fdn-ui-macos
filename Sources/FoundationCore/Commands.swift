@@ -81,6 +81,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   public var subscribable: Bool {
     ![
       .responsibilities, .responsibility, .provider, .inventoryRefresh, .doctor, .version, .help,
+      .upgrade,
       .additionStatus, .assistanceStatus,
       .announcementAudience,
       .fileChunk, .publicationVersion,
@@ -245,7 +246,9 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .diagnostics: return try entity(["agent", "diagnose"])
     case .operation: return try entity(["agent", "operation"])
     case .retention: return ["retention", "status"]
-    case .upgrade: return ["upgrade", "status"]
+    case .upgrade:
+      throw CLIFailure.invalid(
+        "Upgrade status requires a private plan. Check it in the CLI on the operator computer.")
     case .configuration: return ["config", "show"]
     case .guides: return ["guide", "list"]
     case .guide: return try entity(["guide", "show"])

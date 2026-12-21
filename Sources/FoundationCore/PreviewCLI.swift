@@ -1192,7 +1192,7 @@ public actor PreviewCLI: AgentCLI {
         "health": localStatus()["work"]?["health"] ?? .null,
       ])
     case .upgrade:
-      data = .object(["state": .string("not-requested"), "note": .string("No upgrade requested.")])
+      throw CLIFailure.invalid("Upgrade status requires a private plan.")
     case .configuration:
       data = .object([
         "provider": .string("copilot"), "mode": .string("manual"),

@@ -9,6 +9,14 @@ struct InformationWorkspace: View {
   @State private var lookupQuery: ReadQuery?
   @State private var replayProposal: Proposal?
   @State private var protectedResult: JSONValue?
+  static func diagnosticQueries(founder: Bool) -> [ReadQuery] {
+    // Upgrade receipts require a private plan, which background refresh never has.
+    [
+      ReadQuery(.work), ReadQuery(.status), ReadQuery(.identity), ReadQuery(.configuration),
+      ReadQuery(.version),
+    ] + (founder ? [ReadQuery(.retention)] : [])
+  }
+
   private var queries: [ReadQuery] {
     switch section {
     case .activity: [ReadQuery(.events), ReadQuery(.mentions)]
@@ -17,10 +25,7 @@ struct InformationWorkspace: View {
     case .sessions: [ReadQuery(.sessions), ReadQuery(.grants), ReadQuery(.screens)]
     case .devices: [ReadQuery(.devices)]
     case .diagnostics:
-      [
-        ReadQuery(.work), ReadQuery(.status), ReadQuery(.identity), ReadQuery(.configuration),
-        ReadQuery(.upgrade),
-      ] + (model.actor?.founder == true ? [ReadQuery(.retention)] : [])
+      Self.diagnosticQueries(founder: model.actor?.founder == true)
     case .help: [ReadQuery(.guides)]
     default: []
     }
@@ -98,6 +103,13 @@ struct InformationWorkspace: View {
     }
   }
   @ViewBuilder private func specialized(_ query: ReadQuery, _ value: JSONValue) -> some View {
+    if query.kind == .version {
+      if let version = value["version"]?.string, !version.isEmpty {
+        Text(version).font(.title3.monospacedDigit()).textSelection(.enabled)
+      }
+      Text("To verify an upgrade, use the CLI with the private plan saved for that rollout.")
+        .font(.callout).foregroundStyle(.secondary)
+    }
     if query.kind == .mentions {
       if model.resource(query).items.isEmpty {
         Text("No pending mentions in this page.").foregroundStyle(.secondary)
@@ -308,7 +320,7 @@ struct InformationWorkspace: View {
     case .identity: "Current public identity binding"
     case .configuration: "Local configuration (private paths; no export)"
     case .retention: "Server storage & retention classes (Founder)"
-    case .upgrade: "Local upgrade receipts/status"
+    case .version: "Installed agent CLI on this Mac"
     default: kind.rawValue.capitalized
     }
   }
