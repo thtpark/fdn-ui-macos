@@ -199,6 +199,20 @@ public enum TaskPresentation {
     }
   }
 
+  public static func commentEditedAt(_ entry: JSONValue) -> Int64? {
+    guard entry["kind"]?.string == "comment" else { return nil }
+    let created = entry["created_at"]?.integer ?? 0
+    let updated = entry["updated_at"]?.integer ?? 0
+    if let revision = entry["revision"]?.integer, revision > 0 {
+      guard revision > 1 else { return nil }
+      return updated > 0 ? updated : max(created, 0)
+    }
+    if created > 0, updated > created {
+      return updated
+    }
+    return nil
+  }
+
   public static func timeline(
     discussion: [JSONValue], runs: [JSONValue], filter: TaskActivityFilter = .all
   ) -> [TaskActivityEvent] {

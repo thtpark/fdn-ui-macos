@@ -508,6 +508,269 @@ final class NativeRenderTests: XCTestCase {
     }
   }
 
+  func testTaskDiscussionAndActivityTimelineRenderEditedLabelsWithoutChangingRepliesOrWorklogs()
+    async throws
+  {
+    let model = AppModel(preview: true)
+    let id = "task_comment_edit_render"
+    let task: JSONValue = .object(["id": .string(id)])
+    let now = Int64(Date().timeIntervalSince1970)
+
+    let sameSecondRoot: JSONValue = .object([
+      "id": .string("comment_same_sec"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.mira), "body": .string("Rapid same-second root edit."),
+      "created_at": .integer(now - 300), "updated_at": .integer(now - 300),
+      "revision": .integer(2), "generation": .integer(2),
+    ])
+    let unchangedRoot: JSONValue = .object([
+      "id": .string("comment_rev1_root"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.atlas), "body": .string("Unchanged revision one root."),
+      "created_at": .integer(now - 240), "updated_at": .integer(now - 239),
+      "revision": .integer(1), "generation": .integer(1),
+    ])
+    let unchangedReply: JSONValue = .object([
+      "id": .string("comment_rev1_reply"), "task_id": .string(id), "kind": .string("comment"),
+      "parent_id": .string("comment_rev1_root"), "author_id": .string(PreviewIDs.mira),
+      "body": .string("Unchanged revision one reply."),
+      "created_at": .integer(now - 210), "updated_at": .integer(now - 209),
+      "revision": .integer(1), "generation": .integer(1),
+    ])
+    let laterReply: JSONValue = .object([
+      "id": .string("comment_later_reply"), "task_id": .string(id), "kind": .string("comment"),
+      "parent_id": .string("comment_rev1_root"), "author_id": .string(PreviewIDs.ember),
+      "body": .string("Later edited reply."),
+      "created_at": .integer(now - 180), "updated_at": .integer(now - 60),
+      "revision": .integer(2), "generation": .integer(2),
+    ])
+    let legacyEdited: JSONValue = .object([
+      "id": .string("comment_legacy_edited"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.atlas), "body": .string("Legacy edited root comment."),
+      "created_at": .integer(now - 500), "updated_at": .integer(now - 400),
+    ])
+    let legacyUnedited: JSONValue = .object([
+      "id": .string("comment_legacy_unedited"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.ember), "body": .string("Legacy unedited root comment."),
+      "created_at": .integer(now - 450), "updated_at": .integer(now - 450),
+    ])
+    let worklogEntry: JSONValue = .object([
+      "id": .string("worklog_unchanged"), "task_id": .string(id), "kind": .string("worklog"),
+      "author_id": .string(PreviewIDs.mira), "body": .string("Milestone worklog entry."),
+      "created_at": .integer(now - 120), "updated_at": .integer(now - 119),
+      "revision": .integer(1), "generation": .integer(1),
+    ])
+    model.resource(ReadQuery(.runs, id: id)).value = .array([])
+
+    func setDiscussion(_ items: [JSONValue]) {
+      model.resource(ReadQuery(.discussion, id: id)).value = .object(["items": .array(items)])
+    }
+
+    struct RenderedInspection {
+      let selectable: [String]
+      let ocr: String
+    }
+
+    func inspectRender<Content: View>(
+      _ content: Content, name: String, width: CGFloat = 760, height: CGFloat = 900
+    ) async throws -> RenderedInspection {
+      _ = NSApplication.shared
+      let styled = content.background(Color.workspaceCanvas).environment(\.colorScheme, .light)
+      let host = NSHostingView(rootView: styled)
+      let frame = NSRect(x: 0, y: 0, width: width, height: height)
+      let window = NSWindow(
+        contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+      window.appearance = NSAppearance(named: .aqua)
+      host.appearance = NSAppearance(named: .aqua)
+      window.contentView = host
+      defer { window.contentView = nil }
+      host.frame = frame
+      host.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(150))
+      host.layoutSubtreeIfNeeded()
+      try save(host, name: name)
+
+      var selectable: [String] = []
+      func collectSubviews(_ view: NSView) {
+        if let value = (view as any NSAccessibilityProtocol).accessibilityValue() as? String,
+          !value.isEmpty
+        {
+          selectable.append(value)
+        }
+        for subview in view.subviews { collectSubviews(subview) }
+      }
+      collectSubviews(host)
+
+      let bounds = host.bounds
+      let scale: Int = 4
+      let rep = try XCTUnwrap(
+        NSBitmapImageRep(
+          bitmapDataPlanes: nil,
+          pixelsWide: max(Int(bounds.width) * scale, 1),
+          pixelsHigh: max(Int(bounds.height) * scale, 1),
+          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+      rep.size = bounds.size
+      host.cacheDisplay(in: bounds, to: rep)
+      let cgImage = try XCTUnwrap(rep.cgImage)
+      XCTAssertEqual(cgImage.width, Int(bounds.width) * scale)
+      let request = VNRecognizeTextRequest()
+      request.recognitionLevel = .accurate
+      request.recognitionLanguages = ["en-US"]
+      request.usesLanguageCorrection = false
+      try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+      let recognized = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        .joined(separator: " ")
+      let homoglyphs: [Character: Character] = [
+        "\u{0410}": "A", "\u{0412}": "B", "\u{0421}": "C", "\u{0415}": "E",
+        "\u{041D}": "H", "\u{041A}": "K", "\u{041C}": "M", "\u{041E}": "O",
+        "\u{0420}": "P", "\u{0422}": "T", "\u{0425}": "X", "\u{0430}": "a",
+        "\u{0441}": "c", "\u{0435}": "e", "\u{043E}": "o", "\u{0440}": "p",
+        "\u{0445}": "x",
+      ]
+      return RenderedInspection(
+        selectable: selectable, ocr: String(recognized.map { homoglyphs[$0] ?? $0 }))
+    }
+
+    func discussionEditedCount(_ inspection: RenderedInspection) -> Int {
+      inspection.selectable.filter { $0.hasPrefix("Edited:") }.count
+    }
+
+    // 1. Revision 2 with equal timestamps shows Edited in both TaskDiscussionView and TaskActivityTimeline.
+    setDiscussion([sameSecondRoot])
+    let sameSecDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-same-second-edit", height: 700)
+    XCTAssertTrue(
+      sameSecDiscussion.selectable.contains("Rapid same-second root edit."),
+      "\(sameSecDiscussion.selectable)")
+    XCTAssertEqual(
+      sameSecDiscussion.selectable.filter { $0.hasPrefix("Posted:") }.count, 1,
+      "\(sameSecDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(sameSecDiscussion), 1, "\(sameSecDiscussion.selectable)")
+
+    let sameSecTimeline = try await inspectRender(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.comments), actionsEnabled: false
+      ).padding(20), name: "timeline-same-second-edit", height: 700)
+    XCTAssertTrue(
+      sameSecTimeline.selectable.contains("Rapid same-second root edit."),
+      "\(sameSecTimeline.selectable)")
+    XCTAssertTrue(sameSecTimeline.ocr.contains("Comment"), sameSecTimeline.ocr)
+    XCTAssertTrue(sameSecTimeline.ocr.contains("Edited"), sameSecTimeline.ocr)
+
+    // 2. Revision 1 crossing a second boundary, legacy unedited, and worklogs never show Edited.
+    setDiscussion([unchangedRoot, legacyUnedited, worklogEntry])
+    let uneditedDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-unedited-comments", height: 900)
+    XCTAssertTrue(
+      uneditedDiscussion.selectable.contains("Unchanged revision one root."),
+      "\(uneditedDiscussion.selectable)")
+    XCTAssertTrue(
+      uneditedDiscussion.selectable.contains("Legacy unedited root comment."),
+      "\(uneditedDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(uneditedDiscussion), 0, "\(uneditedDiscussion.selectable)")
+    XCTAssertFalse(
+      uneditedDiscussion.selectable.contains("Milestone worklog entry."),
+      "\(uneditedDiscussion.selectable)")
+
+    let worklogDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: true).padding(20),
+      name: "discussion-worklogs-labels", height: 700)
+    XCTAssertTrue(
+      worklogDiscussion.selectable.contains("Milestone worklog entry."),
+      "\(worklogDiscussion.selectable)")
+    XCTAssertEqual(
+      worklogDiscussion.selectable.filter { $0.hasPrefix("Recorded:") }.count, 1,
+      "\(worklogDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(worklogDiscussion), 0, "\(worklogDiscussion.selectable)")
+    XCTAssertEqual(
+      worklogDiscussion.selectable.filter { $0.hasPrefix("Posted:") }.count, 0,
+      "\(worklogDiscussion.selectable)")
+
+    let uneditedTimeline = try await inspectRender(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.all), actionsEnabled: false
+      ).padding(20), name: "timeline-unedited-and-worklog", height: 950)
+    XCTAssertTrue(
+      uneditedTimeline.selectable.contains("Unchanged revision one root."),
+      "\(uneditedTimeline.selectable)")
+    XCTAssertTrue(
+      uneditedTimeline.selectable.contains("Legacy unedited root comment."),
+      "\(uneditedTimeline.selectable)")
+    XCTAssertTrue(
+      uneditedTimeline.selectable.contains("Milestone worklog entry."),
+      "\(uneditedTimeline.selectable)")
+    XCTAssertTrue(uneditedTimeline.ocr.contains("Worklog"), uneditedTimeline.ocr)
+    XCTAssertFalse(uneditedTimeline.ocr.contains("Edited"), uneditedTimeline.ocr)
+
+    // 3. Later reply isolated under an unedited parent and legacy missing-revision edit show Edited.
+    setDiscussion([unchangedRoot, laterReply])
+    let laterTimeline = try await inspectRender(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.comments), actionsEnabled: false
+      ).padding(20), name: "timeline-later-edit", height: 850)
+    XCTAssertTrue(
+      laterTimeline.selectable.contains("Later edited reply."), "\(laterTimeline.selectable)")
+    XCTAssertTrue(laterTimeline.ocr.contains("Reply context"), laterTimeline.ocr)
+    XCTAssertTrue(laterTimeline.ocr.contains("Edited"), laterTimeline.ocr)
+
+    setDiscussion([legacyEdited])
+    let legacyDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-legacy-edit", height: 700)
+    XCTAssertTrue(
+      legacyDiscussion.selectable.contains("Legacy edited root comment."),
+      "\(legacyDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(legacyDiscussion), 1, "\(legacyDiscussion.selectable)")
+
+    let legacyTimeline = try await inspectRender(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.comments), actionsEnabled: false
+      ).padding(20), name: "timeline-legacy-edit", height: 700)
+    XCTAssertTrue(
+      legacyTimeline.selectable.contains("Legacy edited root comment."),
+      "\(legacyTimeline.selectable)")
+    XCTAssertTrue(legacyTimeline.ocr.contains("Edited"), legacyTimeline.ocr)
+
+    // 4. Grouped replies under an unedited parent keep thread grouping deterministic and mark only the edited reply.
+    setDiscussion([unchangedRoot, unchangedReply, laterReply, worklogEntry])
+    let projection = model.discussion(id)
+    XCTAssertEqual(projection.threads.count, 1)
+    XCTAssertEqual(projection.threads.first?.original?.id, "comment_rev1_root")
+    XCTAssertEqual(
+      projection.threads.first?.replies.compactMap(\.id),
+      ["comment_rev1_reply", "comment_later_reply"])
+    XCTAssertEqual(projection.threads.first?.loadedCount, 3)
+    XCTAssertEqual(projection.worklogs.compactMap(\.id), ["worklog_unchanged"])
+
+    let groupedDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-grouped-replies", height: 1150)
+    XCTAssertTrue(
+      groupedDiscussion.ocr.contains("1 threads / 3 comments loaded"), groupedDiscussion.ocr)
+    XCTAssertTrue(groupedDiscussion.ocr.contains("3 comments loaded"), groupedDiscussion.ocr)
+    XCTAssertEqual(
+      groupedDiscussion.selectable.filter { !$0.hasPrefix("Posted:") && !$0.hasPrefix("Edited:") },
+      [
+        "Unchanged revision one root.",
+        "Unchanged revision one reply.",
+        "Later edited reply.",
+      ],
+      "\(groupedDiscussion.selectable)")
+    XCTAssertEqual(
+      groupedDiscussion.selectable.filter { $0.hasPrefix("Posted:") }.count, 3,
+      "\(groupedDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(groupedDiscussion), 1, "\(groupedDiscussion.selectable)")
+    let editedIndex = try XCTUnwrap(
+      groupedDiscussion.selectable.firstIndex { $0.hasPrefix("Edited:") })
+    let laterBodyIndex = try XCTUnwrap(
+      groupedDiscussion.selectable.firstIndex(of: "Later edited reply."))
+    XCTAssertLessThan(editedIndex, laterBodyIndex, "\(groupedDiscussion.selectable)")
+    let uneditedReplyIndex = try XCTUnwrap(
+      groupedDiscussion.selectable.firstIndex(of: "Unchanged revision one reply."))
+    XCTAssertGreaterThan(editedIndex, uneditedReplyIndex, "\(groupedDiscussion.selectable)")
+  }
+
   func testNativeEmptyAndErrorScreensDoNotConfuseFailureWithEmptyData() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "FoundationStateRender-\(UUID().uuidString)")
