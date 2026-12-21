@@ -814,6 +814,241 @@ final class AttachmentsTests: XCTestCase {
       [finalDownloadURL.lastPathComponent])
     await app3.shutdown()
   }
+
+  func testRelaunchRecoversInterruptedFinalizationHardLinkedStagePairWithoutRelaxingLinkChecks()
+    async throws
+  {
+    let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "FoundationPostLinkRelaunch-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(
+      at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: temporary)) }
+
+    let stateRoot = temporary.appendingPathComponent("state")
+    let settings = ConnectionSettings(executable: "/fixture")
+    let payload1 = deterministicPayload(size: 600_000, seed: 31)
+    let fileID1 = "file_55555555555555555555555555555555"
+    let payload2 = deterministicPayload(size: 600_000, seed: 63)
+    let fileID2 = "file_66666666666666666666666666666666"
+    let client = MultiChunkTransferFixtureCLI(
+      files: [
+        (
+          id: fileID1, name: "post-link-resume.bin", mediaType: "application/octet-stream",
+          data: payload1
+        ),
+        (
+          id: fileID2, name: "post-link-redownload.bin", mediaType: "application/octet-stream",
+          data: payload2
+        ),
+      ])
+
+    let app0 = AppModel(
+      preview: false, settings: settings, privateStore: PrivateStore(root: stateRoot),
+      client: client)
+    await app0.connect()
+    let binding = try XCTUnwrap(app0.binding)
+    await app0.shutdown()
+
+    // 1. Multi-chunk download stops after link() + directory sync and before stage removal
+    let attachment1 = try FileAttachment(await client.fileMetadata(id: fileID1))
+    let interruptedDriver1 = FileTransferDriver(
+      store: PrivateStore(root: stateRoot), client: client, binding: binding,
+      settings: settings, validate: {})
+    interruptedDriver1.afterFinalizeLinkBeforeStageCleanup = {
+      throw CLIFailure(
+        code: "unavailable",
+        message: "Simulated interruption after link() before removing stage",
+        retryable: true)
+    }
+    do {
+      _ = try await interruptedDriver1.download(attachment1)
+      XCTFail("Expected post-link interruption before stage removal")
+    } catch {
+      XCTAssertEqual((error as? CLIFailure)?.code, "unavailable")
+    }
+
+    let inspectStore = PrivateStore(root: stateRoot)
+    let transferDir = try await inspectStore.transferDirectory(binding: binding)
+    let checkpoint1 = try await inspectStore.partialDownload(fileID: fileID1, binding: binding)
+    let retainedCheckpoint1 = try XCTUnwrap(checkpoint1)
+    let stageURL1 = transferDir.appendingPathComponent(retainedCheckpoint1.source)
+    let destinationURL1 = transferDir.appendingPathComponent("\(fileID1)_\(attachment1.sha256).bin")
+
+    var stageStat1 = stat()
+    var destStat1 = stat()
+    XCTAssertEqual(lstat(stageURL1.path, &stageStat1), 0)
+    XCTAssertEqual(lstat(destinationURL1.path, &destStat1), 0)
+    XCTAssertEqual(stageStat1.st_dev, destStat1.st_dev)
+    XCTAssertEqual(stageStat1.st_ino, destStat1.st_ino)
+    XCTAssertEqual(stageStat1.st_nlink, 2)
+    XCTAssertEqual(destStat1.st_nlink, 2)
+    XCTAssertEqual(destStat1.st_mode & 0o777, 0o600)
+    XCTAssertEqual(destStat1.st_size, Int64(payload1.count))
+    XCTAssertTrue(
+      try FileManager.default.contentsOfDirectory(atPath: stateRoot.path)
+        .contains { $0.hasPrefix("partial_download_") })
+    let preRelaunchStats1 = await client.stats()
+    XCTAssertEqual(preRelaunchStats1.downloadReceipts, 0)
+
+    // Cold relaunch via AppModel.resumeTransfer: 0 chunk reads, 1 receipt, intact dest, no stage/checkpoint
+    await client.resetQueryStats()
+    let app1 = AppModel(
+      preview: false, settings: settings, privateStore: PrivateStore(root: stateRoot),
+      client: client)
+    await app1.connect()
+    let restoredJournal1 = try XCTUnwrap(app1.transferJournals.first { !$0.complete })
+    try await app1.resumeTransfer(restoredJournal1)
+
+    let recoveredStats1 = await client.stats()
+    XCTAssertEqual(recoveredStats1.chunkReadOffsets, [])
+    XCTAssertEqual(recoveredStats1.downloadReceipts, 1)
+    XCTAssertTrue(app1.transferJournals.allSatisfy(\.complete))
+    XCTAssertEqual(try Data(contentsOf: destinationURL1), payload1)
+    var settledStat1 = stat()
+    XCTAssertEqual(lstat(destinationURL1.path, &settledStat1), 0)
+    XCTAssertEqual(settledStat1.st_nlink, 1)
+    XCTAssertEqual(settledStat1.st_mode & 0o777, 0o600)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: stageURL1.path))
+    XCTAssertEqual(
+      try FileManager.default.contentsOfDirectory(atPath: transferDir.path),
+      [destinationURL1.lastPathComponent])
+    let clearedCheckpoint1 = try await PrivateStore(root: stateRoot).partialDownload(
+      fileID: fileID1, binding: binding)
+    XCTAssertNil(clearedCheckpoint1)
+    XCTAssertFalse(
+      try FileManager.default.contentsOfDirectory(atPath: stateRoot.path)
+        .contains { $0.hasPrefix("partial_download_") })
+    await app1.shutdown()
+
+    // 2. Cold relaunch via AppModel.downloadFile with both names and checkpoint present
+    let attachment2 = try FileAttachment(await client.fileMetadata(id: fileID2))
+    let interruptedDriver2 = FileTransferDriver(
+      store: PrivateStore(root: stateRoot), client: client, binding: binding,
+      settings: settings, validate: {})
+    interruptedDriver2.afterFinalizeLinkBeforeStageCleanup = {
+      throw CLIFailure(
+        code: "unavailable",
+        message: "Simulated interruption after link() before removing stage",
+        retryable: true)
+    }
+    do {
+      _ = try await interruptedDriver2.download(attachment2)
+      XCTFail("Expected post-link interruption for second attachment")
+    } catch {
+      XCTAssertEqual((error as? CLIFailure)?.code, "unavailable")
+    }
+
+    let checkpoint2 = try await PrivateStore(root: stateRoot).partialDownload(
+      fileID: fileID2, binding: binding)
+    let stageURL2 = transferDir.appendingPathComponent(try XCTUnwrap(checkpoint2).source)
+    let destinationURL2 = transferDir.appendingPathComponent("\(fileID2)_\(attachment2.sha256).bin")
+    var destStat2 = stat()
+    XCTAssertEqual(lstat(destinationURL2.path, &destStat2), 0)
+    XCTAssertEqual(destStat2.st_nlink, 2)
+
+    await client.resetQueryStats()
+    let app2 = AppModel(
+      preview: false, settings: settings, privateStore: PrivateStore(root: stateRoot),
+      client: client)
+    await app2.connect()
+    let recoveredURL2 = try await app2.downloadFile(attachment2)
+    XCTAssertEqual(recoveredURL2.standardizedFileURL, destinationURL2.standardizedFileURL)
+    let recoveredStats2 = await client.stats()
+    XCTAssertEqual(recoveredStats2.chunkReadOffsets, [])
+    XCTAssertEqual(recoveredStats2.downloadReceipts, 2)
+    XCTAssertEqual(try Data(contentsOf: destinationURL2), payload2)
+    var settledStat2 = stat()
+    XCTAssertEqual(lstat(destinationURL2.path, &settledStat2), 0)
+    XCTAssertEqual(settledStat2.st_nlink, 1)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: stageURL2.path))
+    XCTAssertEqual(
+      Set(try FileManager.default.contentsOfDirectory(atPath: transferDir.path)),
+      Set([destinationURL1.lastPathComponent, destinationURL2.lastPathComponent]))
+    XCTAssertFalse(
+      try FileManager.default.contentsOfDirectory(atPath: stateRoot.path)
+        .contains { $0.hasPrefix("partial_download_") })
+    await app2.shutdown()
+
+    // 3. Unrelated hard links are still rejected without sending receipts or unlinking outside files
+    do {
+      let unrelatedRoot = temporary.appendingPathComponent("unrelated-links")
+      let outsideFile = temporary.appendingPathComponent("outside-hardlink.bin")
+      try payload1.write(to: outsideFile)
+      try FileManager.default.setAttributes(
+        [.posixPermissions: 0o600], ofItemAtPath: outsideFile.path)
+
+      let guardClient = MultiChunkTransferFixtureCLI(
+        files: [
+          (
+            id: fileID1, name: attachment1.name, mediaType: attachment1.mediaType,
+            data: payload1
+          )
+        ])
+      let guardStore = PrivateStore(root: unrelatedRoot)
+      let guardDir = try await guardStore.transferDirectory(binding: binding)
+      let destURL = guardDir.appendingPathComponent("\(fileID1)_\(attachment1.sha256).bin")
+      try payload1.write(to: destURL)
+      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destURL.path)
+
+      // 3a. Stage has 2 links to a DIFFERENT inode than destination -> reject
+      let partialID = "ui_" + UUID().uuidString.lowercased()
+      let stageName = ".partial_" + partialID
+      let stageURL = guardDir.appendingPathComponent(stageName)
+      XCTAssertEqual(link(outsideFile.path, stageURL.path), 0)
+      let declaration: JSONValue = .object([
+        "id": .string(attachment1.id), "name": .string(attachment1.name),
+        "media_type": .string(attachment1.mediaType), "size": .integer(attachment1.size),
+        "sha256": .string(attachment1.sha256),
+      ])
+      try await guardStore.savePartialDownload(
+        PartialDownloadRecord(
+          id: partialID, binding: binding, declaration: declaration, source: stageName,
+          offset: 262_144,
+          chunks: [
+            .init(
+              offset: 0, size: 262_144,
+              sha256: FileAttachment.digest(payload1.prefix(262_144)), operationID: "chunk_0")
+          ]))
+      let guardDriver = FileTransferDriver(
+        store: guardStore, client: guardClient, binding: binding, settings: settings, validate: {})
+      do {
+        _ = try await guardDriver.download(attachment1)
+        XCTFail("Unrelated hard-linked partial stage was accepted")
+      } catch {
+        XCTAssertEqual((error as? CLIFailure)?.code, "invalid")
+        XCTAssertTrue((error as? CLIFailure)?.message.contains("not a link") == true)
+      }
+      XCTAssertTrue(FileManager.default.fileExists(atPath: stageURL.path))
+      XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
+
+      // 3b. Stage and destination share an inode, PLUS a 3rd link exists (st_nlink == 3) -> reject
+      try FileManager.default.removeItem(at: stageURL)
+      let thirdLink = temporary.appendingPathComponent("third-link.bin")
+      XCTAssertEqual(link(destURL.path, stageURL.path), 0)
+      XCTAssertEqual(link(destURL.path, thirdLink.path), 0)
+      do {
+        _ = try await guardDriver.download(attachment1)
+        XCTFail("Three-link shared inode was accepted")
+      } catch {
+        XCTAssertEqual((error as? CLIFailure)?.code, "invalid")
+        XCTAssertTrue((error as? CLIFailure)?.message.contains("not a link") == true)
+      }
+
+      // 3c. Destination has an external link (st_nlink == 2) without a paired partial stage -> reject
+      try FileManager.default.removeItem(at: stageURL)
+      try await guardStore.deletePartialDownload(fileID: fileID1, binding: binding)
+      do {
+        _ = try await guardDriver.download(attachment1)
+        XCTFail("Externally hard-linked destination was accepted")
+      } catch {
+        XCTAssertEqual((error as? CLIFailure)?.code, "invalid")
+        XCTAssertTrue((error as? CLIFailure)?.message.contains("not a link") == true)
+      }
+      let guardStats = await guardClient.stats()
+      XCTAssertEqual(guardStats.chunkReadOffsets, [])
+      XCTAssertEqual(guardStats.downloadReceipts, 0)
+    }
+  }
 }
 
 private actor MultiChunkTransferFixtureCLI: AgentCLI {

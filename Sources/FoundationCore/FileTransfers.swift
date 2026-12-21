@@ -32,6 +32,7 @@ final class FileTransferDriver {
   let binding: IdentityBinding
   let settings: ConnectionSettings
   let validate: @MainActor () async throws -> Void
+  var afterFinalizeLinkBeforeStageCleanup: (() throws -> Void)?
 
   init(
     store: PrivateStore, client: any AgentCLI, binding: IdentityBinding,
@@ -235,6 +236,13 @@ final class FileTransferDriver {
     var digest: SHA256
   }
 
+  private struct VerifiedDestinationIdentity {
+    let url: URL
+    let dev: dev_t
+    let ino: ino_t
+    let size: Int64
+  }
+
   private func declarationValue(for attachment: FileAttachment) -> JSONValue {
     .object([
       "id": .string(attachment.id), "name": .string(attachment.name),
@@ -389,14 +397,50 @@ final class FileTransferDriver {
     }
     var info = stat()
     if lstat(destination.path, &info) == 0 {
+      guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
+        info.st_mode & 0o777 == 0o600
+      else {
+        throw CLIFailure.invalid("Transfer file must be a bounded owned regular file, not a link.")
+      }
       let handle = try openFile(destination, privateFile: true)
-      try await verify(
-        handle,
-        against: .object(["size": .integer(attachment.size), "sha256": .string(attachment.sha256)]))
-      try handle.close()
-      if !retained {
-        try await cleanupStalePartialIfClaimable(
-          for: attachment, in: directory, previousSource: journal?.source)
+      var verifiedInfo = stat()
+      do {
+        guard fstat(handle.fileDescriptor, &verifiedInfo) == 0,
+          verifiedInfo.st_dev == info.st_dev,
+          verifiedInfo.st_ino == info.st_ino,
+          verifiedInfo.st_mode & S_IFMT == S_IFREG,
+          verifiedInfo.st_uid == geteuid(),
+          verifiedInfo.st_mode & 0o777 == 0o600
+        else {
+          throw CLIFailure.invalid(
+            "Transfer file must be a bounded owned regular file, not a link.")
+        }
+        try await verify(
+          handle,
+          against: .object([
+            "size": .integer(attachment.size), "sha256": .string(attachment.sha256),
+          ]))
+        try handle.close()
+      } catch {
+        try? handle.close()
+        throw error
+      }
+      let verifiedDestination = VerifiedDestinationIdentity(
+        url: destination, dev: verifiedInfo.st_dev, ino: verifiedInfo.st_ino,
+        size: attachment.size)
+      try await cleanupStalePartialIfClaimable(
+        for: attachment, in: directory, verifiedDestination: verifiedDestination,
+        previousSource: journal?.source)
+      var settled = stat()
+      guard lstat(destination.path, &settled) == 0,
+        settled.st_dev == verifiedDestination.dev,
+        settled.st_ino == verifiedDestination.ino,
+        settled.st_mode & S_IFMT == S_IFREG,
+        settled.st_uid == geteuid(),
+        settled.st_mode & 0o777 == 0o600,
+        settled.st_nlink == 1
+      else {
+        throw CLIFailure.invalid("Transfer file must be a bounded owned regular file, not a link.")
       }
       journal?.offset = attachment.size
       journal?.source = nil
@@ -422,22 +466,49 @@ final class FileTransferDriver {
   }
 
   private func cleanupStalePartialIfClaimable(
-    for attachment: FileAttachment, in directory: URL, previousSource: String?
+    for attachment: FileAttachment, in directory: URL,
+    verifiedDestination: VerifiedDestinationIdentity, previousSource: String?
   ) async throws {
     let partialKey =
       "\(binding.agentID)|\(binding.instanceID)|\(binding.generation)|\(attachment.id)"
     guard await store.claimPartial(partialKey) else { return }
     do {
       if let existing = try await store.partialDownload(fileID: attachment.id, binding: binding) {
-        if existing.source.range(of: Self.partialNamePattern, options: .regularExpression) != nil {
-          try removeOwnedPartialFile(named: existing.source, in: directory)
+        guard existing.id.range(of: "^ui_[0-9a-f-]{36}$", options: .regularExpression) != nil,
+          existing.source == ".partial_" + existing.id
+        else {
+          throw CLIFailure.protocolError(
+            "Transfer source does not identify retained private content.")
         }
+        let pairIdentity =
+          (try? FileAttachment(existing.declaration)) == attachment ? verifiedDestination : nil
+        try removeOwnedPartialFile(
+          named: existing.source, in: directory, verifiedDestination: pairIdentity)
         try await store.deletePartialDownload(fileID: attachment.id, binding: binding)
       }
-      if let previousSource,
-        previousSource.range(of: Self.partialNamePattern, options: .regularExpression) != nil
+      if let previousSource {
+        try removeOwnedPartialFile(
+          named: previousSource, in: directory, verifiedDestination: verifiedDestination)
+      }
+      var remainingDest = stat()
+      if lstat(verifiedDestination.url.path, &remainingDest) == 0,
+        remainingDest.st_dev == verifiedDestination.dev,
+        remainingDest.st_ino == verifiedDestination.ino,
+        remainingDest.st_nlink == 2
       {
-        try removeOwnedPartialFile(named: previousSource, in: directory)
+        for entry in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        where entry.range(of: Self.partialNamePattern, options: .regularExpression) != nil {
+          let candidateURL = directory.appendingPathComponent(entry)
+          var candidate = stat()
+          if lstat(candidateURL.path, &candidate) == 0,
+            candidate.st_dev == verifiedDestination.dev,
+            candidate.st_ino == verifiedDestination.ino
+          {
+            try removeOwnedPartialFile(
+              named: entry, in: directory, verifiedDestination: verifiedDestination)
+            break
+          }
+        }
       }
       await store.releasePartial(partialKey)
     } catch {
@@ -446,20 +517,63 @@ final class FileTransferDriver {
     }
   }
 
-  private func removeOwnedPartialFile(named name: String, in directory: URL) throws {
+  private func removeOwnedPartialFile(
+    named name: String, in directory: URL,
+    verifiedDestination: VerifiedDestinationIdentity? = nil
+  ) throws {
     guard name.range(of: Self.partialNamePattern, options: .regularExpression) != nil else {
       throw CLIFailure.protocolError("Transfer source does not identify retained private content.")
     }
     let url = directory.appendingPathComponent(name)
-    var info = stat()
-    if lstat(url.path, &info) != 0 {
+    var linfo = stat()
+    if lstat(url.path, &linfo) != 0 {
       if errno == ENOENT { return }
       throw storageError("Inspect partial transfer file")
     }
-    guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid(),
-      info.st_mode & 0o777 == 0o600, info.st_nlink == 1
+    guard linfo.st_mode & S_IFMT == S_IFREG, linfo.st_uid == geteuid(),
+      linfo.st_mode & 0o777 == 0o600
     else {
       throw CLIFailure.invalid("Transfer file must be a bounded owned regular file, not a link.")
+    }
+    let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+    if fd < 0 {
+      if errno == ENOENT { return }
+      if errno == ELOOP {
+        throw CLIFailure.invalid("Transfer file must be a bounded owned regular file, not a link.")
+      }
+      throw storageError("Open partial transfer file")
+    }
+    var finfo = stat()
+    let fstatStatus = fstat(fd, &finfo)
+    close(fd)
+    guard fstatStatus == 0, finfo.st_dev == linfo.st_dev, finfo.st_ino == linfo.st_ino,
+      finfo.st_mode & S_IFMT == S_IFREG, finfo.st_uid == geteuid(),
+      finfo.st_mode & 0o777 == 0o600
+    else {
+      throw CLIFailure.invalid("Transfer file must be a bounded owned regular file, not a link.")
+    }
+    if finfo.st_nlink != 1 {
+      var currentDest = stat()
+      guard let verifiedDestination,
+        url.standardizedFileURL.path != verifiedDestination.url.standardizedFileURL.path,
+        finfo.st_nlink == 2,
+        finfo.st_dev == verifiedDestination.dev,
+        finfo.st_ino == verifiedDestination.ino,
+        finfo.st_size == verifiedDestination.size,
+        lstat(verifiedDestination.url.path, &currentDest) == 0,
+        currentDest.st_mode & S_IFMT == S_IFREG,
+        currentDest.st_uid == geteuid(),
+        currentDest.st_mode & 0o777 == 0o600,
+        currentDest.st_nlink == 2,
+        currentDest.st_dev == verifiedDestination.dev,
+        currentDest.st_ino == verifiedDestination.ino,
+        currentDest.st_size == verifiedDestination.size
+      else {
+        throw CLIFailure.invalid("Transfer file must be a bounded owned regular file, not a link.")
+      }
+      try removeFile(url)
+      try syncDirectory(directory)
+      return
     }
     try removeFile(url)
   }
@@ -680,6 +794,7 @@ final class FileTransferDriver {
         }
       }
       try syncDirectory(directory)
+      try afterFinalizeLinkBeforeStageCleanup?()
       try removeFile(stage)
       if claimedPartial {
         try await store.deletePartialDownload(fileID: attachment.id, binding: binding)
@@ -759,12 +874,16 @@ final class FileTransferDriver {
       guard fstat(handle.fileDescriptor, &pinned) == 0 else {
         throw storageError("Inspect local download")
       }
+      guard pinned.st_nlink == 1 else {
+        throw CLIFailure.invalid("Transfer file must be a bounded owned regular file, not a link.")
+      }
       try await verify(handle, against: value)
       try handle.synchronize()
       var current = stat()
       guard lstat(url.path, &current) == 0, current.st_dev == pinned.st_dev,
         current.st_ino == pinned.st_ino, current.st_mode & S_IFMT == S_IFREG,
-        current.st_mode & 0o777 == 0o600, current.st_uid == geteuid()
+        current.st_mode & 0o777 == 0o600, current.st_uid == geteuid(),
+        current.st_nlink == 1
       else { throw CLIFailure.invalid("Verified local download changed; no receipt was sent.") }
       try syncDirectory(url.deletingLastPathComponent())
       try handle.close()
