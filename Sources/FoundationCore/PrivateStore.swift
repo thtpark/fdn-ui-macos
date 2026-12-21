@@ -31,8 +31,18 @@ public struct Proposal: Codable, Identifiable, Hashable, Sendable {
   }
 }
 
+struct PartialDownloadRecord: Codable, Sendable {
+  let id: String
+  let binding: IdentityBinding
+  let declaration: JSONValue
+  var source: String
+  var offset: Int64
+  var chunks: [FileTransferJournal.ChunkReceipt]
+}
+
 public actor PrivateStore {
   private let root: URL
+  private var activePartials: Set<String> = []
   public init(root: URL) { self.root = root }
 
   public static var defaultRoot: URL {
@@ -122,6 +132,62 @@ public actor PrivateStore {
       .filter { $0.lastPathComponent.hasPrefix("transfer_ui_") && $0.pathExtension == "json" }
       .map { try JSONDecoder().decode(FileTransferJournal.self, from: read($0)) }
       .filter { $0.binding == binding }
+  }
+  func claimPartial(_ name: String) -> Bool {
+    activePartials.insert(name).inserted
+  }
+  func releasePartial(_ name: String) {
+    activePartials.remove(name)
+  }
+  func isPartialActive(_ name: String) -> Bool {
+    activePartials.contains(name)
+  }
+  func savePartialDownload(_ value: PartialDownloadRecord) throws {
+    guard value.id.range(of: "^ui_[0-9a-f-]{36}$", options: .regularExpression) != nil else {
+      throw CLIFailure.invalid("Invalid partial download identifier.")
+    }
+    let fileID = try value.declaration.requiredString("id")
+    guard fileID.range(of: "^file_[0-9a-f]{32}$", options: .regularExpression) != nil else {
+      throw CLIFailure.invalid("Invalid partial download file identity.")
+    }
+    try write(JSONEncoder().encode(value), name: partialDownloadName(fileID, value.binding))
+  }
+  func partialDownload(fileID: String, binding: IdentityBinding) throws -> PartialDownloadRecord? {
+    guard fileID.range(of: "^file_[0-9a-f]{32}$", options: .regularExpression) != nil else {
+      throw CLIFailure.invalid("Invalid partial download file identity.")
+    }
+    try ensureDirectory()
+    let url = root.appendingPathComponent(try partialDownloadName(fileID, binding))
+    var info = stat()
+    if lstat(url.path, &info) != 0 {
+      if errno == ENOENT { return nil }
+      throw fileError("Inspect partial download record")
+    }
+    let bytes = try read(url)
+    guard let record = try? JSONDecoder().decode(PartialDownloadRecord.self, from: bytes),
+      record.binding == binding, record.declaration["id"]?.string == fileID
+    else {
+      try deletePartialDownload(fileID: fileID, binding: binding)
+      return nil
+    }
+    return record
+  }
+  func deletePartialDownload(fileID: String, binding: IdentityBinding) throws {
+    guard fileID.range(of: "^file_[0-9a-f]{32}$", options: .regularExpression) != nil else {
+      throw CLIFailure.invalid("Invalid partial download file identity.")
+    }
+    let url = root.appendingPathComponent(try partialDownloadName(fileID, binding))
+    try ensureDirectory()
+    if unlink(url.path) != 0 && errno != ENOENT {
+      throw fileError("Remove saved partial download record")
+    }
+  }
+  private func partialDownloadName(_ fileID: String, _ binding: IdentityBinding) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let bytes = try encoder.encode(binding) + Data(fileID.utf8)
+    return "partial_download_"
+      + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() + ".json"
   }
   public func draft(key: String, binding: IdentityBinding) throws -> JSONValue? {
     try ensureDirectory()
