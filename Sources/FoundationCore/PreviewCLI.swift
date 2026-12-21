@@ -941,12 +941,26 @@ public actor PreviewCLI: AgentCLI {
           }),
       ])
     case .responsibilities:
+      let founder = agents[0]["founder"]?.boolean == true
+      if !founder, !query.assignee.isEmpty, query.assignee != PreviewIDs.mira {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Only the Founder can list another owner's responsibilities.")
+      }
       data = page(
         responsibilities.filter {
-          (query.project.isEmpty || $0["project_id"]?.string == query.project)
+          (founder || $0["owner_id"]?.string == PreviewIDs.mira)
+            && (query.project.isEmpty || $0["project_id"]?.string == query.project)
             && (query.assignee.isEmpty || $0["owner_id"]?.string == query.assignee)
         })
-    case .responsibility: data = try find(responsibilities, query.id)
+    case .responsibility:
+      let item = try find(responsibilities, query.id)
+      if agents[0]["founder"]?.boolean != true && item["owner_id"]?.string != PreviewIDs.mira {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Only the Founder and current owner can read this responsibility.")
+      }
+      data = item
     case .projects: data = .array(projects)
     case .project: data = try find(projects, query.id)
     case .tasks:

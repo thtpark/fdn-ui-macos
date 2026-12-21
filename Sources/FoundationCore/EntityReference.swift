@@ -4,7 +4,7 @@ public struct EntityReference: Hashable, Sendable, Identifiable {
   public enum Kind: String, Codable, Sendable {
     case agent, project, task, message, room, comment, worklog, entry, run, session, assistance,
       device,
-      file, publication, note
+      file, publication, note, responsibility
     case roomMessage = "room_message"
     case publicationVersion = "publication_version"
 
@@ -24,7 +24,7 @@ public struct EntityReference: Hashable, Sendable, Identifiable {
   public let url: URL
 
   private static let idPattern =
-    #"(?:(?:publication_version|publication|room_message|room|agent|project|task|message|comment|worklog|entry|run|session|assistance|device|file)_[0-9a-f]{32}|project_adhoc|project_foundation|note_(?:company|project_adhoc|project_foundation|(?:agent|project)_[0-9a-f]{32}))"#
+    #"(?:(?:publication_version|publication|room_message|room|agent|project|task|message|comment|worklog|entry|run|session|assistance|device|file|responsibility)_[0-9a-f]{32}|project_adhoc|project_foundation|note_(?:company|project_adhoc|project_foundation|(?:agent|project)_[0-9a-f]{32}))"#
 
   public init?(id: String) {
     guard id.range(of: "\\A\(Self.idPattern)\\z", options: .regularExpression) != nil,
@@ -67,6 +67,7 @@ public struct EntityReference: Hashable, Sendable, Identifiable {
     case .file: ReadQuery(.file, id: id)
     case .publication: ReadQuery(.publication, id: id)
     case .publicationVersion: ReadQuery(.publicationVersion, id: id)
+    case .responsibility: ReadQuery(.responsibility, id: id)
     case .note:
       if id == "note_company" {
         ReadQuery(.note, scope: "company")
@@ -83,6 +84,12 @@ public struct EntityReference: Hashable, Sendable, Identifiable {
       return value?.array?.first {
         $0["device_id"]?.string == id || $0["binding_id"]?.string == id || $0.id == id
       }
+    }
+    if kind == .responsibility {
+      guard let value, value.id == id,
+        (try? ResponsibilitySettings.validateRecord(value, query: query)) != nil
+      else { return nil }
+      return value
     }
     return value?.id == id ? value : nil
   }

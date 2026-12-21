@@ -146,8 +146,11 @@ No backend command, schema migration or service upgrade is introduced.
 Human-facing `@ID` and `@{ID}` references display the entity's actual name as a
 link. Existing bare IDs in prose also work. Messages, comments and worklogs use
 their first nonempty Markdown block as a title; runs use their summary or
-kind/attempt. Agents, projects, tasks, files, devices and publications retain
-their names. Notes and immutable publication versions route to their own records.
+kind/attempt. Agents, projects, tasks, files, devices, publications and standing
+responsibilities retain their names. Notes, standing responsibilities and
+immutable publication versions route to their own records (standing
+responsibility links open authorized read-only detail via `responsibility show`
+without adding editors or duplicating Project/Agent lists).
 Raw IDs remain available in technical details and task tooltips; code and
 structured JSON are not rewritten.
 
