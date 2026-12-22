@@ -86,6 +86,8 @@ struct ErrorNotice: View {
     }
     .font(.callout).foregroundStyle(.orange)
     .padding(14).background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    .accessibilityElement(children: .ignore)
+    .accessibilityAddTraits(.isStaticText)
     .accessibilityLabel("Problem: \(message)")
   }
 }
