@@ -80,6 +80,103 @@ private actor DiagnosticRenderingCLI: AgentCLI {
   func close() async { await preview.close() }
 }
 
+private actor DiagnosticRecoveryRenderingCLI: AgentCLI {
+  let diagnostic: JSONValue
+  let preview = PreviewCLI()
+  private var clock: Int64
+  private var sequence = 0
+  private var operations: [String: JSONValue] = [:]
+  private var activeFence: (sessionID: String, digest: String)?
+  private(set) var repairCount = 0
+
+  init(diagnostic: JSONValue, now: Int64, sessionID: String, digest: String) {
+    self.diagnostic = diagnostic
+    self.clock = now
+    self.activeFence = (sessionID, digest)
+  }
+
+  func query(_ query: ReadQuery) async throws -> CLIResponse {
+    if query.kind == .diagnostics {
+      return CLIResponse(data: diagnostic, operationID: nil, warnings: [])
+    }
+    if query.kind == .operation, var op = operations[query.id], case .object(var fields) = op {
+      fields["server_observed_at"] = .integer(clock)
+      op = .object(fields)
+      operations[query.id] = op
+      return CLIResponse(data: op, operationID: nil, warnings: [])
+    }
+    return try await preview.query(query)
+  }
+
+  func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    try mutation.validate()
+    sequence += 1
+    clock += 2
+    let opID = String(format: "agent_operation_%032x", sequence)
+    let created = clock
+    let expires = created + 900
+    let op: JSONValue
+    switch mutation.kind {
+    case .diagnosticRefresh:
+      var observation: [String: JSONValue] = ["work_slot": .string("free")]
+      if let fence = activeFence {
+        observation["session_fence"] = .object([
+          "session_id": .string(fence.sessionID),
+          "fingerprint": .string(fence.digest),
+          "cleanup_proven": .bool(true),
+          "session_state": .string("closed"),
+          "recovery_state": .string("recoverable"),
+        ])
+      }
+      op = .object([
+        "version": .integer(1), "id": .string(opID), "revision": .integer(2),
+        "kind": .string("diagnostics"), "state": .string("refreshed"),
+        "requester_id": .string(PreviewIDs.mira), "target_id": .string(mutation.target),
+        "requester_generation": .integer(1), "target_generation": .integer(1),
+        "reason": mutation.body["reason"] ?? .string("Founder requested fresh diagnostics"),
+        "created_at": .integer(created), "expires_at": .integer(expires),
+        "server_observed_at": .integer(created + 1),
+        "result": .object([
+          "code": .string("observations-collected"), "captured_at": .integer(created + 1),
+          "mode_at_check": .string("ai"), "automation_may_resume": .bool(activeFence == nil),
+          "observation": .object(observation),
+        ]),
+      ])
+    case .sessionRepair:
+      repairCount += 1
+      activeFence = nil
+      op = .object([
+        "version": .integer(1), "id": .string(opID), "revision": .integer(2),
+        "kind": .string("session-recovery"), "state": .string("recovered"),
+        "requester_id": .string(PreviewIDs.mira), "target_id": .string(mutation.target),
+        "requester_generation": .integer(1), "target_generation": .integer(1),
+        "reason": mutation.body["reason"] ?? .string("Recover closed session"),
+        "created_at": .integer(created), "expires_at": .integer(expires),
+        "server_observed_at": .integer(created + 1),
+        "result": .object([
+          "code": .string("session-fence-retired"), "captured_at": .integer(created + 1),
+          "mode_at_check": .string("ai"), "automation_may_resume": .bool(true),
+        ]),
+      ])
+    default:
+      return try await preview.mutate(mutation, operationID: operationID)
+    }
+    operations[opID] = op
+    return CLIResponse(data: op, operationID: operationID, warnings: [])
+  }
+
+  func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+    await preview.watch(since: since)
+  }
+  func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+    await preview.observations()
+  }
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {
+    try await preview.setSubscriptions(queries)
+  }
+  func close() async { await preview.close() }
+}
+
 @MainActor
 final class NativeRenderTests: XCTestCase {
   func testPlainAgentHelpRendersAnActionWithoutFabricatingAnAuthenticationSession() async throws {
@@ -184,6 +281,111 @@ final class NativeRenderTests: XCTestCase {
       name: "agent-diagnostics-offline-client", width: 1000, height: 640)
     XCTAssertTrue(offline.contains("Offline"), offline)
     XCTAssertFalse(offline.contains("Founder controls"), offline)
+  }
+
+  func
+    testSessionRecoveryRendersExactTargetSessionAndFenceDigestBeforeConfirmationAndRetiresAfterRepair()
+    async throws
+  {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "DiagnosticRecoveryRender-\(UUID().uuidString)")
+    let now = Int64(Date().timeIntervalSince1970)
+    let sessionID = "session_a4b7c9d2e4f6a4b7c9d2e4f6a4b7c9d2"
+    let fenceDigest = String(repeating: "a4b7c9d2", count: 8)
+    let value: JSONValue = .object([
+      "agent_id": .string(PreviewIDs.atlas), "name": .string("Atlas"),
+      "mode": .string("ai"), "state": .string("fenced"), "stale": .bool(false),
+      "observed_at": .integer(now), "last_seen": .integer(now - 10),
+      "pending_replies": .integer(0), "reason": .string("closed-session-fence"),
+      "next_action": .string("Inspect and retire the proven closed-session fence."),
+    ])
+    let cli = DiagnosticRecoveryRenderingCLI(
+      diagnostic: value, now: now, sessionID: sessionID, digest: fenceDigest)
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: root), client: cli)
+    addTeardownBlock {
+      _ = await model.shutdown()
+      if FileManager.default.fileExists(atPath: root.path) {
+        try FileManager.default.removeItem(at: root)
+      }
+    }
+    await model.connect()
+    await model.load(ReadQuery(.diagnostics, id: PreviewIDs.atlas))
+    _ = try await model.perform(
+      Mutation(
+        .diagnosticRefresh, target: PreviewIDs.atlas,
+        body: .object(["reason": .string("Founder requested fresh diagnostics")])),
+      notifyOnSuccess: false)
+
+    // 1. Pre-confirmation panel renders eligible target, session, and SHA-256 fence summary.
+    let eligiblePanelText = try await render(
+      AgentDiagnosticsPanel(model: model, agentID: PreviewIDs.atlas).padding(20).environment(
+        \.scenePhase, .active),
+      name: "agent-diagnostics-recoverable-fence", width: 1100, height: 1500)
+    for expected in ["Atlas", "Recover closed session", "a4b7c9d2", "Fence SHA-256"] {
+      XCTAssertTrue(
+        eligiblePanelText.localizedCaseInsensitiveContains(expected),
+        "Missing '\(expected)' in eligible panel: \(eligiblePanelText)")
+    }
+    XCTAssertFalse(
+      eligiblePanelText.localizedCaseInsensitiveContains(
+        "Recovery requires an unexpired fresh diagnostic"),
+      eligiblePanelText)
+
+    // 2. Confirmation view renders exact target, session ID, and SHA-256 fence digest before confirm.
+    let confirmation = try model.beginSessionRecoveryConfirmation(PreviewIDs.atlas)
+    var reasonText = "Retire proven closed terminal session"
+    let confirmationSheetText = try await render(
+      SessionRecoveryConfirmationView(
+        confirmation: confirmation,
+        reason: Binding(get: { reasonText }, set: { reasonText = $0 }),
+        controlsAvailable: true
+      ),
+      name: "agent-diagnostics-recovery-confirmation", width: 760, height: 720)
+    for expected in [
+      "Recover closed session", "Exact target", "Atlas", PreviewIDs.atlas,
+      "Closed-session fence", sessionID, fenceDigest,
+    ] {
+      XCTAssertTrue(
+        confirmationSheetText.localizedCaseInsensitiveContains(expected),
+        "Missing '\(expected)' in confirmation sheet: \(confirmationSheetText)")
+    }
+
+    // 3. Submit one confirmed repair, then refresh diagnostics (now without a fence while old TTL lives).
+    _ = try await model.confirmSessionRecovery(
+      PreviewIDs.atlas, reason: reasonText)
+    _ = try await model.perform(
+      Mutation(
+        .diagnosticRefresh, target: PreviewIDs.atlas,
+        body: .object(["reason": .string("Founder requested fresh diagnostics")])),
+      notifyOnSuccess: false)
+    XCTAssertNil(model.freshRecoverableFence(PreviewIDs.atlas))
+    XCTAssertNil(model.openSessionRecoveryConfirmation(for: PreviewIDs.atlas))
+
+    let postRepairText = try await render(
+      AgentDiagnosticsPanel(model: model, agentID: PreviewIDs.atlas).padding(20).environment(
+        \.scenePhase, .active),
+      name: "agent-diagnostics-post-repair-retired", width: 1100, height: 1800)
+    for expected in [
+      "session-recovery - recovered",
+      "Recovery requires an unexpired fresh diagnostic",
+    ] {
+      XCTAssertTrue(
+        postRepairText.localizedCaseInsensitiveContains(expected),
+        "Missing '\(expected)' in post-repair panel: \(postRepairText)")
+    }
+    let invalidatedSheetText = try await render(
+      SessionRecoveryConfirmationView(
+        confirmation: model.openSessionRecoveryConfirmation(for: PreviewIDs.atlas),
+        reason: .constant(""),
+        controlsAvailable: true
+      ),
+      name: "agent-diagnostics-recovery-invalidated", width: 760, height: 420)
+    XCTAssertTrue(
+      invalidatedSheetText.localizedCaseInsensitiveContains("no longer eligible for recovery"),
+      invalidatedSheetText)
+    let totalRepairs = await cli.repairCount
+    XCTAssertEqual(totalRepairs, 1)
   }
 
   func testNamedReferencesRenderTitlesInsteadOfIDsInMarkdownPreviewsAndRelationships() async throws
@@ -625,6 +827,8 @@ final class NativeRenderTests: XCTestCase {
     _ = NSApplication.shared
     let highResolution = [
       "named-entity-links", "named-entity-preview", "task-board-separated-lanes",
+      "agent-diagnostics-recoverable-fence", "agent-diagnostics-recovery-confirmation",
+      "agent-diagnostics-post-repair-retired",
     ].contains(name)
     let frame = NSRect(x: 0, y: 0, width: width, height: height)
     let window = labelTestWindow(frame: frame, highResolution: highResolution)
