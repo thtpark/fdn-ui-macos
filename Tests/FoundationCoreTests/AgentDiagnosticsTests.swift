@@ -271,4 +271,62 @@ final class AgentDiagnosticsTests: XCTestCase {
       XCTFail("A non-Founder cache exposed another agent's diagnostics.")
     } catch { XCTAssertEqual((error as? CLIFailure)?.code, "incompatible") }
   }
+
+  func testRecoverableSessionFenceExposesExactTargetSessionAndDigestAndPreservesProofChecks() throws
+  {
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let valid: JSONValue = .object([
+      "version": .integer(1), "id": .string("agent_operation_dddddddddddddddddddddddddddddddd"),
+      "revision": .integer(2), "requester_id": .string(PreviewIDs.mira),
+      "target_id": .string(PreviewIDs.atlas),
+      "requester_generation": .integer(1), "target_generation": .integer(1),
+      "kind": .string("diagnostics"), "state": .string("refreshed"),
+      "created_at": .integer(now), "expires_at": .integer(now + 900),
+      "server_observed_at": .integer(now + 15),
+      "result": .object([
+        "code": .string("observations-collected"), "captured_at": .integer(now + 12),
+        "mode_at_check": .string("ai"), "automation_may_resume": .bool(false),
+        "observation": .object([
+          "work_slot": .string("free"),
+          "session_fence": .object([
+            "session_id": .string("session_77777777777777777777777777777777"),
+            "fingerprint": .string(digest),
+            "cleanup_proven": .bool(true),
+            "session_state": .string("revoked"),
+            "recovery_state": .string("recoverable"),
+          ]),
+        ]),
+      ]),
+    ])
+    let parsed = try AgentControlOperation(valid)
+    let fence = try XCTUnwrap(parsed.recoverableSessionFence)
+    XCTAssertEqual(fence.inspectionID, "agent_operation_dddddddddddddddddddddddddddddddd")
+    XCTAssertEqual(fence.targetID, PreviewIDs.atlas)
+    XCTAssertEqual(fence.sessionID, "session_77777777777777777777777777777777")
+    XCTAssertEqual(fence.fenceDigest, digest)
+    XCTAssertEqual(fence.sessionState, "revoked")
+
+    let confirmation = SessionRecoveryConfirmation(
+      targetID: fence.targetID, targetName: "Atlas", inspectionID: fence.inspectionID,
+      sessionID: fence.sessionID, fenceDigest: fence.fenceDigest, reason: "Retire revoked session")
+    XCTAssertEqual(confirmation.targetID, PreviewIDs.atlas)
+    XCTAssertEqual(confirmation.targetName, "Atlas")
+    XCTAssertEqual(confirmation.sessionID, "session_77777777777777777777777777777777")
+    XCTAssertEqual(confirmation.fenceDigest, digest)
+
+    // Non-Founder and unproven cleanup remain rejected by HumanWritePolicy.
+    let repair = Mutation(
+      .sessionRepair, target: PreviewIDs.atlas,
+      body: .object([
+        "reason": .string("Retire revoked session"),
+        "session_id": .string(fence.sessionID),
+        "expected_fence": .string(fence.fenceDigest),
+      ]), inspectionID: fence.inspectionID)
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        repair, actor: actor(founder: false), binding: binding(), basis: valid))
+    XCTAssertNil(try AgentControlOperation(operation(cleanup: false)).recoverableSessionFence)
+    XCTAssertNil(try AgentControlOperation(operation(slot: "occupied")).recoverableSessionFence)
+    XCTAssertNil(try AgentControlOperation(operation(session: "active")).recoverableSessionFence)
+  }
 }

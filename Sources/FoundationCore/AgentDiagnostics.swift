@@ -88,6 +88,17 @@ public struct AgentControlOperation: Sendable {
     return fence
   }
 
+  public var recoverableSessionFence: RecoverableSessionFence? {
+    guard let fence = recoverableFence,
+      let sessionID = fence["session_id"]?.string, !sessionID.isEmpty,
+      let digest = fence["fingerprint"]?.string, !digest.isEmpty,
+      let sessionState = fence["session_state"]?.string, !sessionState.isEmpty
+    else { return nil }
+    return RecoverableSessionFence(
+      inspectionID: id, targetID: targetID, sessionID: sessionID, fenceDigest: digest,
+      sessionState: sessionState)
+  }
+
   public func remainingSeconds(elapsed: TimeInterval = 0) -> TimeInterval {
     TimeInterval((value["expires_at"]?.integer ?? 0) - (value["server_observed_at"]?.integer ?? 0))
       - max(0, elapsed)
@@ -146,5 +157,45 @@ public struct AgentDiagnosticsCache: Codable, Sendable {
           "Saved operation is outside the original diagnostic authority.")
       }
     }
+  }
+}
+
+public struct RecoverableSessionFence: Equatable, Sendable {
+  public let inspectionID: String
+  public let targetID: String
+  public let sessionID: String
+  public let fenceDigest: String
+  public let sessionState: String
+
+  public init(
+    inspectionID: String, targetID: String, sessionID: String, fenceDigest: String,
+    sessionState: String
+  ) {
+    self.inspectionID = inspectionID
+    self.targetID = targetID
+    self.sessionID = sessionID
+    self.fenceDigest = fenceDigest
+    self.sessionState = sessionState
+  }
+}
+
+public struct SessionRecoveryConfirmation: Equatable, Sendable {
+  public let targetID: String
+  public let targetName: String
+  public let inspectionID: String
+  public let sessionID: String
+  public let fenceDigest: String
+  public var reason: String
+
+  public init(
+    targetID: String, targetName: String, inspectionID: String, sessionID: String,
+    fenceDigest: String, reason: String = ""
+  ) {
+    self.targetID = targetID
+    self.targetName = targetName
+    self.inspectionID = inspectionID
+    self.sessionID = sessionID
+    self.fenceDigest = fenceDigest
+    self.reason = reason
   }
 }
