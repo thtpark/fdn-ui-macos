@@ -59,7 +59,8 @@ public struct TaskStatusBanner: View {
   @ViewBuilder private var verification: some View {
     if let updatedAt = task["updated_at"]?.integer, updatedAt > 0 {
       let date = Date(timeIntervalSince1970: Double(updatedAt))
-      Text("Updated \(date, style: .relative)")
+      let label = task["repetitive"]?.boolean == true ? "Template updated" : "Updated"
+      Text("\(label) \(date, style: .relative)")
         .font(.caption).foregroundStyle(.secondary)
     }
   }
