@@ -5,6 +5,47 @@ import XCTest
 
 @MainActor
 final class ContractTests: XCTestCase {
+  func testRecurringResultUsesExactChildAndOnlyLinksUniqueMessageEvidence() throws {
+    let parent = "task_10000000000000000000000000000001"
+    let child = "task_10000000000000000000000000000002"
+    let first = "message_20000000000000000000000000000001"
+    let second = "message_20000000000000000000000000000002"
+    let status: JSONValue = .object([
+      "task_id": .string(parent),
+      "last_occurrence": .object([
+        "id": .string("occurrence_123"), "status": .string("generated"),
+        "period_key": .string("daily:2026-12-26"), "parent_id": .string(parent),
+        "child_task_id": .string(child), "generated_at": .integer(1_798_297_200),
+      ]),
+    ])
+    XCTAssertNil(LatestTaskOccurrence(parentID: child, status: status))
+    XCTAssertNil(LatestTaskOccurrence(parentID: parent, status: .object([:])))
+    let occurrence = try XCTUnwrap(LatestTaskOccurrence(parentID: parent, status: status))
+    XCTAssertEqual(occurrence.child.query, ReadQuery(.task, id: child))
+    var task: [String: JSONValue] = [
+      "id": .string(child), "parent_id": .string(parent),
+      "occurrence_id": .string("occurrence_123"),
+      "occurrence_period_key": .string("daily:2026-12-26"),
+    ]
+    XCTAssertNil(occurrence.result(from: .object(task)))
+    task["result"] = .object([
+      "summary": .string("Report delivered."),
+      "evidence": .array([
+        .string("Verified receipt: \(first)."), .string("@\(first) and @\(second)"),
+        .string("See \(child), message_invalid, \(second)extra and https://example.com/\(first)"),
+      ]),
+    ])
+    let result = try XCTUnwrap(occurrence.result(from: .object(task)))
+    XCTAssertEqual(result.summary, "Report delivered.")
+    XCTAssertEqual(result.messages.map(\.id), [first, second])
+    XCTAssertEqual(result.messages.first?.query, ReadQuery(.message, id: first))
+    for key in ["id", "parent_id", "occurrence_id", "occurrence_period_key"] {
+      var unrelated = task
+      unrelated[key] = .string("wrong")
+      XCTAssertNil(occurrence.result(from: .object(unrelated)))
+    }
+  }
+
   func testResourceLoadingOnlyBlocksBeforeTheFirstSuccessfulValue() {
     let state = ResourceState()
     XCTAssertFalse(state.initialLoading)

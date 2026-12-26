@@ -14,12 +14,14 @@ private actor InboxDeliveryFixtureCLI: AgentCLI {
   static let runtimeControlID = "message_10000000000000000000000000000005"
   static let handledMessageID = "message_10000000000000000000000000000006"
   static let roomLeakedMessageID = "message_10000000000000000000000000000007"
+  static let dailyUpdateID = "message_50000000000000000000000000000001"
 
   let preview = PreviewCLI()
   private var inboxMessages: [String: JSONValue]
   private let orderedIDs: [String]
   private var observers: [UUID: AsyncThrowingStream<ObservationEvent, any Error>.Continuation] = [:]
   private var subscriptions: [ReadQuery] = []
+  private var history: [JSONValue] = []
   private(set) var recordedMutations: [(operationID: String, mutation: Mutation)] = []
 
   init(now: Int64 = Int64(Date().timeIntervalSince1970)) {
@@ -172,9 +174,53 @@ private actor InboxDeliveryFixtureCLI: AgentCLI {
     inboxMessages[id]
   }
 
+  func seedReportAndAlerts() {
+    let report: JSONValue = .object([
+      "id": .string(Self.dailyUpdateID), "sender_id": .string(PreviewIDs.atlas),
+      "recipient_id": .string(PreviewIDs.mira), "origin": .string("human"),
+      "kind": .string("direct"), "body": .string("Daily team update"),
+      "created_at": .integer(259), "state": .string("pending"), "revision": .integer(1),
+    ])
+    inboxMessages[Self.dailyUpdateID] = report
+    history = (1...102).map { i in
+      .object([
+        "id": .string("message_health_\(i)"), "sender_id": .string(PreviewIDs.atlas),
+        "recipient_id": .string(PreviewIDs.mira), "origin": .string("service"),
+        "kind": .string("health"), "body": .string("Health alert \(i)"),
+        "created_at": .integer(Int64(400 - 2 * i)), "state": .string("pending"),
+      ])
+    }
+    history.insert(report, at: 70)
+  }
+
+  func addRecentNotice() {
+    history.insert(
+      .object([
+        "id": .string("message_health_new"), "sender_id": .string(PreviewIDs.atlas),
+        "recipient_id": .string(PreviewIDs.mira), "origin": .string("service"),
+        "kind": .string("health"), "body": .string("New alert"),
+        "created_at": .integer(401), "state": .string("pending"),
+      ]), at: 0)
+  }
+
   func query(_ query: ReadQuery) async throws -> CLIResponse {
     switch query.kind {
-    case .inbox:
+    case .inbox, .messageHistory:
+      if query.kind == .messageHistory {
+        guard query.folder == "received", query.state == "pending" else {
+          return try await preview.query(query)
+        }
+        if !history.isEmpty {
+          let start = Int(query.cursor) ?? 0
+          let page = Array(history.dropFirst(start).prefix(query.limit))
+          let end = start + page.count
+          return CLIResponse(
+            data: .object([
+              "items": .array(page),
+              "next_cursor": .string(end < history.count ? String(end) : ""),
+            ]), operationID: nil, warnings: [])
+        }
+      }
       let roomsResponse = try await preview.query(ReadQuery(.rooms))
       var items = orderedIDs.compactMap { inboxMessages[$0] }
       // Also synthesize an entry matching a loaded room's last_message_id without room_id
@@ -424,6 +470,48 @@ final class MessengerTests: XCTestCase {
     await app.shutdown()
   }
 
+  func testNewestPrivateUpdateAndPagedAlertsStaySeparateWithoutAutomaticRead() async throws {
+    let fixture = InboxDeliveryFixtureCLI()
+    await fixture.seedReportAndAlerts()
+    let (app, dir) = makeModel(client: fixture)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    await app.connect()
+    app.section = .messages
+    let query = app.inboxQuery
+    XCTAssertEqual(query.kind, .messageHistory)
+    XCTAssertEqual(query.folder, "received")
+    XCTAssertEqual(query.state, "pending")
+    XCTAssertEqual(query.limit, 100)
+    app.activeQueries = [query]
+    XCTAssertTrue(app.requestedSubscriptions().contains(query))
+    await app.refreshCurrent()
+    XCTAssertEqual(app.resource(query).items.count, 100)
+    XCTAssertEqual(
+      app.resource(query).items.dropFirst(70).first?.id, InboxDeliveryFixtureCLI.dailyUpdateID)
+    let incoming = app.inboxPartition()
+    XCTAssertEqual(
+      incoming.ordinaryDeliveries.compactMap(\.id), [InboxDeliveryFixtureCLI.dailyUpdateID])
+    let report = try XCTUnwrap(incoming.ordinaryDeliveries.first)
+    XCTAssertTrue(InboxPartition.isDirectDelivery(report))
+    XCTAssertFalse(incoming.protectedAlerts.contains(where: InboxPartition.isDirectDelivery))
+    XCTAssertNotNil(app.resource(query).nextCursor)
+    await app.load(query, more: true)
+    XCTAssertEqual(app.inboxPartition().protectedAlerts.count, 102)
+    XCTAssertEqual(app.totalUnreadInboxMessages(), 103)
+    XCTAssertNil(app.resource(query).nextCursor)
+    await app.load(ReadQuery(.message, id: InboxDeliveryFixtureCLI.dailyUpdateID))
+    XCTAssertEqual(app.totalUnreadInboxMessages(), 103)
+    await fixture.addRecentNotice()
+    await app.refreshCurrent()
+    XCTAssertEqual(
+      app.inboxPartition().ordinaryDeliveries.compactMap(\.id),
+      [InboxDeliveryFixtureCLI.dailyUpdateID])
+    XCTAssertEqual(app.inboxPartition().protectedAlerts.first?.id, "message_health_new")
+    let mutations = await fixture.recordedMutations
+    XCTAssertTrue(mutations.isEmpty)
+    await app.shutdown()
+  }
+
   func
     testMessagesDisplaysTwoServiceAlertsHumanAnnouncementAndAIRequestOnceWithReadReconnectRoomDeduplicationAndUnchangedProtectedControls()
     async throws
@@ -435,7 +523,7 @@ final class MessengerTests: XCTestCase {
     await app.connect()
     app.section = .messages
     await app.load(ReadQuery(.rooms))
-    await app.load(ReadQuery(.inbox))
+    await app.load(app.inboxQuery)
 
     // 1. Room deduplication + exact-once inbox partitioning across service alerts and ordinary deliveries.
     let rooms = app.rooms()
@@ -447,6 +535,7 @@ final class MessengerTests: XCTestCase {
     XCTAssertGreaterThan(roomUnreadInitial, 0)
 
     let partitionBefore = app.inboxPartition()
+    XCTAssertFalse(partitionBefore.allItems.contains(where: InboxPartition.isDirectDelivery))
     XCTAssertEqual(
       partitionBefore.protectedAlerts.compactMap(\.id),
       [

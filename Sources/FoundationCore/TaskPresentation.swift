@@ -1,5 +1,40 @@
 import Foundation
 
+/// A recurring template stores the schedule. Each occurrence owns its result.
+public struct LatestTaskOccurrence: Sendable {
+  public let child: EntityReference
+  public let period: String
+  public let generatedAt: Int64?
+  private let parentID: String
+  private let occurrenceID: String
+
+  public init?(parentID: String, status: JSONValue) {
+    guard status["task_id"]?.string == parentID,
+      let last = status["last_occurrence"], last["parent_id"]?.string == parentID,
+      last["status"]?.string == "generated", let occurrenceID = last.id, !occurrenceID.isEmpty,
+      let period = last["period_key"]?.string, !period.isEmpty,
+      let id = last["child_task_id"]?.string, id != parentID,
+      let child = EntityReference(id: id), child.kind == .task
+    else { return nil }
+    self.parentID = parentID
+    self.occurrenceID = occurrenceID
+    self.child = child
+    self.period = period
+    generatedAt = last["generated_at"]?.integer
+  }
+
+  public func result(from task: JSONValue?) -> (summary: String, messages: [EntityReference])? {
+    guard let task, task.id == child.id, task["parent_id"]?.string == parentID,
+      task["occurrence_id"]?.string == occurrenceID,
+      task["occurrence_period_key"]?.string == period,
+      let result = task["result"], let summary = result["summary"]?.string
+    else { return nil }
+    let evidence = result["evidence"]?.array?.compactMap(\.string).joined(separator: "\n") ?? ""
+    let references = (try? EntityReference.references(in: evidence, markdown: false)) ?? []
+    return (summary, references.filter { $0.kind == .message })
+  }
+}
+
 public enum TaskViewMode: String, CaseIterable, Sendable {
   case focus = "Focus"
   case board = "Board"

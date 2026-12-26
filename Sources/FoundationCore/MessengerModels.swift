@@ -302,6 +302,15 @@ public struct InboxPartition: Equatable, Sendable {
     return false
   }
 
+  // Direct deliveries have their own message IDs and receipts, independent
+  // of the one-to-one room. Announcements can also carry kind "direct".
+  public static func isDirectDelivery(_ message: JSONValue) -> Bool {
+    message["kind"]?.string == "direct" && !isProtectedAlert(message)
+      && !isAnnouncement(message) && !isOperationalRequest(message)
+      && (message["request_update"] == nil || message["request_update"] == .null)
+      && !isRuntimeControl(message) && !isRoomMessage(message)
+  }
+
   public static func categoryTitle(for message: JSONValue) -> String {
     let kind = (message["kind"]?.string ?? "")
       .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -8,6 +8,7 @@ struct MessagesWorkspace: View {
   @Bindable var model: AppModel
   var showingAssistantInitially: Bool = false
   @State private var search = ""
+  @State private var showAllDirect = false
   @State private var showingNewRoom = false
   @State private var showingRoomSettings = false
   @State private var composerText = ""
@@ -116,7 +117,7 @@ struct MessagesWorkspace: View {
       ]
     ) {
       guard model.connected else { return }
-      var queries: [ReadQuery] = [roomsQuery, ReadQuery(.inbox)]
+      var queries: [ReadQuery] = [roomsQuery, model.inboxQuery]
       if let id = model.selectedRoomID {
         queries.append(ReadQuery(.room, id: id))
         queries.append(ReadQuery(.roomMessages, id: id))
@@ -125,7 +126,7 @@ struct MessagesWorkspace: View {
       }
       model.activeQueries = queries
       await model.load(roomsQuery)
-      await model.load(ReadQuery(.inbox))
+      await model.load(model.inboxQuery)
       if let id = model.selectedRoomID {
         await model.load(ReadQuery(.room, id: id))
         await model.load(ReadQuery(.roomMessages, id: id))
@@ -362,17 +363,34 @@ struct MessagesWorkspace: View {
       ResourceContent(state: model.resource(roomsQuery)) { _ in
         EmptyView()
       }
-      if let inboxFailure = model.resource(ReadQuery(.inbox)).failure {
+      let inbox = model.resource(model.inboxQuery)
+      if let inboxFailure = inbox.failure {
         HStack(spacing: 8) {
           ErrorNotice(message: inboxFailure)
           Button("Retry") {
-            Task { await model.load(ReadQuery(.inbox), reset: true) }
+            Task { await model.load(model.inboxQuery, reset: true) }
           }
           .controlSize(.small)
         }
       }
+      if inbox.nextCursor != nil {
+        Button(
+          model.inboxQuery.kind == .messageHistory
+            ? "Load older inbox messages" : "Load more inbox messages"
+        ) {
+          Task { await model.load(model.inboxQuery, more: true) }
+        }
+        .disabled(inbox.loading)
+        .controlSize(.small)
+        .accessibilityIdentifier("messages-load-older-inbox")
+      }
 
+      let direct = visibleOrdinaryDeliveries.filter(InboxPartition.isDirectDelivery)
+      let notices = visibleOrdinaryDeliveries.filter { !InboxPartition.isDirectDelivery($0) }
       List(selection: sidebarSelection) {
+        if !direct.isEmpty {
+          directSection(direct)
+        }
         if !visibleProtectedAlerts.isEmpty {
           Section {
             ForEach(visibleProtectedAlerts, id: \.id) { handoff in
@@ -393,9 +411,9 @@ struct MessagesWorkspace: View {
           }
         }
 
-        if !visibleOrdinaryDeliveries.isEmpty {
+        if !notices.isEmpty {
           Section {
-            ForEach(visibleOrdinaryDeliveries, id: \.id) { delivery in
+            ForEach(notices, id: \.id) { delivery in
               if let id = delivery.id {
                 InboxSidebarRow(model: model, message: delivery, isProtected: false)
                   .tag(SidebarSelection.inbox(id))
@@ -405,8 +423,8 @@ struct MessagesWorkspace: View {
           } header: {
             InboxSectionHeader(
               title: "Announcements & requests",
-              totalCount: visibleOrdinaryDeliveries.count,
-              unreadCount: visibleOrdinaryDeliveries.filter(InboxPartition.isUnread).count,
+              totalCount: notices.count,
+              unreadCount: notices.filter(InboxPartition.isUnread).count,
               tint: Color.foundationAccent
             )
             .accessibilityIdentifier("messages-ordinary-inbox-section")
@@ -444,6 +462,37 @@ struct MessagesWorkspace: View {
     .padding(16)
     .frame(minWidth: 270, idealWidth: 305, maxWidth: 350)
     .background(.background)
+  }
+
+  // Keep alerts in reach even when there is a long private message history.
+  private func directSection(_ items: [JSONValue]) -> some View {
+    let collapsedCount = 3
+    let selectedOutsidePreview = items.dropFirst(collapsedCount).contains {
+      $0.id == selectedInboxID
+    }
+    let canCollapse = items.count > collapsedCount && search.isEmpty && !selectedOutsidePreview
+    let visible = canCollapse && !showAllDirect ? Array(items.prefix(collapsedCount)) : items
+    return Section {
+      ForEach(visible, id: \.id) { delivery in
+        if let id = delivery.id {
+          InboxSidebarRow(model: model, message: delivery, isProtected: false)
+            .tag(SidebarSelection.inbox(id))
+            .accessibilityIdentifier("inbox-delivery-row-\(id)")
+        }
+      }
+      if canCollapse {
+        Button(showAllDirect ? "Show fewer" : "Show all \(items.count) direct messages") {
+          showAllDirect.toggle()
+        }
+        .buttonStyle(.borderless)
+      }
+    } header: {
+      InboxSectionHeader(
+        title: "Direct messages", totalCount: items.count,
+        unreadCount: items.filter(InboxPartition.isUnread).count, tint: Color.foundationAccent
+      )
+      .accessibilityIdentifier("messages-direct-inbox-section")
+    }
   }
 
   private var emptyConversationState: some View {

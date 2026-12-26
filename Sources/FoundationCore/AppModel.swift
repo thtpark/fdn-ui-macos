@@ -858,9 +858,17 @@ public final class AppModel {
     return ids
   }
 
-  public func inboxPartition(_ query: ReadQuery = ReadQuery(.inbox)) -> InboxPartition {
+  // The worker inbox is an ID-ordered queue. Use the newest-first private
+  // history for the human inbox, including its live subscription and badge.
+  public var inboxQuery: ReadQuery {
+    availableCommands.contains("message list")
+      ? ReadQuery(.messageHistory, folder: "received", state: "pending", limit: 100)
+      : ReadQuery(.inbox)
+  }
+
+  public func inboxPartition(_ query: ReadQuery? = nil) -> InboxPartition {
     InboxPartition.partition(
-      resource(query).items,
+      resource(query ?? inboxQuery).items,
       actorID: actor?.id,
       roomMessageIDs: knownRoomMessageIDs())
   }
@@ -869,13 +877,13 @@ public final class AppModel {
     rooms(query).reduce(0) { $0 + max(0, $1.unreadCount) }
   }
 
-  public func totalUnreadInboxMessages(_ query: ReadQuery = ReadQuery(.inbox)) -> Int {
+  public func totalUnreadInboxMessages(_ query: ReadQuery? = nil) -> Int {
     inboxPartition(query).totalUnreadCount
   }
 
   public func totalUnreadMessages(
     roomsQuery: ReadQuery = ReadQuery(.rooms),
-    inboxQuery: ReadQuery = ReadQuery(.inbox)
+    inboxQuery: ReadQuery? = nil
   ) -> Int {
     totalUnreadRoomMessages(roomsQuery) + totalUnreadInboxMessages(inboxQuery)
   }
@@ -965,7 +973,7 @@ public final class AppModel {
   public func refreshOverview() async {
     guard let id = actor?.id else { return }
     for query in [
-      ReadQuery(.status), ReadQuery(.work), ReadQuery(.rooms), ReadQuery(.inbox),
+      ReadQuery(.status), ReadQuery(.work), ReadQuery(.rooms), inboxQuery,
       ReadQuery(.taskSummary), ReadQuery(.tasks, status: "completed"),
       ReadQuery(.tasks, assignee: id),
       ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
@@ -995,7 +1003,7 @@ public final class AppModel {
     case .messages:
       let scope = roomFilter == "all" ? "" : roomFilter
       await load(ReadQuery(.rooms, scope: scope))
-      await load(ReadQuery(.inbox))
+      await load(inboxQuery)
       if let selectedRoomID {
         await load(ReadQuery(.room, id: selectedRoomID))
         await load(ReadQuery(.roomMessages, id: selectedRoomID))
@@ -1538,7 +1546,7 @@ public final class AppModel {
     ]
     if section == .overview {
       queries += [
-        ReadQuery(.work), ReadQuery(.rooms), ReadQuery(.inbox),
+        ReadQuery(.work), ReadQuery(.rooms), inboxQuery,
         ReadQuery(.tasks, assignee: actor.id),
         ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
         ReadQuery(.note, id: actor.id, scope: "agent"),

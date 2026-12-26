@@ -74,6 +74,15 @@ badges, live worker activity headers, reply-to message quotes, `@mention`
 targeting, verified inline image/video previews, file attachments and
 per-member read receipts.
 
+Look for private reports from agents under **Messages → Direct messages**.
+This section shows the newest pending deliveries separately from 1:1 chat
+rooms and service alerts. Select **Load older inbox messages** to search
+earlier pages. Browsing the sidebar leaves read receipts unchanged.
+
+On a recurring task, **Recurring schedule & occurrences** shows the latest
+child task and its result. If the evidence references a private message,
+select **Open message** to request it as the connected sender or recipient.
+
 ![Realtime Messages project room with pinned AI assistant, inline latency chart, reply quote, @mentions, file attachment, and active worker status](Assets/Screenshots/messages.png)
 
 ## Per-agent diagnostics and Founder recovery
