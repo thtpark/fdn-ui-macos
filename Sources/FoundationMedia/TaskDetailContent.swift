@@ -285,7 +285,9 @@ private struct TaskMetadataInspector: View {
       if task["repetitive"]?.boolean == true {
         Label("Repetitive parent", systemImage: "repeat").font(.caption).foregroundStyle(.secondary)
       }
-      TaskTimestamp(seconds: task["updated_at"]?.integer, label: "Updated")
+      TaskTimestamp(
+        seconds: task["updated_at"]?.integer,
+        label: task["repetitive"]?.boolean == true ? "Template updated" : "Updated")
       TaskTimestamp(seconds: task["created_at"]?.integer, label: "Created")
       Divider()
       TaskInspectorActions(model: model, task: task, id: id, enabled: actionsEnabled)
@@ -389,6 +391,53 @@ private struct TaskPinnedPublicationsSection: View {
   }
 }
 
+private struct LatestOccurrenceResult: View {
+  let model: AppModel
+  let occurrence: LatestTaskOccurrence
+  let lastStatus: String?
+
+  var body: some View {
+    let query = occurrence.child.query
+    let state = model.resource(query)
+    VStack(alignment: .leading, spacing: 7) {
+      HStack {
+        Text("Latest occurrence").font(.subheadline.weight(.semibold))
+        if let status = state.value?["status"]?.string ?? lastStatus {
+          TaskStateLabel(status: status).font(.caption)
+        }
+        Spacer()
+        Button("Open task") { model.openReference(occurrence.child) }.buttonStyle(.link)
+      }
+      HStack {
+        Text(occurrence.period).font(.caption).foregroundStyle(.secondary)
+        if let generated = occurrence.generatedAt {
+          TaskTimestamp(seconds: generated, label: "Created")
+        }
+      }
+      TaskReadStatus(state: state)
+      if let result = occurrence.result(from: state.value) {
+        // EntityLink and MarkdownContent resolve references while rendering.
+        // Keep the shared result literal and read a private message only on click.
+        Text(verbatim: result.summary).font(.callout).lineLimit(4).textSelection(.enabled)
+        ForEach(Array(result.messages.enumerated()), id: \.element.id) { index, message in
+          Button {
+            model.openReference(message)
+          } label: {
+            Label(
+              result.messages.count == 1 ? "Open message" : "Open message \(index + 1)",
+              systemImage: "envelope")
+          }
+          .buttonStyle(.link)
+          .help("Only the sender and recipient can open this message.")
+        }
+      }
+    }
+    .task(id: query) { await model.load(query) }
+    .onAppear { model.retainObservation(query) }
+    .onDisappear { model.releaseObservation(query) }
+  }
+}
+
 private struct TaskRecurrenceSection: View {
   let model: AppModel
   let task: JSONValue
@@ -451,20 +500,12 @@ private struct TaskRecurrenceSection: View {
           )
           .font(.callout).foregroundStyle(.orange)
         }
-        HStack(spacing: 18) {
-          Text("Generated children: \(status["total_generated"]?.display ?? "0")")
-            .font(.caption).foregroundStyle(.secondary)
-          if let last = status["last_occurrence"], last != .null,
-            let childID = last["child_task_id"]?.string, !childID.isEmpty
-          {
-            HStack(spacing: 6) {
-              Text("Last:").font(.caption).foregroundStyle(.secondary)
-              EntityLink(childID, title: last["period_key"]?.string ?? childID).font(.caption)
-              if let childStatus = status["last_child_status"]?.string, !childStatus.isEmpty {
-                Text("(\(childStatus))").font(.caption).foregroundStyle(.secondary)
-              }
-            }
-          }
+        Text("Generated children: \(status["total_generated"]?.display ?? "0")")
+          .font(.caption).foregroundStyle(.secondary)
+        if let occurrence = LatestTaskOccurrence(parentID: taskID, status: status) {
+          LatestOccurrenceResult(
+            model: model, occurrence: occurrence, lastStatus: status["last_child_status"]?.string
+          ).id(occurrence.child.id)
         }
       }
       let items = occState.items
