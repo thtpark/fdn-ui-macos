@@ -107,7 +107,7 @@ struct AssistanceWorkspace: View {
             }
             Text(
               sshProposal != nil
-                ? "For this LAN worker, \"Install & sign in via SSH\" installs the provider CLI (such as standalone Antigravity CLI), prompts for your GEMINI_API_KEY or Google OAuth, and publishes its authenticated models in one step — no tmux required."
+                ? "For this LAN worker, \"Install & sign in via SSH\" installs the selected CLI, opens its protected login terminal and publishes the model catalog."
                 : "\"Authorize & open sign-in terminal\" creates or reuses a persistent authentication grant and opens the worker's remote tmux login terminal. \"Request sign-in check\" asks the worker to verify its current authentication status."
             )
             .font(.callout).foregroundStyle(.secondary)
@@ -191,7 +191,7 @@ struct AssistanceWorkspace: View {
           }
         }
         Text(
-          "Only actual advertised screens with configured applications can use VNC. Headless workers use the terminal/device-code flow. Both viewers stay in this app; VNC uses the existing SSH/mTLS relay and an ephemeral loopback-only browser with input-gated clipboard sync."
+          "Only advertised screens with configured applications can use VNC. Headless workers use the protected terminal. Both viewers stay in this app. VNC uses the existing SSH/mTLS relay and an ephemeral loopback-only browser with input-gated clipboard sync."
         )
         .font(.callout).foregroundStyle(.secondary)
         if !model.manualAvailable {
@@ -418,7 +418,7 @@ private struct WorkerSSHProviderSignInSheet: View {
         WorkspaceCard {
           HStack {
             Label(
-              "\(request.provider) is installed, signed in, and published for \(agentName).",
+              "\(request.provider) setup finished on \(agentName). Check the refreshed model options.",
               systemImage: "checkmark.circle.fill"
             )
             .foregroundStyle(.green)
@@ -439,10 +439,14 @@ private struct WorkerSSHProviderSignInSheet: View {
       HStack {
         if terminal.running {
           ProgressView().controlSize(.small)
-          Text(
-            "Enter the SSH password once, then choose option 1 (GEMINI_API_KEY) or 2 (Google OAuth) when prompted."
-          )
-          .font(.caption)
+          if request.provider == "codex" {
+            Text(LocalProviderTerminalRequest.codexLoginHelp).font(.caption)
+          } else if request.provider == "antigravity" {
+            Text("After SSH connects, choose 1 for GEMINI_API_KEY or 2 for Google OAuth.")
+              .font(.caption)
+          } else {
+            Text("After SSH connects, follow the device sign-in instructions.").font(.caption)
+          }
           Spacer()
           Button("Stop", role: .destructive) { terminal.cancel() }
         } else {
@@ -486,7 +490,7 @@ private struct WorkerSSHProviderSignInSheet: View {
       await model.load(ReadQuery(.modelOptions, id: request.agentID))
       await model.load(ReadQuery(.agents))
       model.showSuccess(
-        "\(request.provider) is signed in and published for \(agentName)."
+        "\(request.provider) setup finished on \(agentName). Check the refreshed model options."
       )
     } catch is CancellationError {
     } catch {
@@ -520,6 +524,10 @@ struct AssistanceViewer: View {
           "Whole-desktop capture was explicitly authorized for this grant.",
           systemImage: "exclamationmark.shield"
         ).foregroundStyle(.orange)
+      }
+      if provider == "codex", grant["mode"]?.string == "tmux" {
+        Text(LocalProviderTerminalRequest.codexLoginHelp)
+          .font(.callout).foregroundStyle(.secondary)
       }
       if started {
         ScrollView { ProtectedSessionContent(session: terminal) }

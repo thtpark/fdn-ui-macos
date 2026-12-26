@@ -2629,7 +2629,11 @@ public enum CopilotEventParser {
       var env: [String: String] = [:]
       for (key, value) in base {
         let upper = key.uppercased()
-        if upper.hasPrefix("ANTIGRAVITY_") || upper.hasPrefix("FDN_WORK") {
+        // Use the credential chosen in the native Codex profile. An inherited
+        // shell key must not change the billing account or reach another CLI.
+        if upper.hasPrefix("ANTIGRAVITY_") || upper.hasPrefix("FDN_WORK")
+          || upper == "OPENAI_API_KEY" || upper == "CODEX_API_KEY"
+        {
           continue
         }
         if isolated

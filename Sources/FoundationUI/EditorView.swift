@@ -246,7 +246,7 @@ struct EditorView: View {
     case .signInRequest:
       Text("Request sign-in for \(model.name(for: request.target))").font(.headline)
       Text(
-        "Issues a 15-minute protected sign-in handoff notice in Inbox, even if this provider is already signed in (for example to switch accounts or configure a GEMINI_API_KEY)."
+        "Sends a 15-minute protected sign-in notice to the Inbox, even for a signed-in provider. To switch accounts or configure an API key, use the protected terminal. Keep credentials out of the reason field."
       )
       .font(.callout).foregroundStyle(.secondary)
       Picker("Provider", selection: $draft.provider) {

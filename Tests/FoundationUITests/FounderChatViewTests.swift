@@ -663,6 +663,80 @@ final class FounderChatViewTests: XCTestCase {
     await app.shutdown()
   }
 
+  func testCodexKeyLoginUsesOnlyAProtectedPromptAndKeepsAccountSignIn() {
+    let login = LocalProviderTerminalRequest(kind: .login(provider: "codex", flag: nil))
+    let key = LocalProviderTerminalRequest(
+      kind: .login(provider: "codex", flag: "--openai-api-key"))
+    XCTAssertEqual(login.command, ["provider", "login", "--provider", "codex"])
+    XCTAssertEqual(key.command, login.command + ["--openai-api-key"])
+    XCTAssertTrue(login.instructions.contains("ChatGPT"))
+    XCTAssertTrue(login.instructions.contains("choose 2"))
+    XCTAssertTrue(key.instructions.contains("hidden prompt"))
+    XCTAssertTrue(key.instructions.contains("bills API usage separately"))
+    XCTAssertTrue(ProtectedTerminalSession.isAllowedLocalProviderCommand(login.command))
+    XCTAssertTrue(ProtectedTerminalSession.isAllowedLocalProviderCommand(key.command))
+    for command in [
+      key.command + ["fixture-value"], login.command + ["--openai-api-key=fixture-value"],
+      login.command + ["--with-api-key"], login.command + ["--gemini-api-key"],
+      ["provider", "login", "--provider", "copilot", "--openai-api-key"],
+      ["provider", "update", "--provider", "codex", "--openai-api-key"],
+    ] {
+      XCTAssertFalse(ProtectedTerminalSession.isAllowedLocalProviderCommand(command))
+    }
+    let env = ProtectedTerminalSession.sanitizedEnvironment(from: [
+      "CODEX_HOME": "/fixture/profile", "OPENAI_API_KEY": "fixture-value",
+      "CODEX_API_KEY": "fixture-value",
+    ])
+    XCTAssertTrue(env.contains("CODEX_HOME=/fixture/profile"))
+    XCTAssertFalse(env.contains { $0.contains("fixture-value") })
+  }
+
+  func testCodexKeyLoginAndExistingCommandsLaunchOnHumanPTY() async throws {
+    let executable = directory.appendingPathComponent("fixture-cli")
+    let script = """
+      #!/bin/sh
+      test -t 0 && test -t 1 && test -t 2 || exit 11
+      test -z "${OPENAI_API_KEY+x}${CODEX_API_KEY+x}" || exit 12
+      case "$*" in
+        "provider login --provider codex --openai-api-key") ;;
+        "provider login --provider codex") ;;
+        "provider update --provider codex") ;;
+        *) exit 13 ;;
+      esac
+      """
+    try Data(script.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    let requests: [LocalProviderTerminalRequest.Kind] = [
+      .login(provider: "codex", flag: "--openai-api-key"),
+      .login(provider: "codex", flag: nil),
+      .installOrUpdate(provider: "codex"),
+    ]
+    for kind in requests {
+      let terminal = ProtectedTerminalSession()
+      let status = try await terminal.runLocalProviderCommand(
+        settings: .init(executable: executable.path),
+        command: LocalProviderTerminalRequest(kind: kind).command)
+      XCTAssertEqual(status, 0)
+      XCTAssertNil(terminal.operationID)
+      XCTAssertFalse(terminal.running)
+      terminal.erase()
+    }
+    XCTAssertEqual(
+      try FileManager.default.contentsOfDirectory(atPath: directory.path), ["fixture-cli"])
+  }
+
+  func testCodexKeyLoginDistinguishesStoredFromVerifiedCredentials() {
+    let key = LocalProviderTerminalRequest(
+      kind: .login(provider: "codex", flag: "--openai-api-key"))
+    let stored = ChatProviderOption(
+      id: "codex", path: "/fixture/codex", authentication: "credentials-present-unverified")
+    let verified = ChatProviderOption(
+      id: "codex", path: "/fixture/codex", authentication: "authenticated")
+    XCTAssertTrue(key.completionMessage(for: stored).contains("not been verified"))
+    XCTAssertFalse(key.completionMessage(for: nil).contains("authenticated"))
+    XCTAssertTrue(key.completionMessage(for: verified).contains("authenticated and ready"))
+  }
+
   func testExplicitUnreadyAntigravitySelectionDoesNotSilentlyFallbackAndAllowlistsLocalPTYCommands()
     async throws
   {

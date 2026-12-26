@@ -35,10 +35,10 @@ an authenticated local AI model (`Copilot`, `Codex`, standalone `Antigravity CLI
 or managed `Local` Ollama) reported on this Mac. In **Providers & preferences**
 (or from the **Sign in / Manage providers** key button in **Chat**), Founder can
 install/update standalone provider CLIs and complete protected human sign-in
-(`GEMINI_API_KEY` or Google OAuth for Antigravity CLI, and device-code login for
-Copilot/Codex) directly in the app's native PTY without copying credentials into
-JSON or transcripts, then automatically publish authenticated `model-options` for
-this Mac. The model operates in a bounded
+directly in the app’s terminal. Codex supports ChatGPT sign-in or an OpenAI
+API key. Copilot uses device-code login and Antigravity CLI supports
+`GEMINI_API_KEY` or Google OAuth. The app refreshes provider status and
+publishes authenticated `model-options` for this Mac. The model operates in a bounded
 multi-step action loop: it can run local shell commands, read Foundation
 resources, navigate screens, update task filters, open prefilled native review
 sheets, execute typed mutations and run direct `agent-cli` commands when no
@@ -374,6 +374,27 @@ This view uses `responsibility list`, `responsibility show` and
 with a compatible older CLI and server pair. Keep the CLI and server versions
 matched during rollout. A 0.3.86 binary cannot establish a session with an
 older peer.
+
+## Choose how Codex authenticates
+
+On this Mac, open **Providers & preferences → Codex**. Choose **Use API key...**
+and wait for the protected terminal’s hidden input prompt. Enter the OpenAI
+API key there and press Return. To switch back, choose **Sign in...** or
+**Switch account / Re-sign in...** and select ChatGPT.
+
+For a worker, open **Sharing & protected help**, select the worker and
+**Codex**, then choose **Authorize & open sign-in terminal** or open an
+existing authorized terminal. A LAN worker may also offer **Install & sign
+in via SSH**. When the Codex chooser appears, press Return for ChatGPT or
+choose **2** for a key. Enter the key only after the hidden prompt appears.
+If the chooser is missing, check that the target has a version of Foundation
+with this feature and a Codex CLI that supports `login --with-api-key`.
+
+Codex saves the active credential on the selected computer. Switching login
+can affect other clients sharing that Codex profile. OpenAI bills API usage
+separately from a ChatGPT plan. Keep keys out of chat, task comments,
+sign-in reasons and command arguments. Refresh the agent’s model options
+afterwards. A saved credential alone does not confirm API access.
 
 ## Add agents and sign in without leaving the app
 
