@@ -223,6 +223,21 @@ final class FounderChatTests: XCTestCase {
   }
 
   #if os(macOS)
+    func testCodexNativeChatUsesSelectedProfileWithoutInheritedAPIKeys() {
+      let home = FileManager.default.homeDirectoryForCurrentUser
+      let base = [
+        "CODEX_HOME": "/fixture/profile", "OPENAI_API_KEY": "fixture-value",
+        "CODEX_API_KEY": "fixture-value",
+      ]
+      let env = AntigravityACPClient.providerSubprocessEnvironment(home: home, base: base)
+      XCTAssertEqual(env["CODEX_HOME"], "/fixture/profile")
+      XCTAssertNil(env["OPENAI_API_KEY"])
+      XCTAssertNil(env["CODEX_API_KEY"])
+      let isolated = AntigravityACPClient.providerSubprocessEnvironment(home: directory, base: base)
+      XCTAssertNil(isolated["CODEX_HOME"])
+      XCTAssertFalse(isolated.values.contains("fixture-value"))
+    }
+
     func testCopilotCodexAndAntigravityNativeModelAdaptersWithFixtureBinaries() async throws {
       let fakeHome = directory.appendingPathComponent("home", isDirectory: true)
       try FileManager.default.createDirectory(

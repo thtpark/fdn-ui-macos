@@ -4,6 +4,8 @@ import SwiftUI
 
 struct LocalProviderTerminalRequest: Identifiable, Equatable, Sendable {
   static let geminiKeyButtonTitle = "Configure GEMINI_API_KEY..."
+  static let codexLoginHelp =
+    "When prompted, press Return for ChatGPT or choose 2 for an OpenAI API key. Enter a key only at the hidden prompt. This changes the Codex login on the selected computer. API usage is billed separately."
 
   enum Kind: Equatable, Sendable {
     case installOrUpdate(provider: String)
@@ -31,6 +33,8 @@ struct LocalProviderTerminalRequest: Identifiable, Equatable, Sendable {
     switch kind {
     case .installOrUpdate:
       return "Install / update \(providerDisplayName)"
+    case .login("codex", "--openai-api-key"):
+      return "Use an OpenAI API key with Codex"
     case .login("antigravity", "--gemini-api-key"):
       return "Configure Antigravity CLI API key"
     case .login("antigravity", "--oauth"):
@@ -52,6 +56,11 @@ struct LocalProviderTerminalRequest: Identifiable, Equatable, Sendable {
     case .installOrUpdate:
       return
         "Downloads, verifies integrity/signatures, capability-checks, and links the latest \(providerDisplayName) CLI on this Mac."
+    case .login("codex", "--openai-api-key"):
+      return
+        "Wait for the hidden prompt in the protected terminal. Enter your OpenAI API key there and press Return. Codex saves it as the active login on this Mac. OpenAI bills API usage separately from your ChatGPT plan."
+    case .login("codex", _):
+      return Self.codexLoginHelp
     case .login("antigravity", "--gemini-api-key"):
       return
         "Click inside the protected terminal below, paste your GEMINI_API_KEY (Cmd+V; input stays hidden), and press Return. The key is verified against Google's Gemini API, stored privately (0600) in your active Foundation state_dir, and unlocks Gemini 4 Carbon, Neon, Argon, and Hydrogen."
@@ -85,6 +94,16 @@ struct LocalProviderTerminalRequest: Identifiable, Equatable, Sendable {
     case .localModelInit:
       return ["local-model", "init", "--quantized"]
     }
+  }
+
+  func completionMessage(for option: ChatProviderOption?) -> String {
+    guard let option, option.id == providerID, option.ready else {
+      return "Command completed. Recheck provider status."
+    }
+    if option.authentication == "credentials-present-unverified" {
+      return "Codex found saved credentials. Access has not been verified."
+    }
+    return "\(providerDisplayName) is authenticated and ready (\(option.models.count) models available)."
   }
 }
 
@@ -121,9 +140,7 @@ struct LocalProviderTerminalSheet: View {
             Text(
               syncingCatalog
                 ? "Command succeeded. Refreshing local readiness and publishing authenticated model options..."
-                : readyOption != nil
-                  ? "\(request.providerDisplayName) is authenticated and ready (\(readyOption?.models.count ?? 0) models available)."
-                  : "Command completed. Close this window or recheck provider status."
+                : request.completionMessage(for: readyOption)
             )
             .font(.callout.weight(.medium))
           }
@@ -411,6 +428,14 @@ struct LocalProviderManagementCard: View {
           }
           .disabled(!installed || model.preview)
           .accessibilityIdentifier("provider-login-\(option.id)")
+          if option.id == "codex" {
+            Button("Use API key...") {
+              terminalRequest = LocalProviderTerminalRequest(
+                kind: .login(provider: "codex", flag: "--openai-api-key"))
+            }
+            .disabled(!installed || model.preview)
+            .accessibilityIdentifier("provider-apikey-codex")
+          }
         } else if option.id == "local" {
           Button(option.ready ? "Re-verify local model..." : "Initialize Qwen 3.8 27B...") {
             terminalRequest = LocalProviderTerminalRequest(kind: .localModelInit)
@@ -436,7 +461,7 @@ struct LocalProviderManagementCard: View {
         : "Not installed yet on this Mac. Click 'Install Copilot...' to stage and verify it."
     case "codex":
       return installed
-        ? "OpenAI Codex CLI using headless device-code authentication."
+        ? "Sign in with ChatGPT or use an OpenAI API key with separate billing."
         : "Not installed yet on this Mac. Click 'Install Codex...' to stage and verify it."
     case "local":
       return installed

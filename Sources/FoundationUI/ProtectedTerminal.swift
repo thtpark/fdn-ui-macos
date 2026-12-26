@@ -150,7 +150,9 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     var filtered: [String: String] = [:]
     for (key, value) in base {
       let upper = key.uppercased()
-      if upper.contains("ASKPASS") || upper == "DISPLAY" || upper.hasPrefix("VSCODE_") {
+      if upper.contains("ASKPASS") || upper == "DISPLAY" || upper.hasPrefix("VSCODE_")
+        || upper == "OPENAI_API_KEY" || upper == "CODEX_API_KEY"
+      {
         continue
       }
       if !includeSSHAgent && upper == "SSH_AUTH_SOCK" {
@@ -260,6 +262,7 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
       ["provider", "update", "--provider", "copilot"],
       ["provider", "update", "--provider", "antigravity"],
       ["provider", "login", "--provider", "codex"],
+      ["provider", "login", "--provider", "codex", "--openai-api-key"],
       ["provider", "login", "--provider", "copilot"],
       ["provider", "login", "--provider", "antigravity"],
       ["provider", "login", "--provider", "antigravity", "--gemini-api-key"],
@@ -688,7 +691,7 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
       "$CLI" --config "$CFG" provider login --provider \(providerQuoted)
       echo "==> [3/3] Publishing authenticated model catalog to Foundation..."
       "$CLI" --config "$CFG" agent model-options-report
-      echo "==> \(provider) is signed in and published!"
+      echo "==> \(provider) setup finished. Check the reported authentication status."
       """
     sshArgs.append(draft.host)
     sshArgs.append("/bin/sh -c " + Self.shellQuote(remoteScript))
