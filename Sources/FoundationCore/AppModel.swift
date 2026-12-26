@@ -82,12 +82,16 @@ public final class AppModel {
   public var settings: ConnectionSettings
   public private(set) var connected = false
   public private(set) var connecting = false
-  public private(set) var actor: AgentSnapshot?
+  public private(set) var actor: AgentSnapshot? {
+    didSet { invalidateStaleSessionRecoveryConfirmations() }
+  }
   public private(set) var binding: IdentityBinding?
   public private(set) var version: JSONValue?
   public private(set) var availableCommands: Set<String> = []
   public private(set) var modeObservedAt: Date?
-  public private(set) var proposals: [Proposal] = []
+  public private(set) var proposals: [Proposal] = [] {
+    didSet { invalidateStaleSessionRecoveryConfirmations() }
+  }
   public private(set) var transferJournals: [FileTransferJournal] = []
   public private(set) var writing = false {
     didSet {
@@ -161,6 +165,8 @@ public final class AppModel {
   public var selectedDiagnosticsAgentID: String? { didSet { navigationChanged() } }
   public var selectedUsageAgentID = "" { didSet { navigationChanged() } }
   public var pendingAgentControl: Mutation.Kind?
+  public private(set) var openSessionRecoveryConfirmations: [String: SessionRecoveryConfirmation] =
+    [:]
   public private(set) var diagnosticCache: AgentDiagnosticsCache?
   public private(set) var diagnosticProposals: [Proposal] = []
   public private(set) var diagnosticCacheFailure: String?
@@ -200,6 +206,8 @@ public final class AppModel {
   @ObservationIgnored private var acknowledgingRoomMessageReads = false
   @ObservationIgnored private var diagnosticsIdentity: IdentityBinding?
   @ObservationIgnored private var operationObservedAt: [String: ContinuousClock.Instant] = [:]
+  @ObservationIgnored private var inFlightRecoveryConfirmations: [String: UUID] = [:]
+  @ObservationIgnored private var cancelledRecoveryTokens: Set<UUID> = []
   @ObservationIgnored private let chatModelClient: any ChatModelClient
   @ObservationIgnored private let shellExecutor: any ChatShellExecuting
   @ObservationIgnored private var chatTask: Task<Void, Never>?
@@ -556,6 +564,7 @@ public final class AppModel {
         await previous.close()
       }
     }
+    openSessionRecoveryConfirmations.removeAll()
     connected = false
     connecting = false
     actor = nil
@@ -697,7 +706,13 @@ public final class AppModel {
   }
 
   private func setResource(_ query: ReadQuery, response: CLIResponse) {
-    if query.kind == .operation { operationObservedAt[query.id] = .now }
+    if query.kind == .operation {
+      let previousServerClock = resources[query]?.value?["server_observed_at"]?.integer
+      let incomingServerClock = response.data["server_observed_at"]?.integer
+      if operationObservedAt[query.id] == nil || incomingServerClock != previousServerClock {
+        operationObservedAt[query.id] = .now
+      }
+    }
     let state = resource(query)
     state.value = response.data
     state.failure = nil
@@ -708,6 +723,9 @@ public final class AppModel {
       propagateCollectionItems(kind: query.kind, items: state.items)
     } else {
       propagateEntityToCollections(kind: query.kind, record: response.data)
+    }
+    if [.operation, .diagnostics, .status, .agent].contains(query.kind) {
+      invalidateStaleSessionRecoveryConfirmations()
     }
   }
 
@@ -1634,6 +1652,10 @@ public final class AppModel {
     _ mutation: Mutation, draftKey: String? = nil, notifyOnSuccess: Bool = true,
     protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)? = nil
   ) async throws -> Proposal {
+    guard !Task.isCancelled else {
+      throw CLIFailure(
+        code: "cancelled", message: "The request was cancelled before dispatch; no write was sent.")
+    }
     guard !writing, let client, let originalBinding = binding, connected else {
       throw CLIFailure.invalid("Connect first; only one write can be dispatched at a time.")
     }
@@ -1713,6 +1735,9 @@ public final class AppModel {
           "This action has an unresolved original proposal. Reconcile that exact operation in Diagnostics; do not send a replacement."
       )
     }
+    if mutation.kind == .sessionRepair {
+      try ensureSessionRepairEligible(mutation, basis: nil, actor: actor, at: .now)
+    }
     let owner = UUID()
     writeOwner = owner
     writing = true
@@ -1723,7 +1748,15 @@ public final class AppModel {
       }
     }
     let fresh = try await revalidate(client: client, original: originalBinding)
+    guard !Task.isCancelled else {
+      throw CLIFailure(
+        code: "cancelled", message: "The request was cancelled before dispatch; no write was sent.")
+    }
     let basis = try await currentBasis(for: mutation, client: client)
+    guard !Task.isCancelled else {
+      throw CLIFailure(
+        code: "cancelled", message: "The request was cancelled before dispatch; no write was sent.")
+    }
     var project: JSONValue?
     if let projectID = basis?["project_id"]?.string
       ?? ([.taskCreate, .responsibilitySet].contains(mutation.kind)
@@ -1739,6 +1772,21 @@ public final class AppModel {
     }
     try HumanWritePolicy.check(
       mutation, actor: fresh, binding: originalBinding, basis: basis, project: project)
+    if mutation.kind == .sessionRepair {
+      if let token = inFlightRecoveryConfirmations[mutation.target],
+        cancelledRecoveryTokens.contains(token)
+      {
+        throw CLIFailure(
+          code: "cancelled",
+          message: "The recovery request was cancelled before dispatch; no write was sent.")
+      }
+      try ensureSessionRepairEligible(mutation, basis: basis, actor: fresh, at: .now)
+      openSessionRecoveryConfirmations.removeValue(forKey: mutation.target)
+    }
+    guard !Task.isCancelled else {
+      throw CLIFailure(
+        code: "cancelled", message: "The request was cancelled before dispatch; no write was sent.")
+    }
     var proposal = Proposal(
       binding: originalBinding, settings: settings, mutation: mutation, draftKey: draftKey)
     try await privateStore.save(proposal)
@@ -2020,10 +2068,19 @@ public final class AppModel {
       guard let inspectionID = mutation.inspectionID else {
         throw CLIFailure.invalid("Recover only from an exact fresh diagnostic operation.")
       }
+      let inspectionQuery = ReadQuery(.operation, id: inspectionID)
+      let previousServerClock = resources[inspectionQuery]?.value?["server_observed_at"]?.integer
+      let previousInstant = operationObservedAt[inspectionID]
       let started = ContinuousClock.now
-      let response = try await client.query(ReadQuery(.operation, id: inspectionID))
+      let response = try await client.query(inspectionQuery)
       let operation = try AgentControlOperation(response.data)
-      let elapsed = started.duration(to: .now).components
+      setResource(inspectionQuery, response: response)
+      let anchor: ContinuousClock.Instant =
+        (previousServerClock != nil
+          && response.data["server_observed_at"]?.integer == previousServerClock
+          && previousInstant != nil)
+        ? previousInstant! : started
+      let elapsed = anchor.duration(to: .now).components
       let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
       guard operation.remainingSeconds(elapsed: seconds) > 0 else {
         throw CLIFailure(
@@ -2454,6 +2511,417 @@ extension AppModel {
     let elapsed = captured.duration(to: now).components
     return operation.remainingSeconds(
       elapsed: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+  }
+
+  public func freshRecoverableDiagnostic(
+    _ agentID: String, at now: ContinuousClock.Instant = .now
+  ) -> JSONValue? {
+    guard connected, actor?.active == true, actor?.founder == true, settings == connectedSettings
+    else {
+      return nil
+    }
+    let actions = diagnosticActions(agentID)
+    guard
+      let latest = actions.first(where: {
+        $0.mutation.kind == .diagnosticRefresh && $0.state != .rejected
+      }),
+      latest.state == .accepted,
+      let value = diagnosticOperation(latest),
+      let operation = try? AgentControlOperation(value),
+      sessionRepairIneligibilityReason(
+        for: operation, proposal: latest, agentID: agentID, at: now, requireLocalClock: true) == nil
+    else {
+      return nil
+    }
+    return value
+  }
+
+  public func freshRecoverableFence(
+    _ agentID: String, at now: ContinuousClock.Instant = .now
+  ) -> RecoverableSessionFence? {
+    guard let value = freshRecoverableDiagnostic(agentID, at: now),
+      let operation = try? AgentControlOperation(value)
+    else { return nil }
+    return operation.recoverableSessionFence
+  }
+
+  public func openSessionRecoveryConfirmation(
+    for agentID: String, at now: ContinuousClock.Instant = .now
+  ) -> SessionRecoveryConfirmation? {
+    guard let confirmation = openSessionRecoveryConfirmations[agentID],
+      let current = freshRecoverableFence(agentID, at: now),
+      confirmation.targetID == agentID,
+      current.targetID == agentID,
+      confirmation.inspectionID == current.inspectionID,
+      confirmation.sessionID == current.sessionID,
+      confirmation.fenceDigest == current.fenceDigest
+    else { return nil }
+    return confirmation
+  }
+
+  @discardableResult
+  public func beginSessionRecoveryConfirmation(
+    _ agentID: String, at now: ContinuousClock.Instant = .now
+  ) throws -> SessionRecoveryConfirmation {
+    guard connected, let actor, actor.active, actor.founder, settings == connectedSettings else {
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "Only an active connected Founder may recover a closed session.")
+    }
+    guard let fence = freshRecoverableFence(agentID, at: now) else {
+      openSessionRecoveryConfirmations.removeValue(forKey: agentID)
+      throw CLIFailure(
+        code: "prerequisite",
+        message:
+          "Recovery requires an unexpired fresh diagnostic with exact terminal-session cleanup proof and a free slot."
+      )
+    }
+    let targetName = cachedDiagnostics(agentID)?.name ?? name(for: agentID)
+    let confirmation = SessionRecoveryConfirmation(
+      targetID: agentID, targetName: targetName, inspectionID: fence.inspectionID,
+      sessionID: fence.sessionID, fenceDigest: fence.fenceDigest)
+    openSessionRecoveryConfirmations[agentID] = confirmation
+    return confirmation
+  }
+
+  public func updateSessionRecoveryReason(_ reason: String, for agentID: String) {
+    guard var confirmation = openSessionRecoveryConfirmations[agentID] else { return }
+    confirmation.reason = reason
+    openSessionRecoveryConfirmations[agentID] = confirmation
+  }
+
+  public func cancelSessionRecoveryConfirmation(_ agentID: String) {
+    openSessionRecoveryConfirmations.removeValue(forKey: agentID)
+    if let token = inFlightRecoveryConfirmations[agentID] {
+      cancelledRecoveryTokens.insert(token)
+    }
+  }
+
+  @discardableResult
+  public func invalidateStaleSessionRecoveryConfirmations(
+    at now: ContinuousClock.Instant = .now
+  ) -> Set<String> {
+    guard !openSessionRecoveryConfirmations.isEmpty else { return [] }
+    var invalidated = Set<String>()
+    for agentID in Array(openSessionRecoveryConfirmations.keys) {
+      if openSessionRecoveryConfirmation(for: agentID, at: now) == nil {
+        openSessionRecoveryConfirmations.removeValue(forKey: agentID)
+        invalidated.insert(agentID)
+      }
+    }
+    if !invalidated.isEmpty {
+      notice = "The exact diagnostic is no longer eligible for recovery."
+    }
+    return invalidated
+  }
+
+  public func confirmSessionRecovery(
+    _ agentID: String, reason overrideReason: String? = nil,
+    at now: ContinuousClock.Instant = .now, notifyOnSuccess: Bool = false
+  ) async throws -> Proposal {
+    guard !Task.isCancelled else {
+      openSessionRecoveryConfirmations.removeValue(forKey: agentID)
+      throw CLIFailure(
+        code: "cancelled", message: "The recovery request was cancelled before dispatch.")
+    }
+    guard let existing = openSessionRecoveryConfirmations[agentID] else {
+      throw CLIFailure.invalid(
+        "Review and confirm the current closed-session fence before submitting recovery.")
+    }
+    guard openSessionRecoveryConfirmation(for: agentID, at: now) != nil else {
+      openSessionRecoveryConfirmations.removeValue(forKey: agentID)
+      notice = "The exact diagnostic is no longer eligible for recovery."
+      throw CLIFailure(
+        code: "prerequisite",
+        message: "The exact diagnostic is no longer eligible for recovery.")
+    }
+    let resolvedReason = (overrideReason ?? existing.reason).trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    guard !resolvedReason.isEmpty else {
+      throw CLIFailure.invalid("Provide a non-secret reason before confirming session recovery.")
+    }
+    openSessionRecoveryConfirmations.removeValue(forKey: agentID)
+    let token = UUID()
+    inFlightRecoveryConfirmations[agentID] = token
+    defer {
+      if inFlightRecoveryConfirmations[agentID] == token {
+        inFlightRecoveryConfirmations.removeValue(forKey: agentID)
+      }
+      cancelledRecoveryTokens.remove(token)
+    }
+    let mutation = Mutation(
+      .sessionRepair, target: existing.targetID,
+      body: .object([
+        "reason": .string(resolvedReason),
+        "session_id": .string(existing.sessionID),
+        "expected_fence": .string(existing.fenceDigest),
+      ]),
+      inspectionID: existing.inspectionID)
+    return try await perform(mutation, notifyOnSuccess: notifyOnSuccess)
+  }
+
+  private func knownControlOperation(id: String) -> AgentControlOperation? {
+    if connected, let value = resources[ReadQuery(.operation, id: id)]?.value,
+      let op = try? AgentControlOperation(value)
+    {
+      return op
+    }
+    if diagnosticCache?.settings == settings,
+      let value = diagnosticCache?.operations.first(where: { $0.id == id }),
+      let op = try? AgentControlOperation(value)
+    {
+      return op
+    }
+    for proposal in (connected ? proposals : diagnosticProposals)
+    where proposal.settings == settings && proposal.mutation.isAgentControl {
+      if let value = proposal.result, value.id == id, let op = try? AgentControlOperation(value) {
+        return op
+      }
+    }
+    return nil
+  }
+
+  private func allKnownControlOperations(for agentID: String) -> [AgentControlOperation] {
+    var byID: [String: AgentControlOperation] = [:]
+    for proposal in diagnosticActions(agentID) {
+      if let value = diagnosticOperation(proposal),
+        let op = try? AgentControlOperation(value), op.targetID == agentID
+      {
+        byID[op.id] = op
+      }
+    }
+    if diagnosticCache?.settings == settings {
+      for value in diagnosticCache?.operations ?? [] {
+        if let op = try? AgentControlOperation(value), op.targetID == agentID, byID[op.id] == nil {
+          byID[op.id] = op
+        }
+      }
+    }
+    if connected {
+      for (query, state) in resources where query.kind == .operation {
+        if let value = state.value, let op = try? AgentControlOperation(value),
+          op.targetID == agentID
+        {
+          byID[op.id] = op
+        }
+      }
+    }
+    return Array(byID.values)
+  }
+
+  private func sessionRepairIneligibilityReason(
+    for operation: AgentControlOperation, proposal: Proposal?, agentID: String,
+    at now: ContinuousClock.Instant, requireLocalClock: Bool
+  ) -> String? {
+    guard operation.targetID == agentID, let fence = operation.recoverableSessionFence else {
+      return "The exact diagnostic is no longer eligible for recovery."
+    }
+    if requireLocalClock {
+      guard diagnosticRemainingSeconds(operation.value, at: now) > 0 else {
+        return "The exact diagnostic expired. Request a new diagnostic, not a guessed recovery."
+      }
+    } else if operationObservedAt[operation.id] != nil,
+      diagnosticRemainingSeconds(operation.value, at: now) <= 0
+    {
+      return "The exact diagnostic expired. Request a new diagnostic, not a guessed recovery."
+    }
+
+    let actions = diagnosticActions(agentID)
+    if actions.contains(where: { [.prepared, .sending, .uncertain].contains($0.state) }) {
+      return "Reconcile the unresolved control operation before recovering a session."
+    }
+
+    let nonRejected = actions.filter { $0.state != .rejected }
+    if let latestDiagnostic = nonRejected.first(where: { $0.mutation.kind == .diagnosticRefresh }) {
+      if let proposal {
+        if latestDiagnostic.id != proposal.id {
+          return
+            "A newer diagnostic request superseded this observation. Use only the latest fresh diagnostic."
+        }
+      } else if latestDiagnostic.result?["id"]?.string != operation.id {
+        let latestOp = diagnosticOperation(latestDiagnostic).flatMap {
+          try? AgentControlOperation($0)
+        }
+        let latestCreated = latestOp?.value["created_at"]?.integer ?? .max
+        let opCreated = operation.value["created_at"]?.integer ?? 0
+        if latestCreated >= opCreated {
+          return
+            "A newer diagnostic request superseded this observation. Use only the latest fresh diagnostic."
+        }
+      }
+    }
+
+    let proposalIndex = proposal.flatMap { target in
+      nonRejected.firstIndex(where: { $0.id == target.id })
+    }
+    var olderOperationIDs = Set<String>()
+    if let proposalIndex {
+      for older in nonRejected.dropFirst(proposalIndex + 1) {
+        if let id = older.result?["id"]?.string { olderOperationIDs.insert(id) }
+      }
+    }
+
+    for (idx, item) in nonRejected.enumerated() {
+      if item.mutation.kind == .sessionRepair && item.mutation.inspectionID == operation.id {
+        return "This diagnostic observation was already used for a session recovery request."
+      }
+      if [.sessionRepair, .runtimeReset, .nativeRestart].contains(item.mutation.kind) {
+        if let proposalIndex, idx < proposalIndex {
+          return "A newer recovery, reset or restart superseded this diagnostic observation."
+        }
+        if proposalIndex == nil {
+          let itemOp = diagnosticOperation(item).flatMap { try? AgentControlOperation($0) }
+          let itemCreated = itemOp?.value["created_at"]?.integer ?? .max
+          let opCreated = operation.value["created_at"]?.integer ?? 0
+          if itemCreated >= opCreated {
+            return "A newer recovery, reset or restart superseded this diagnostic observation."
+          }
+        }
+      }
+      if item.mutation.kind == .sessionRepair,
+        item.mutation.body["session_id"]?.string == fence.sessionID,
+        item.mutation.body["expected_fence"]?.string == fence.fenceDigest,
+        let repairOp = diagnosticOperation(item).flatMap({ try? AgentControlOperation($0) }),
+        repairOp.state == "recovered" || repairOp.state == "operator-required" || !repairOp.terminal
+      {
+        return "This closed-session fence has already been retired or requires operator inspection."
+      }
+    }
+
+    let diagCreated = operation.value["created_at"]?.integer ?? 0
+    let diagCaptured = operation.value["result"]?["captured_at"]?.integer ?? diagCreated
+    for other in allKnownControlOperations(for: agentID) where other.id != operation.id {
+      if other.kind != "diagnostics" && !other.terminal
+        && diagnosticRemainingSeconds(other.value, at: now) > 0
+      {
+        return "Wait for the active control operation to finish before recovering a session."
+      }
+      let isKnownOlderProposal = olderOperationIDs.contains(other.id)
+      let otherCreated = other.value["created_at"]?.integer ?? 0
+      let otherCaptured = other.value["result"]?["captured_at"]?.integer ?? otherCreated
+      if ["diagnostics", "session-recovery", "runtime-reset", "native-restart"].contains(other.kind)
+      {
+        if otherCreated > diagCreated || otherCaptured > diagCaptured {
+          return "A newer agent control operation superseded this diagnostic observation."
+        }
+        if !isKnownOlderProposal {
+          if other.kind == "diagnostics" && !other.terminal && otherCreated >= diagCreated
+            && diagnosticRemainingSeconds(other.value, at: now) > 0
+          {
+            return "Wait for the active diagnostic refresh to finish."
+          }
+          if other.kind == "session-recovery"
+            && (other.state == "recovered" || other.state == "operator-required" || !other.terminal)
+            && otherCreated >= diagCreated
+          {
+            return "A session recovery already retired the observed fence."
+          }
+          if other.kind == "diagnostics" && other.state == "refreshed"
+            && otherCreated >= diagCreated && otherCaptured >= diagCaptured,
+            let tOther = operationObservedAt[other.id],
+            let tDiag = operationObservedAt[operation.id],
+            tOther > tDiag
+          {
+            return "A newer diagnostic observation superseded this fence."
+          }
+        }
+      }
+    }
+    return nil
+  }
+
+  private func ensureSessionRepairEligible(
+    _ mutation: Mutation, basis: JSONValue?, actor currentActor: AgentSnapshot?,
+    at now: ContinuousClock.Instant = .now
+  ) throws {
+    guard mutation.kind == .sessionRepair else { return }
+    try mutation.validate()
+    if let currentActor, !currentActor.founder {
+      throw CLIFailure(
+        code: "permission-denied",
+        message:
+          "Only Founder may inspect, recover, reset, restart or initialize a local model on an agent through protected controls."
+      )
+    }
+    guard let inspectionID = mutation.inspectionID, !inspectionID.isEmpty else {
+      throw CLIFailure.invalid("Recover only from an exact fresh diagnostic operation.")
+    }
+    let matchingProposal = diagnosticActions(mutation.target).first {
+      $0.mutation.kind == .diagnosticRefresh && $0.state != .rejected
+        && $0.result?["id"]?.string == inspectionID
+    }
+    let resolvedOp: AgentControlOperation?
+    if let basis {
+      resolvedOp = try AgentControlOperation(basis)
+    } else {
+      resolvedOp =
+        matchingProposal.flatMap { diagnosticOperation($0) }.flatMap {
+          try? AgentControlOperation($0)
+        }
+        ?? knownControlOperation(id: inspectionID)
+    }
+    if let operation = resolvedOp {
+      guard operation.id == inspectionID, operation.targetID == mutation.target else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message:
+            "Session recovery requires this Founder's unexpired exact target/fence observation."
+        )
+      }
+      if let actorID = currentActor?.id, operation.value["requester_id"]?.string != actorID {
+        throw CLIFailure(
+          code: "permission-denied",
+          message:
+            "Session recovery requires this Founder's unexpired exact target/fence observation."
+        )
+      }
+      guard let fence = operation.recoverableSessionFence else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message:
+            "Session recovery requires this Founder's unexpired exact target/fence observation."
+        )
+      }
+      guard mutation.body["session_id"]?.string == fence.sessionID,
+        mutation.body["expected_fence"]?.string == fence.fenceDigest
+      else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message:
+            "Session recovery requires this Founder's unexpired exact target/fence observation."
+        )
+      }
+      if let reason = sessionRepairIneligibilityReason(
+        for: operation, proposal: matchingProposal, agentID: mutation.target, at: now,
+        requireLocalClock: false)
+      {
+        throw CLIFailure(code: "prerequisite", message: reason)
+      }
+    } else {
+      let allActions = diagnosticActions(mutation.target)
+      if allActions.contains(where: { [.prepared, .sending, .uncertain].contains($0.state) }) {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "Reconcile the unresolved control operation before recovering a session.")
+      }
+      let actions = allActions.filter { $0.state != .rejected }
+      if let latestDiagnostic = actions.first(where: { $0.mutation.kind == .diagnosticRefresh }),
+        let latestID = latestDiagnostic.result?["id"]?.string, latestID != inspectionID
+      {
+        throw CLIFailure(
+          code: "prerequisite",
+          message:
+            "A newer diagnostic request superseded this observation. Use only the latest fresh diagnostic."
+        )
+      }
+      if actions.contains(where: {
+        $0.mutation.kind == .sessionRepair && $0.mutation.inspectionID == inspectionID
+      }) {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "This diagnostic observation was already used for a session recovery request.")
+      }
+    }
   }
 
   public func openAgentDiagnostics(_ agentID: String, action: Mutation.Kind? = nil) {
