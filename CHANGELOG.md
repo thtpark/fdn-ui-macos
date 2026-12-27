@@ -1,5 +1,7 @@
 # Unreleased
 
+- Group repeated server health observations in Messages. Keep every notice
+  accessible and distinguish a status change from a settled reply request.
 - Group private deliveries and 1:1 rooms by agent in Messages. Add Needs you
   and Unread filters, inline private replies, independent drafts, visible
   audiences and pending sends.

@@ -3,7 +3,24 @@ import Observation
 
 @MainActor @Observable
 public final class ResourceState {
-  public var value: JSONValue?
+  public var value: JSONValue? {
+    didSet { cachedInbox = nil }
+  }
+  @ObservationIgnored private var cachedInbox: (
+    actorID: String?, roomIDs: Set<String>, partition: InboxPartition
+  )?
+
+  func inboxPartition(actorID: String?, roomIDs: Set<String>) -> InboxPartition {
+    // Keep Observation tracking the resource even when the parsed snapshot is reusable.
+    let records = items
+    if let cachedInbox, cachedInbox.actorID == actorID, cachedInbox.roomIDs == roomIDs {
+      return cachedInbox.partition
+    }
+    let partition = InboxPartition.partition(records, actorID: actorID, roomMessageIDs: roomIDs)
+    cachedInbox = (actorID, roomIDs, partition)
+    return partition
+  }
+
   public var failure: String?
   public var capturedAt: Date?
   public var loading = false

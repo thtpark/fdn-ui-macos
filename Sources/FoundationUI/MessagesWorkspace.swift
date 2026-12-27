@@ -58,6 +58,13 @@ struct MessagesWorkspace: View {
         {
           PrivateTimeline(model: model, state: state, peer: peer, focus: inboxMessage)
             .id(peer)
+        } else if state.openedContact == inboxMessage.id,
+          let entry = model.inboxPartition().entries.first(where: { $0.contains(inboxMessage.id ?? "") }),
+          entry.health != nil
+        {
+          ScrollView {
+            InboxEntryView(model: model, state: state, entry: entry).padding(20)
+          }
         } else {
           InboxMessageDetailPane(model: model, state: state, message: inboxMessage)
             .id(inboxMessage.id)
@@ -152,7 +159,10 @@ struct MessagesWorkspace: View {
 
   private var lanes: [MessageLane] {
     let partition = model.inboxPartition()
-    let items = partition.allItems.filter { message in
+    return MessageLane.grouped(
+      rooms: loadedRooms, entries: partition.entries, actorID: model.actor?.id,
+      captured: model.resource(model.inboxQuery).capturedAt
+    ) { message in
       guard matchesSearch(message) else { return false }
       if InboxPartition.isProtectedAlert(message) { return true }
       switch model.roomFilter {
@@ -162,13 +172,10 @@ struct MessagesWorkspace: View {
       default: return true
       }
     }
-    return MessageLane.grouped(
-      rooms: loadedRooms, deliveries: items, actorID: model.actor?.id,
-      captured: model.resource(model.inboxQuery).capturedAt)
   }
 
   private func select(_ lane: MessageLane) {
-    let focus = lane.deliveries.first?.id
+    let focus = lane.entries.first?.latest.id
     state.openedContact = lane.room == nil ? focus : nil
     model.selectedMessageID = lane.room == nil || !lane.attentionIDs.isEmpty ? focus : nil
     model.selectedRoomID = lane.room?.id
@@ -183,7 +190,7 @@ struct MessagesWorkspace: View {
           return rows.first { $0.room?.id == roomID }?.id
         }
         guard let selectedInboxID else { return nil }
-        return rows.first { $0.deliveries.contains { $0.id == selectedInboxID } }?.id
+        return rows.first { $0.entries.contains { $0.contains(selectedInboxID) } }?.id
       },
       set: { id in
         if let lane = rows.first(where: { $0.id == id }) { select(lane) }
@@ -203,16 +210,17 @@ struct MessagesWorkspace: View {
               model.section = .messages
             }
           }
-          ForEach(lane.deliveries, id: \.id) { message in
+          ForEach(lane.entries) { entry in
             Button {
-              state.openedContact = nil
-              model.selectedMessageID = message.id
-              model.selectedRoomID = nil
+              state.openedContact = entry.health == nil ? nil : entry.latest.id
+              model.selectedMessageID = entry.latest.id
+              model.selectedRoomID = entry.health == nil ? nil : lane.room?.id
               model.section = .messages
             } label: {
               Label(
-                String(InboxPartition.headlineAndPreview(for: message).preview.prefix(65)),
-                systemImage: InboxPartition.symbol(for: message))
+                entry.health?.title
+                  ?? String(InboxPartition.headlineAndPreview(for: entry.latest).preview.prefix(65)),
+                systemImage: InboxPartition.symbol(for: entry.latest))
             }
           }
         }
@@ -495,10 +503,10 @@ private struct RoomPane: View {
     }
   }
 
-  private var deliveries: [JSONValue] {
+  private var deliveries: [InboxEntry] {
     guard let peer = selectedRoom?.directPeerID(actorID: model.actor?.id) else { return [] }
-    return model.inboxPartition().allItems.filter {
-      MessageConversation.otherParty($0, actorID: model.actor?.id) == peer
+    return model.inboxPartition().entries.filter {
+      MessageConversation.otherParty($0.latest, actorID: model.actor?.id) == peer
     }
   }
 
@@ -563,10 +571,10 @@ private struct RoomPane: View {
       .onChange(of: items.last?.id, initial: true) { old, new in
         guard new != nil else { return }
         if let target = model.selectedMessageID, old == nil || old == new,
-          items.contains(where: { $0.id == target })
+          let row = items.first(where: { $0.contains(target) })
         {
           highlightedMessageID = target
-          proxy.scrollTo(target, anchor: .center)
+          proxy.scrollTo(row.id, anchor: .center)
         } else if old == nil || old == new || atBottom || draft.pending != nil {
           proxy.scrollTo(bottomID, anchor: .bottom)
         } else if let index = items.firstIndex(where: { $0.id == old }) {
@@ -577,9 +585,9 @@ private struct RoomPane: View {
         if pending != nil { proxy.scrollTo(bottomID, anchor: .bottom) }
       }
       .onChange(of: model.selectedMessageID) { _, target in
-        if let target, items.contains(where: { $0.id == target }) {
+        if let target, let row = items.first(where: { $0.contains(target) }) {
           highlightedMessageID = target
-          proxy.scrollTo(target, anchor: .center)
+          proxy.scrollTo(row.id, anchor: .center)
         }
       }
       .overlay(alignment: .bottom) {
@@ -601,8 +609,8 @@ private struct RoomPane: View {
   @ViewBuilder
   private func timelineEntry(_ item: MessageTimelineItem, proxy: ScrollViewProxy) -> some View {
     switch item {
-    case .delivery(let message):
-      InboxMessageDetailPane(model: model, state: state, message: message, embedded: true)
+    case .delivery(let entry):
+      InboxEntryView(model: model, state: state, entry: entry)
     case .room(let message):
       RoomMessageBubble(
         model: model, room: selectedRoom, message: message,
@@ -1134,7 +1142,7 @@ private struct MessageLaneRow: View {
   private var title: String {
     if let peer = lane.peer { return model.name(for: peer) }
     return lane.room?.displayTitle(actorID: model.actor?.id, nameFor: model.name(for:))
-      ?? lane.deliveries.first.map(InboxPartition.categoryTitle(for:)) ?? "Messages"
+      ?? lane.entries.first.map { InboxPartition.categoryTitle(for: $0.latest) } ?? "Messages"
   }
 
   var body: some View {
@@ -1166,18 +1174,24 @@ private struct MessageLaneRow: View {
           }
         }
         if let room = lane.room,
-          lane.deliveries.isEmpty
-            || room.lastMessageAt >= (lane.deliveries.first?["created_at"]?.integer ?? 0)
+          lane.entries.isEmpty
+            || room.lastMessageAt >= (lane.entries.first?.date ?? 0)
             || room.unreadCount > 0
         {
           Text(roomPreview(room)).lineLimit(2).font(.caption)
             .foregroundStyle(room.unreadCount > 0 ? .primary : .secondary)
         }
-        ForEach(lane.deliveries.prefix(2), id: \.id) { item in
-          deliveryPreview(item)
+        ForEach(lane.entries.prefix(2)) { entry in
+          if let health = entry.health {
+            Label(health.active ? health.title : "\(health.status) · \(health.title)", systemImage: "bolt.heart")
+              .font(.caption).lineLimit(2)
+              .foregroundStyle(health.active ? Color.orange : Color.secondary)
+          } else {
+            deliveryPreview(entry.latest)
+          }
         }
-        if lane.deliveries.count > 2 {
-          Text("+\(lane.deliveries.count - 2) more").font(.caption2).foregroundStyle(.secondary)
+        if lane.entries.count > 2 {
+          Text("+\(lane.entries.count - 2) more").font(.caption2).foregroundStyle(.secondary)
         }
       }
     }.padding(.vertical, 6).contentShape(Rectangle())
@@ -1230,17 +1244,115 @@ private struct MessageLaneRow: View {
   }
 }
 
+private extension InboxEntry.HealthSummary {
+  var title: String {
+    let name: String
+    switch reason {
+    case "reply-overdue": name = "Reply overdue"
+    case "provider-reply-invalid": name = "Invalid provider reply"
+    case "provider-timeout-streaming": name = "Provider time limit reached"
+    case "heartbeat-missing": name = "Heartbeat missing"
+    default: name = reason.replacingOccurrences(of: "-", with: " ").capitalized
+    }
+    return occurrences > 1 ? "\(name) ×\(occurrences)" : name
+  }
+
+  var status: String {
+    if active { return "Active" }
+    return replySettled ? "Request closed" : "Status changed"
+  }
+}
+
+private struct InboxEntryView: View {
+  let model: AppModel
+  let state: MessageWorkspaceState
+  let entry: InboxEntry
+  @State private var expanded = false
+
+  var body: some View {
+    if let health = entry.health {
+      VStack(alignment: .leading, spacing: 8) {
+        DisclosureGroup(isExpanded: $expanded) {
+          if expanded {
+            LazyVStack(alignment: .leading, spacing: 8) {
+              ForEach(entry.records.reversed(), id: \.id) { message in
+                HStack {
+                  Circle().fill(InboxPartition.isUnread(message) ? Color.foundationAccent : .clear)
+                    .frame(width: 6, height: 6)
+                  Text(message["urgent"]?.boolean == true ? "Alert" : "Update")
+                    .accessibilityValue(InboxPartition.isUnread(message) ? "Unread" : "Read")
+                  EntityTimestamp(seconds: message["created_at"]?.integer)
+                  Spacer()
+                  Button("View original") {
+                    state.openedContact = nil
+                    model.selectedRoomID = nil
+                    model.selectedMessageID = message.id
+                  }
+                  .controlSize(.small)
+                  .accessibilityIdentifier("health-original-" + (message.id ?? ""))
+                }
+              }
+            }.padding(.top, 6)
+          }
+        } label: {
+          HStack(spacing: 8) {
+            Label(health.title, systemImage: "bolt.heart.fill")
+              .font(.headline).foregroundStyle(health.active ? Color.orange : .primary)
+            Text(health.status).font(.caption).foregroundStyle(.secondary)
+            if entry.isUnread {
+              Circle().fill(Color.foundationAccent).frame(width: 6, height: 6)
+                .accessibilityLabel("Unread")
+            }
+          }
+        }
+        HStack(spacing: 8) {
+          let first = Date(timeIntervalSince1970: Double(entry.records[0]["created_at"]?.integer ?? 0))
+          let last = Date(timeIntervalSince1970: Double(entry.date))
+          Text(first.formatted(date: .abbreviated, time: .shortened))
+          if entry.records.count > 1 {
+            Image(systemName: "arrow.right")
+            let sameDay = Calendar.current.isDate(first, inSameDayAs: last)
+            Text(last.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened))
+          }
+          Spacer(minLength: 0)
+          if let agent = entry.latest["sender_id"]?.string, model.canReadDiagnostics(agent) {
+            Button("Diagnostics") { model.openAgentDiagnostics(agent) }
+          }
+          if entry.isUnread {
+            Button("Mark read") { model.markHealthAlertsRead(entry) }
+              .disabled(!model.messageReadAvailable)
+              .help("Mark the \(entry.records.count) loaded health notices read")
+          }
+        }.font(.caption).foregroundStyle(.secondary).controlSize(.small)
+        if let id = health.taskID { EntityLink(id).font(.caption).lineLimit(1) }
+      }
+      .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+      .accessibilityIdentifier("health-alert-group")
+    } else {
+      InboxMessageDetailPane(model: model, state: state, message: entry.latest, embedded: true)
+    }
+  }
+}
+
 private struct PrivateTimeline: View {
   let model: AppModel
   let state: MessageWorkspaceState
   let peer: String
   let focus: JSONValue
 
+  private var conversation: [InboxEntry] {
+    let partition = model.inboxPartition()
+    // An explicit deep link can point outside the current page.
+    let entries = partition.entries.contains { $0.contains(focus.id ?? "") }
+      ? partition.entries : InboxEntry.grouped(partition.allItems + [focus])
+    return entries.reversed().filter {
+      MessageConversation.otherParty($0.latest, actorID: model.actor?.id) == peer
+    }
+  }
+
   var body: some View {
-    let messages = chronological(
-      model.inboxPartition().allItems.filter {
-        MessageConversation.otherParty($0, actorID: model.actor?.id) == peer
-      } + [focus])
+    let entries = conversation
     VStack(spacing: 0) {
       HStack {
         Text(model.name(for: peer)).font(.headline)
@@ -1263,13 +1375,14 @@ private struct PrivateTimeline: View {
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(spacing: 16) {
-            ForEach(messages, id: \.id) { message in
-              InboxMessageDetailPane(model: model, state: state, message: message, embedded: true)
-                .id(message.id ?? "")
+            ForEach(entries) { entry in
+              InboxEntryView(model: model, state: state, entry: entry).id(entry.id)
             }
           }.padding(20)
         }.onChange(of: focus.id, initial: true) { _, id in
-          if let id { proxy.scrollTo(id, anchor: .center) }
+          if let id, let row = entries.first(where: { $0.contains(id) }) {
+            proxy.scrollTo(row.id, anchor: .center)
+          }
         }
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
