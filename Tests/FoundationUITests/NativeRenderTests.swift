@@ -132,11 +132,39 @@ final class NativeRenderTests: XCTestCase {
       EditorView(
         model: model, request: .init(.preferences, target: PreviewIDs.atlas, basis: agent)),
       name: "authenticated-model-picker", width: 1100, height: 1000)
-    for expected in ["Copilot", "preview-model", "authenticated", "Preferred model"] {
+    for expected in ["Copilot", "preview-model", "Refresh model options", "Preferred model"] {
       XCTAssertTrue(text.localizedCaseInsensitiveContains(expected), text)
     }
     XCTAssertFalse(text.contains("Preferred model (optional)"), text)
     XCTAssertFalse(text.contains("Codex"), text)
+    XCTAssertTrue(model.proposals.isEmpty)
+  }
+
+  func testPreferredModelEditorRendersSavedCodexSeparately() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "SavedCodexModelRender-\(UUID().uuidString)")
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: root), client: PreviewCLI())
+    addTeardownBlock {
+      _ = await model.shutdown()
+      if FileManager.default.fileExists(atPath: root.path) {
+        try FileManager.default.removeItem(at: root)
+      }
+    }
+    await model.connect()
+    let saved = JSONValue.object([
+      "id": .string(PreviewIDs.atlas), "name": .string("Worker"),
+      "preferences": .object([
+        "provider": .string("codex"), "model": .string(""), "revision": .integer(2),
+      ]),
+    ])
+    let savedText = try await render(
+      EditorView(
+        model: model, request: .init(.preferences, target: PreviewIDs.atlas, basis: saved)),
+      name: "saved-codex-picker", width: 1100, height: 1000)
+    for expected in ["Codex", "unverified", "Let this provider choose", "API charges"] {
+      XCTAssertTrue(savedText.localizedCaseInsensitiveContains(expected), savedText)
+    }
     XCTAssertTrue(
       model.proposals.isEmpty, "Rendering must not save a preference or invoke a model.")
   }

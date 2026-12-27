@@ -30,6 +30,7 @@ struct EditorView: View {
   @State private var modelComputer = ""
   @State private var modelOptionsFailure: String?
   @State private var modelUptime = ProcessInfo.processInfo.systemUptime
+  @State private var confirmedSavedCodex = false
   @Environment(\.dismiss) private var dismiss
 
   init(model: AppModel, request: EditorRequest) {
@@ -53,6 +54,7 @@ struct EditorView: View {
           && model.founderAgentControlsAvailable)
         || (request.kind == .mode && draft.choice == "manual" && model.actor?.founder == true))
       && (!needsEffectAcknowledgement || acknowledgedEffects)
+      && (!usingSavedCodex || confirmedSavedCodex)
       && modelSelectionAllowed
   }
   private var needsModelOptions: Bool {
@@ -69,9 +71,26 @@ struct EditorView: View {
   private var modelProviders: [AuthenticatedModelProvider] {
     modelOptions?.providers(on: modelComputer, uptime: modelUptime) ?? []
   }
+  private func savedChoice(_ options: AuthenticatedModelOptions?, uptime: TimeInterval)
+    -> SavedCodexChoice?
+  {
+    guard request.kind != .preferences || !request.target.isEmpty else { return nil }
+    return options?.savedCodex(
+      on: modelComputer, target: modelTarget, founder: model.actor?.founder == true,
+      editor: request.kind, uptime: uptime)
+  }
+  private var savedCodex: SavedCodexChoice? {
+    savedChoice(modelOptions, uptime: modelUptime)
+  }
+  private var usingSavedCodex: Bool { draft.provider == "codex" && savedCodex != nil }
+  private var availableModels: [String] {
+    if usingSavedCodex { return savedCodex?.models ?? [] }
+    return modelProviders.first(where: { $0.id == draft.provider })?.models ?? []
+  }
   private var modelSelectionAllowed: Bool {
     guard needsModelOptions, !draft.provider.isEmpty else { return true }
     guard let modelOptions, modelOptions.agentID == modelTarget else { return false }
+    if usingSavedCodex { return draft.model.isEmpty || availableModels.contains(draft.model) }
     return
       (try? modelOptions.binding(
         for: modelComputer, provider: draft.provider, model: draft.model, uptime: modelUptime))
@@ -647,40 +666,56 @@ struct EditorView: View {
             .tag("")
         }
         ForEach(modelProviders) { Text($0.name).tag($0.id) }
+        if savedCodex != nil {
+          Text("Codex (saved login, unverified)").tag("codex")
+        }
       }
       .accessibilityIdentifier("authenticated-provider-picker")
       Picker("Preferred model", selection: $draft.model) {
         Text("Let this provider choose").tag("")
-        ForEach(modelProviders.first(where: { $0.id == draft.provider })?.models ?? [], id: \.self)
-        {
-          Text($0).tag($0)
-        }
-      }.disabled(!modelProviders.contains(where: { $0.id == draft.provider }))
+        ForEach(availableModels, id: \.self) { Text($0).tag($0) }
+      }.disabled(!usingSavedCodex && !modelProviders.contains(where: { $0.id == draft.provider }))
         .accessibilityIdentifier("authenticated-model-picker")
+      if usingSavedCodex {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(
+            availableModels.isEmpty
+              ? "This worker reports a saved login only. Codex will choose the model."
+              : "Codex reported these models. Access to each model is unverified."
+          )
+          .font(.callout).foregroundStyle(.secondary)
+          Toggle(
+            "Use this saved login. Future requests may incur API charges.",
+            isOn: $confirmedSavedCodex
+          )
+          .accessibilityIdentifier("confirm-saved-codex")
+        }
+      }
       if modelTarget.isEmpty {
         Text("Assign the task first to choose models authenticated on its actual computer.")
           .foregroundStyle(.secondary)
       } else {
-        Button("Refresh authenticated options") { Task { await loadModelOptions() } }
+        Button("Refresh model options") { Task { await loadModelOptions() } }
         if let modelOptionsFailure { ErrorNotice(message: modelOptionsFailure) }
-        if modelProviders.isEmpty {
-          Text(
-            "No fresh authenticated providers are reported on this computer. Signed-out, unverified and stale options are not selectable."
-          )
-          .foregroundStyle(.secondary)
+        if modelProviders.isEmpty && savedCodex == nil {
+          Text("No current provider choices. Check sign-in on the selected computer, then refresh.")
+            .foregroundStyle(.secondary)
         }
         if !modelSelectionAllowed {
           ErrorNotice(
             message:
-              "The saved provider/model is not currently eligible. Choose an authenticated option or inherit agent defaults."
+              "This choice is unavailable. Refresh model options or choose another provider."
           )
         }
       }
       Text(
-        "Only authenticated models reported by the selected agent computer are offered. If a provider is not listed yet, sign in first via Providers & preferences (for this Mac) or Request sign-in / Sharing & protected help (for worker computers), then click Refresh authenticated options. Task preferences take priority; new defaults do not change running calls."
+        "Options come from the selected computer. Task settings take priority. Changes apply to future calls."
       ).font(.callout).foregroundStyle(.secondary)
     }
     .task(id: modelTarget) { await loadModelOptions() }
+    .onChange(of: savedCodex) { _, _ in confirmedSavedCodex = false }
+    .onChange(of: draft.provider) { _, _ in confirmedSavedCodex = false }
+    .onChange(of: draft.model) { _, _ in confirmedSavedCodex = false }
     .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
       modelUptime = ProcessInfo.processInfo.systemUptime
     }
@@ -907,8 +942,20 @@ struct EditorView: View {
         guard let modelOptions else {
           throw CLIFailure.invalid("Read current authenticated model options before publishing.")
         }
-        draft.catalogBinding = try modelOptions.binding(
-          for: modelComputer, provider: draft.provider, model: draft.model)
+        if usingSavedCodex, let choice = savedCodex {
+          // Re-read before the older provider-only preference write, which has
+          // no server-side binding. Never silently downgrade a pinned choice.
+          let current = try await model.readModelOptions(modelTarget)
+          guard confirmedSavedCodex, draft.provider == "codex",
+            savedChoice(current, uptime: ProcessInfo.processInfo.systemUptime) == choice
+          else {
+            throw CLIFailure.invalid("Codex options changed. Refresh and confirm the login again.")
+          }
+          draft.catalogBinding = try choice.binding(model: draft.model)
+        } else {
+          draft.catalogBinding = try modelOptions.binding(
+            for: modelComputer, provider: draft.provider, model: draft.model)
+        }
       } else {
         draft.catalogBinding = nil
       }
