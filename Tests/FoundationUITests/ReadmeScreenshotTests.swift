@@ -1800,6 +1800,12 @@ final class ReadmeScreenshotTests: XCTestCase {
       model: model, title: "Messages", width: 1440, height: 960, settleMS: 550,
       to: destinationDir.appendingPathComponent("messages.png"))
 
+    model.section = .sessions
+    model.selectedAgentID = MockIDs.atlas
+    try await captureWindow(
+      model: model, title: "Sessions", width: 1280, height: 820, settleMS: 450,
+      to: destinationDir.appendingPathComponent("sessions.png"))
+
     // 3. Task Workspace — Full-Width Board View with Status Summary Strip
     UserDefaults.standard.set(TaskViewMode.board.rawValue, forKey: "foundation.tasks.viewMode")
     model.section = .tasks

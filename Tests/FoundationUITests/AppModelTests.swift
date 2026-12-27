@@ -412,7 +412,9 @@ final class AppModelTests: XCTestCase {
     XCTAssertTrue(selected.contains(rooms))
     XCTAssertTrue(selected.contains(room))
     XCTAssertTrue(selected.contains(roomMsgs))
-    XCTAssertFalse(selected.contains(ReadQuery(.rooms)))
+    // Sidebar counts still follow all rooms when the list is filtered.
+    XCTAssertTrue(selected.contains(ReadQuery(.rooms)))
+    XCTAssertFalse(selected.contains(ReadQuery(.roomMessages, id: PreviewIDs.atlasRoom)))
     app.setVisible(false)
     XCTAssertTrue(app.requestedSubscriptions().isEmpty)
     await app.shutdown()

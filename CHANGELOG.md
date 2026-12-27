@@ -1,4 +1,16 @@
-# Foundation for macOS 0.4.33 (development)
+# Unreleased
+
+- Group private deliveries and 1:1 rooms by agent in Messages. Add Needs you
+  and Unread filters, inline private replies, independent drafts, visible
+  audiences and pending sends.
+- Move Sessions into the sidebar with Live, Sign-in and Access for one agent
+  at a time. Distinguish viewing, input control, authorization and account
+  verification.
+- Share concurrent reads, merge history pages in one pass and refresh only
+  relevant data after writes. Process displayed-message receipts in the
+  background while retaining identity checks and durable operation records.
+
+## Foundation for macOS 0.4.33 (development)
 
 - Show standing responsibilities across projects and agents for Founder,
   including triggers, due times, recent outcomes and linked follow-up tasks.

@@ -16,8 +16,12 @@ private struct WorkerSSHLoginRequest: Identifiable {
   let provider: String
 }
 
-struct AssistanceWorkspace: View {
+struct AssistanceAgentPane: View {
   let model: AppModel
+  let targetID: String
+  @Binding var tab: AssistanceTab
+  let sessions: [JSONValue]
+  let permissions: [JSONValue]
   @State private var authorization = AssistanceAuthorization()
   @State private var screenID = ""
   @State private var failure: String?
@@ -26,224 +30,82 @@ struct AssistanceWorkspace: View {
   @State private var closing: JSONValue?
   @State private var revoking: JSONValue?
   @State private var revocationReason = ""
-  private let queries = [ReadQuery(.agents), ReadQuery(.grants), ReadQuery(.sessions)]
-  private var target: JSONValue? { model.agents.first { $0.id == authorization.target } }
+  @State private var reviewing = false
+  @State private var catalogRevision = 0
+  @State private var creatingRoom = false
+  @State private var reviewingHelp = false
+  @State private var authorizing = false
+
+  private var target: JSONValue? { model.agents.first { $0.id == targetID } }
+  private var permittedTarget: Bool {
+    targetID != model.actor?.id && target?["active"]?.boolean == true
+  }
+  private var founder: Bool { model.actor?.founder == true }
   private var screens: [JSONValue] { target?["screens"]?.array ?? [] }
   private var screen: JSONValue? { screens.first { $0.id == screenID } }
   private var grants: [JSONValue] {
-    model.resource(ReadQuery(.grants)).items.filter {
-      $0["active"]?.boolean == true && $0["requester_id"]?.string == model.actor?.id
-        && $0["purpose"]?.string == "authentication"
-        && (authorization.target.isEmpty || $0["target_id"]?.string == authorization.target)
-        && (($0["provider"]?.string ?? "").isEmpty
-          || $0["provider"]?.string == authorization.provider)
-    }
+    permissions.filter { SessionRoster.matches($0, provider: authorization.provider) }
   }
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 22) {
-        PageHeading(title: "Sharing & protected help") {}
-        if model.actor?.founder == true {
-          WorkspaceCard {
-            SharingReview(model: model, target: model.selectedAgentID ?? "") { target, mode in
-              SharingWindowPresenter.shared.present(model: model, target: target, mode: mode)
-            }
-          }
+    VStack(spacing: 0) {
+      HStack(spacing: 12) {
+        Image(systemName: "desktopcomputer").font(.title3).foregroundStyle(Color.foundationAccent)
+        Text(model.name(for: targetID)).font(.headline).lineLimit(1)
+        Spacer()
+        if permittedTarget { messageButton }
+      }.padding(.horizontal, 22).padding(.vertical, 15).background(.background)
+      Divider()
+      Picker("Session tools", selection: $tab) {
+        ForEach(AssistanceTab.allCases, id: \.self) { section in
+          Text(section.rawValue).tag(section)
         }
-        if let failure { ErrorNotice(message: failure) }
-        WorkspaceCard {
-          HStack {
-            Text("Agent").font(.headline)
-            Picker("Agent", selection: $authorization.target) {
-              Text("Choose an agent").tag("")
-              ForEach(
-                model.agents.filter { $0.id != model.actor?.id && $0["active"]?.boolean == true },
-                id: \.id
-              ) { value in Text(value["name"]?.string ?? "Agent").tag(value.id ?? "") }
-            }.labelsHidden().frame(maxWidth: 350)
-            Picker("Provider", selection: $authorization.provider) {
-              Text("Codex").tag("codex")
-              Text("Copilot").tag("copilot")
-              Text("Antigravity CLI").tag("antigravity")
-            }.frame(maxWidth: 240)
-          }
-          if model.actor?.founder == true {
-            let sshProposal = directSSHAdditionProposal(for: authorization.target)
-            let canOpenTmux =
-              !authorization.target.isEmpty && model.founderAdministrationAvailable
-              && model.manualAvailable && !model.preview
-            HStack(spacing: 12) {
-              if let sshProposal {
-                Button(
-                  "Install & sign in \(providerDisplayName(authorization.provider)) via SSH..."
-                ) {
-                  sshLogin = WorkerSSHLoginRequest(
-                    agentID: authorization.target,
-                    additionProposal: sshProposal,
-                    provider: authorization.provider)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.writing || model.preview)
-
-                Button("Authorize & open sign-in terminal") {
-                  Task { await authorizeAndOpenTerminal() }
-                }
-                .disabled(!canOpenTmux)
-              } else {
-                Button("Authorize & open sign-in terminal") {
-                  Task { await authorizeAndOpenTerminal() }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canOpenTmux)
-              }
-
-              Button("Request sign-in check...") {
-                model.editor = EditorRequest(
-                  .signInRequest, target: authorization.target,
-                  basis: .object(["provider": .string(authorization.provider)]))
-              }
-              .disabled(authorization.target.isEmpty || !model.founderAgentControlsAvailable)
-            }
-            Text(
-              sshProposal != nil
-                ? "For this LAN worker, \"Install & sign in via SSH\" installs the selected CLI, opens its protected login terminal and publishes the model catalog."
-                : "\"Authorize & open sign-in terminal\" creates or reuses a persistent authentication grant and opens the worker's remote tmux login terminal. \"Request sign-in check\" asks the worker to verify its current authentication status."
-            )
-            .font(.callout).foregroundStyle(.secondary)
-          }
-        }
-        if model.actor?.founder == true { grantForm }
-        WorkspaceCard {
-          Text("Your retained authentication grants").font(.headline)
-          ResourceContent(state: model.resource(ReadQuery(.grants))) { _ in
-            if grants.isEmpty {
-              Text(
-                "No matching active grant. A message or sign-in request is not assistance authorization."
-              )
-              .foregroundStyle(.secondary)
-            }
-            ForEach(grants, id: \.id) { grant in
-              VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                  Label(
-                    model.name(for: grant["target_id"]?.string),
-                    systemImage: grant["mode"]?.string == "vnc" ? "display" : "terminal")
-                  StateBadge(text: grant["mode"]?.string ?? "unknown")
-                  Spacer()
-                  Button(grant["mode"]?.string == "vnc" ? "Open VNC" : "Open terminal") {
-                    connection = AssistanceConnection(
-                      grant: grant, provider: authorization.provider)
-                  }.disabled(!model.manualAvailable || model.preview)
-                  if model.actor?.founder == true {
-                    Button("Revoke...") {
-                      revocationReason = ""
-                      revoking = grant
-                    }
-                    .disabled(!model.founderAdministrationAvailable)
-                  }
-                }
-                Text(
-                  "Persistent until revoked. Each explicitly opened connection lasts at most 5 minutes; reconnecting does not require another grant."
-                )
-                .font(.caption).foregroundStyle(.secondary)
-                if grant["desktop_fallback"]?.boolean == true {
-                  Label("Authorized whole-desktop capture", systemImage: "exclamationmark.shield")
-                    .foregroundStyle(.orange)
-                }
-                JSONInspector(
-                  value: grant, title: "Exact requester, target, provider and screen scope")
-              }.padding(.vertical, 8)
-            }
-          }
-        }
-        WorkspaceCard {
-          Text("Current party-scoped sessions").font(.headline)
-          ResourceContent(state: model.resource(ReadQuery(.sessions))) { _ in
-            ForEach(model.resource(ReadQuery(.sessions)).items, id: \.id) { session in
-              HStack {
-                VStack(alignment: .leading) {
-                  Text(model.name(for: session["target_id"]?.string)).font(.headline)
-                  Text("\(session["mode"]?.string ?? "?") / \(session["state"]?.string ?? "?")")
-                    .font(.caption)
-                  if let expiry = session["expires_at"]?.integer {
-                    Text(
-                      expiry > 0
-                        ? "Expires \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())"
-                        : ((session["grant_id"]?.string ?? "").isEmpty
-                          ? "Permanent (until closed or revoked)" : "Expired")
-                    )
-                    .font(.caption)
-                  }
-                }
-                Spacer()
-                if session["requester_id"]?.string == model.actor?.id {
-                  Button("Close session...") { closing = session }
-                    .disabled(
-                      !model.manualAvailable
-                        && !(model.actor?.founder == true
-                          && session["purpose"]?.string == "sharing")
-                    )
-                }
-                JSONInspector(value: session, title: "Session details")
-              }
-            }
-          }
-        }
-        Text(
-          "Only advertised screens with configured applications can use VNC. Headless workers use the protected terminal. Both viewers stay in this app. VNC uses the existing SSH/mTLS relay and an ephemeral loopback-only browser with input-gated clipboard sync."
-        )
-        .font(.callout).foregroundStyle(.secondary)
-        if !model.manualAvailable {
-          ErrorNotice(
-            message:
-              "Fresh authoritative manual mode is required for human administration. Founder can pause from agent details; a pause is not proof that existing work has stopped."
-          )
-        }
-      }.padding(28).frame(maxWidth: 1250, alignment: .leading).frame(maxWidth: .infinity)
-    }
-    .task {
-      model.activeQueries = queries
-      for query in queries { await model.load(query) }
-      authorization.target =
-        model.selectedAgentID.flatMap { $0 == model.actor?.id ? nil : $0 } ?? ""
-      if let requested = model.pendingAssistanceProvider,
-        ["codex", "copilot", "antigravity"].contains(requested)
-      {
-        authorization.provider = requested
-        model.pendingAssistanceProvider = nil
-      } else if let preferred = target?["preferences"]?["provider"]?.string,
-        ["codex", "copilot", "antigravity"].contains(preferred)
-      {
-        authorization.provider = preferred
-      } else {
-        authorization.provider = "antigravity"
       }
+      .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 430)
+      .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 22).padding(.top, 18)
+      .accessibilityIdentifier("session-tools")
+      ScrollView {
+        VStack(alignment: .leading, spacing: 18) {
+          if let failure { ErrorNotice(message: failure) }
+          switch tab {
+          case .live: live
+          case .signIn: signIn
+          case .access: access
+          }
+        }
+        .frame(maxWidth: 770, alignment: .leading)
+        .padding(22).frame(maxWidth: .infinity, alignment: .leading)
+      }.id(tab)
     }
-    .onChange(of: authorization.target) { _, _ in
-      screenID = ""
-      authorization.application = ""
-      authorization.desktopFallback = false
-      if let requested = model.pendingAssistanceProvider,
-        ["codex", "copilot", "antigravity"].contains(requested)
-      {
-        authorization.provider = requested
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .onChange(of: model.pendingAssistanceProvider, initial: true) { _, requested in
+      guard authorization.target.isEmpty || requested != nil else { return }
+      let choice = requested ?? target?["preferences"]?["provider"]?.string ?? "codex"
+      authorization = AssistanceAuthorization(target: targetID)
+      authorization.provider =
+        ["codex", "copilot", "antigravity"].contains(choice) ? choice : "codex"
+      if requested != nil {
+        tab = .signIn
         model.pendingAssistanceProvider = nil
-      } else if let preferred = target?["preferences"]?["provider"]?.string,
-        ["codex", "copilot", "antigravity"].contains(preferred)
-      {
-        authorization.provider = preferred
       }
     }
     .onChange(of: screenID) { _, _ in
       authorization.application = ""
       authorization.desktopFallback = false
     }
-    .sheet(item: $connection) { item in
+    .onChange(of: authorization.provider) { _, _ in
+      reviewing = false
+      failure = nil
+      authorization.reason = ""
+      authorization.application = ""
+      authorization.desktopFallback = false
+      screenID = ""
+    }
+    .sheet(item: $connection, onDismiss: { catalogRevision += 1 }) { item in
       AssistanceViewer(
         model: model, grant: item.grant, provider: item.provider, autoConnect: item.autoConnect)
     }
-    .sheet(item: $sshLogin) { req in
+    .sheet(item: $sshLogin, onDismiss: { catalogRevision += 1 }) { req in
       WorkerSSHProviderSignInSheet(model: model, request: req)
     }
     .alert(
@@ -257,7 +119,7 @@ struct AssistanceWorkspace: View {
       Button("Cancel", role: .cancel) { revoking = nil }
     } message: {
       Text(
-        "Current live access closes on authority recheck. This grant cannot reopen; a future connection requires new explicit Founder authorization."
+        "Live access closes on the next permission check. Future connections require new authorization."
       )
     }
     .confirmationDialog(
@@ -270,14 +132,268 @@ struct AssistanceWorkspace: View {
       Button("Cancel", role: .cancel) { closing = nil }
     } message: {
       Text(
-        "This ends this human connection, not its persistent grant. Native cleanup may remain pending; no task, retry fence or provider authentication is reset."
+        "Closing disconnects this session. Any persistent permission stays active. Native cleanup may still be pending."
       )
     }
   }
 
-  private var grantForm: some View {
+  private var messageButton: some View {
+    let direct = RoomRecord.directRoomID(model.actor?.id ?? "", targetID)
+    let inConversation =
+      model.selectedRoomID == direct
+      || (model.selectedMessageID.flatMap {
+        id in
+        let item =
+          model.resource(.init(.message, id: id)).value
+          ?? model.resource(model.inboxQuery).items.first { $0.id == id }
+        return MessageConversation.otherParty(item, actorID: model.actor?.id)
+      } == targetID && model.selectedRoomID == nil)
+    let exists = model.resource(.init(.rooms)).items.contains { $0.id == direct }
+    return Button {
+      if inConversation {
+        model.section = .messages
+      } else if exists {
+        model.selectedMessageID = nil
+        model.selectedRoomID = direct
+        model.section = .messages
+      } else {
+        creatingRoom = true
+        Task {
+          defer { creatingRoom = false }
+          do { _ = try await model.openDirectRoom(with: targetID) } catch {
+            failure = error.localizedDescription
+          }
+        }
+      }
+    } label: {
+      if creatingRoom {
+        ProgressView().controlSize(.small)
+      } else {
+        Label(
+          inConversation ? "Back to message" : "Message",
+          systemImage: inConversation ? "chevron.left" : "bubble.left")
+      }
+    }.disabled(creatingRoom || (!inConversation && !exists && !model.manualAvailable))
+  }
+
+  private var pendingSignIn: HumanHelp? {
+    let inbox = model.resource(model.inboxQuery)
+    guard let captured = inbox.capturedAt else { return nil }
+    for message in inbox.items where message["sender_id"]?.string == targetID {
+      guard message["recipient_id"]?.string == model.actor?.id,
+        let request = try? HumanHelp(message: message, capturedAt: captured),
+        request.purpose == "authentication", request.live()
+      else { continue }
+      return request
+    }
+    return nil
+  }
+
+  @ViewBuilder private var live: some View {
+    let sharingIDs = Set(
+      model.resource(.init(.sharingSessions, id: targetID)).items.compactMap(\.id))
+    let others = sessions.filter { session in
+      !(founder && permittedTarget && sharingIDs.contains(session.id ?? ""))
+    }
+    if founder && permittedTarget, let request = pendingSignIn {
+      TimelineView(.periodic(from: .now, by: 1)) { context in
+        if request.live(at: context.date) {
+          WorkspaceCard {
+            HStack {
+              VStack(alignment: .leading, spacing: 5) {
+                Label("Sign-in requested", systemImage: "key").font(.headline)
+                Text(
+                  [
+                    providerDisplayName(request.provider),
+                    request.mode == "vnc" ? "Protected screen" : "Protected terminal",
+                  ]
+                  .filter { !$0.isEmpty }.joined(separator: " · ")
+                )
+                .foregroundStyle(.secondary)
+              }
+              Spacer()
+              if reviewingHelp { ProgressView().controlSize(.small) }
+              Button("Review sign-in…") {
+                reviewingHelp = true
+                Task {
+                  defer { reviewingHelp = false }
+                  await model.beginHumanHelp(request.message)
+                }
+              }.buttonStyle(.borderedProminent)
+                .disabled(reviewingHelp || !model.manualAvailable || model.preview)
+            }
+          }
+        }
+      }
+    }
+    if let error = model.resource(.init(.sessions)).failure { ErrorNotice(message: error) }
+    if !others.isEmpty {
+      WorkspaceCard {
+        Text("Current sessions").font(.headline)
+        ForEach(others, id: \.id) { session in
+          HStack {
+            let mode = session["mode"]?.string == "vnc" ? "Screen" : "Terminal"
+            Label(mode, systemImage: mode == "Screen" ? "display" : "terminal")
+            Text(session["provider"]?.string ?? session["purpose"]?.string ?? "").foregroundStyle(
+              .secondary)
+            StateBadge(text: session["state"]?.string ?? "unknown")
+            Spacer()
+            if session["requester_id"]?.string == model.actor?.id {
+              Button("Disconnect…") { closing = session }
+                .disabled(
+                  !model.manualAvailable && !(founder && session["purpose"]?.string == "sharing"))
+            }
+          }
+          if let expiry = session["expires_at"]?.integer {
+            Text(
+              expiry > 0
+                ? "Expires \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())"
+                : ((session["grant_id"]?.string ?? "").isEmpty
+                  ? "Until closed or revoked" : "Expired")
+            )
+            .font(.caption).foregroundStyle(.secondary)
+          }
+          JSONInspector(value: session, title: "Session details")
+        }
+      }
+    }
+    if founder && permittedTarget {
+      WorkspaceCard {
+        SharingReview(
+          model: model, target: targetID, section: .live, closeSession: { closing = $0 }
+        ) { agent, mode in
+          SharingWindowPresenter.shared.present(model: model, target: agent, mode: mode)
+        }
+      }
+    } else if others.isEmpty {
+      Text("No live sessions.").foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder private var signIn: some View {
+    if permittedTarget {
+      WorkspaceCard {
+        HStack {
+          Text("Provider sign-in").font(.headline)
+          Spacer()
+          Picker("Provider", selection: $authorization.provider) {
+            Text("Codex").tag("codex")
+            Text("Copilot").tag("copilot")
+            Text("Antigravity CLI").tag("antigravity")
+          }.labelsHidden().frame(maxWidth: 180).disabled(model.writing)
+        }
+        if founder {
+          SessionCatalog(model: model, target: targetID, provider: authorization.provider)
+            .id(catalogRevision)
+          Button("Request sign-in check…") {
+            model.editor = EditorRequest(
+              .signInRequest, target: targetID,
+              basis: .object(["provider": .string(authorization.provider)]))
+          }.disabled(!model.founderAgentControlsAvailable)
+          if let ssh = directSSHAdditionProposal(for: targetID) {
+            DisclosureGroup("Local network setup") {
+              Button("Install & sign in via SSH…") {
+                sshLogin = WorkerSSHLoginRequest(
+                  agentID: targetID, additionProposal: ssh, provider: authorization.provider)
+              }.disabled(model.writing || model.preview)
+            }
+          }
+        }
+      }
+      WorkspaceCard {
+        Text("Protected connections").font(.headline)
+        if !model.manualAvailable && !model.writing {
+          Text("Connecting requires a current manual-mode session.").foregroundStyle(.secondary)
+        }
+        if let failure = model.resource(.init(.grants)).failure {
+          ErrorNotice(message: failure)
+        } else if model.resource(.init(.grants)).value == nil {
+          ProgressView("Checking permissions…").controlSize(.small)
+        } else {
+          if grants.isEmpty {
+            Text("No sign-in permission for this provider.").foregroundStyle(.secondary)
+          }
+          ForEach(grants, id: \.id) { grant in grantRow(grant, opening: true) }
+          if founder {
+            DisclosureGroup("Review new access", isExpanded: $reviewing) {
+              grantForm.padding(.top, 12).disabled(model.writing)
+            }.accessibilityIdentifier("review-assistance-access")
+          }
+        }
+      }
+    } else {
+      Text("Select an active agent to sign in.").foregroundStyle(.secondary)
+    }
+  }
+
+  @ViewBuilder private var access: some View {
+    if founder {
+      WorkspaceCard {
+        Text("Founder viewing").font(.headline)
+        Label("View selected resources without a time limit", systemImage: "eye")
+        Text("Taking control requires a separate handoff.").font(.callout).foregroundStyle(
+          .secondary)
+      }
+    }
     WorkspaceCard {
-      Text("Authorize a new assistance scope").font(.headline)
+      Text("Sign-in permissions").font(.headline)
+      ResourceContent(state: model.resource(.init(.grants))) { _ in
+        if permissions.isEmpty {
+          Text("No active sign-in permissions.").foregroundStyle(.secondary)
+        }
+        ForEach(permissions, id: \.id) { grant in grantRow(grant, opening: false) }
+      }
+    }
+    if founder && permittedTarget {
+      WorkspaceCard {
+        SharingReview(model: model, target: targetID, section: .access) { _, _ in }
+      }
+    }
+  }
+
+  private func grantRow(_ grant: JSONValue, opening: Bool) -> some View {
+    let screen = grant["mode"]?.string == "vnc"
+    let bound = grant["provider"]?.string ?? ""
+    let label = bound.isEmpty ? "Any supported provider" : providerDisplayName(bound)
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Label(label, systemImage: screen ? "display" : "terminal").fontWeight(.medium)
+        Spacer()
+        if opening {
+          Button(screen ? "Open screen" : "Open protected terminal") {
+            connection = AssistanceConnection(
+              grant: grant, provider: authorization.provider, autoConnect: true)
+          }.buttonStyle(.borderedProminent).disabled(!model.manualAvailable || model.preview)
+        } else if founder {
+          Button("Revoke…") {
+            revocationReason = ""
+            revoking = grant
+          }
+          .disabled(!model.founderAdministrationAvailable)
+        }
+      }
+      if let project = grant["project_id"]?.string, !project.isEmpty {
+        Text("Project · " + model.name(for: project))
+      }
+      if screen {
+        Text(
+          [grant["screen_id"]?.string, grant["application_id"]?.string].compactMap { $0 }.joined(
+            separator: " · "))
+        if grant["desktop_fallback"]?.boolean == true {
+          Label("Whole-desktop capture authorized", systemImage: "exclamationmark.shield")
+            .foregroundStyle(.orange)
+        }
+      }
+      Text("Access until revoked · 5 minutes per connection").font(.caption).foregroundStyle(
+        .secondary)
+      JSONInspector(value: grant, title: "Permission details")
+    }.padding(.vertical, 4)
+  }
+
+  private var grantForm: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("\(model.name(for: targetID)) · \(providerDisplayName(authorization.provider))")
+        .fontWeight(.medium)
       Picker("Client", selection: $authorization.mode) {
         Text("Built-in terminal (tmux)").tag("tmux")
         Text("Built-in VNC").tag("vnc")
@@ -302,7 +418,7 @@ struct AssistanceWorkspace: View {
         }
         if screens.isEmpty {
           Text(
-            "This agent has no advertised screen. VNC cannot be created on a headless target; use tmux or have an authorized OS operator configure a real screen/backend."
+            "This agent has no advertised screen. VNC cannot be created on a headless target. Use tmux or have an authorized OS operator configure a real screen/backend."
           )
           .font(.callout).foregroundStyle(.secondary)
         }
@@ -310,11 +426,34 @@ struct AssistanceWorkspace: View {
       TextField("Intentional non-secret reason", text: $authorization.reason).textFieldStyle(
         .roundedBorder)
       Text(
-        "Authorizes only this enrolled requester, target, client, provider and optional screen/application. No timed expiry: the grant remains active until Founder revokes it. Opening a connection is a separate explicit action."
+        "Authorization lasts until revoked. Open each 5-minute connection separately."
       )
       .font(.callout).foregroundStyle(.secondary)
-      Button("Authorize assistance") { Task { await authorize() } }
-        .disabled(!model.founderAdministrationAvailable || authorization.target.isEmpty)
+      Button {
+        authorizing = true
+        Task {
+          defer { authorizing = false }
+          await authorize()
+        }
+      } label: {
+        if authorizing {
+          HStack {
+            ProgressView().controlSize(.small)
+            Text("Authorizing…")
+          }
+        } else {
+          Text("Authorize access")
+        }
+      }
+      .buttonStyle(.borderedProminent)
+      .disabled(
+        authorizing || !model.founderAdministrationAvailable || authorization.target != targetID
+          || model.preview
+          || authorization.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          || (authorization.mode == "vnc"
+            && (screen == nil || authorization.application.isEmpty
+              || (screen?["scope"]?.string == "desktop" && !authorization.desktopFallback)))
+      )
     }
   }
 
@@ -324,7 +463,10 @@ struct AssistanceWorkspace: View {
       var draft = authorization
       draft.screen = screen
       let proposal = try await model.perform(draft.mutation(requester: requester))
-      if proposal.state == .accepted { await model.load(ReadQuery(.grants)) }
+      if proposal.state == .accepted {
+        reviewing = false
+        authorization.reason = ""
+      }
     } catch { failure = error.localizedDescription }
   }
 
@@ -349,30 +491,6 @@ struct AssistanceWorkspace: View {
     }
   }
 
-  private func authorizeAndOpenTerminal() async {
-    failure = nil
-    if let existing = grants.first(where: { $0["mode"]?.string == "tmux" }) {
-      connection = AssistanceConnection(
-        grant: existing, provider: authorization.provider, autoConnect: true)
-      return
-    }
-    do {
-      guard let requester = model.actor?.id else { throw CLIFailure.invalid("Connect first.") }
-      var draft = AssistanceAuthorization(target: authorization.target)
-      draft.provider = authorization.provider
-      draft.mode = "tmux"
-      draft.reason =
-        "Founder authorized \(authorization.provider) authentication terminal for \(model.name(for: authorization.target))"
-      let proposal = try await model.perform(draft.mutation(requester: requester))
-      await model.load(ReadQuery(.grants))
-      if let grant = proposal.result ?? grants.first(where: { $0["mode"]?.string == "tmux" }) {
-        connection = AssistanceConnection(
-          grant: grant, provider: authorization.provider, autoConnect: true)
-      }
-    } catch {
-      failure = error.localizedDescription
-    }
-  }
   private func close(_ session: JSONValue) async {
     defer { closing = nil }
     do {
@@ -380,7 +498,6 @@ struct AssistanceWorkspace: View {
         Mutation(
           .sessionClose, target: session.id ?? "", body: .object(["action": .string("close")]),
           revision: session["revision"]?.integer))
-      await model.load(ReadQuery(.sessions))
     } catch { failure = error.localizedDescription }
   }
   private func revoke(_ grant: JSONValue) async {
@@ -391,8 +508,6 @@ struct AssistanceWorkspace: View {
           .assistanceRevoke, target: grant.id ?? "",
           body: .object(["reason": .string(revocationReason)]), revision: grant["revision"]?.integer
         ))
-      await model.load(ReadQuery(.grants))
-      await model.load(ReadQuery(.sessions))
     } catch { failure = error.localizedDescription }
   }
 }
@@ -418,7 +533,7 @@ private struct WorkerSSHProviderSignInSheet: View {
         WorkspaceCard {
           HStack {
             Label(
-              "\(request.provider) setup finished on \(agentName). Check the refreshed model options.",
+              "\(request.provider) setup finished on \(agentName). Check the latest model options.",
               systemImage: "checkmark.circle.fill"
             )
             .foregroundStyle(.green)
@@ -487,10 +602,9 @@ private struct WorkerSSHProviderSignInSheet: View {
       try await terminal.runRemoteWorkerProviderLogin(
         additionProposal: request.additionProposal, provider: request.provider)
       completed = true
-      await model.load(ReadQuery(.modelOptions, id: request.agentID))
       await model.load(ReadQuery(.agents))
       model.showSuccess(
-        "\(request.provider) setup finished on \(agentName). Check the refreshed model options."
+        "\(request.provider) setup finished on \(agentName). Check the latest model options."
       )
     } catch is CancellationError {
     } catch {
@@ -533,10 +647,10 @@ struct AssistanceViewer: View {
         ScrollView { ProtectedSessionContent(session: terminal) }
       } else {
         Text(
-          "This explicitly opens the retained grant. The unattended target prepares its owned session. Enter credentials only in the terminal or protected browser; no login output is captured as structured CLI data."
+          "This explicitly opens the retained grant. The unattended target prepares its owned session. Enter credentials only in the terminal or protected browser. No login output is captured as structured CLI data."
         )
         Text(
-          "Completing a login command or closing a viewer does not prove provider authentication. Inspect fresh diagnostics afterwards; automation mode, work-slot and task/spending fences remain independent."
+          "Completing a login command or closing a viewer does not prove provider authentication. Inspect fresh diagnostics afterwards. Automation mode, work-slot and task/spending fences remain independent."
         )
         .foregroundStyle(.secondary)
         Spacer()
@@ -604,7 +718,6 @@ struct AssistanceViewer: View {
           ProtectedInvocation(settings: settings, mutation: mutation, operationID: operation))
       }
       result = proposal.result
-      await model.load(ReadQuery(.sessions))
     } catch {
       started = terminal.operationID != nil
       failure = error.localizedDescription

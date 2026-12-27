@@ -126,6 +126,7 @@ struct SharingViewer: View {
   @State private var failure: String?
   @State private var showOptions = false
   @State private var busyInput = false
+  @State private var opening = true
   @Environment(\.dismiss) private var dismiss
 
   private var sharingQuery: ReadQuery { ReadQuery(.sharing, id: target) }
@@ -161,7 +162,7 @@ struct SharingViewer: View {
           "\(model.name(for: target)) · \(mode == "vnc" ? "Screen" : "Terminal")",
           systemImage: mode == "vnc" ? "display" : "terminal"
         )
-        .font(.headline)
+        .font(.headline).lineLimit(1)
 
         if mode == "vnc", let size = effectiveRemoteSize {
           Text("\(Int(size.width))×\(Int(size.height))")
@@ -172,7 +173,7 @@ struct SharingViewer: View {
         } else if mode == "tmux" {
           let tid = selection["terminal_id"]?.string ?? ""
           if !tid.isEmpty {
-            Text(tid)
+            Text(tid).lineLimit(1).truncationMode(.middle).frame(maxWidth: 130)
               .font(.caption)
               .foregroundStyle(.secondary)
               .padding(.horizontal, 6).padding(.vertical, 2)
@@ -183,13 +184,23 @@ struct SharingViewer: View {
         Spacer()
 
         if model.actor?.founder == true && terminal.running {
+          if busyInput {
+            ProgressView().controlSize(.small)
+          } else {
+            Text(
+              inputGranted
+                ? "Control enabled" : inputRequested ? "Waiting for handoff" : "View only"
+            )
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+          }
           Button {
-            Task { await toggleInput() }
+            let release = inputGranted || inputRequested
+            Task { await toggleInput(release: release) }
           } label: {
             Label(
               inputGranted
-                ? "Release input"
-                : (inputRequested ? "Waiting for input..." : "Enable input"),
+                ? "Release control"
+                : (inputRequested ? "Cancel request" : "Request control"),
               systemImage: inputGranted ? "hand.tap.fill" : "hand.tap")
           }
           .buttonStyle(.borderedProminent)
@@ -207,7 +218,7 @@ struct SharingViewer: View {
           .help(
             inputGranted
               ? "Send current Mac clipboard text to the remote session"
-              : "Enable input first to use clipboard")
+              : "Wait for control before pasting")
         }
 
         if mode == "vnc", effectiveRemoteSize != nil {
@@ -229,7 +240,7 @@ struct SharingViewer: View {
         .controlSize(.small)
         .popover(isPresented: $showOptions, arrowEdge: .bottom) {
           ScrollView {
-            SharingReview(model: model, target: target, allowsOpening: false) { _, _ in }
+            SharingReview(model: model, target: target, section: .viewer) { _, _ in }
               .padding(16)
           }
           .frame(width: 480, height: 500)
@@ -238,7 +249,7 @@ struct SharingViewer: View {
         if terminal.running {
           Button("Disconnect") { terminal.disconnect() }
             .controlSize(.small)
-        } else {
+        } else if !opening {
           Button("Close") {
             terminal.erase()
             if let onCloseWindow { onCloseWindow() } else { dismiss() }
@@ -257,7 +268,10 @@ struct SharingViewer: View {
           .padding(10)
       }
 
-      if mode == "vnc" {
+      if opening && !terminal.running {
+        ProgressView("Connecting to \(model.name(for: target))…")
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if mode == "vnc" {
         ZStack {
           Color.black
           ProtectedTerminal(session: terminal, takesFocus: false)
@@ -292,24 +306,17 @@ struct SharingViewer: View {
     }
     .frame(minWidth: 560, minHeight: 380)
     .task { await open() }
-    .task(id: terminal.running) {
+    .task(id: [terminal.running, showOptions]) {
       guard terminal.running else { return }
       while !Task.isCancelled && terminal.running {
-        await model.load(sharingQuery)
+        async let resources: Void = model.load(sharingQuery)
         if mode != "vnc" || showOptions || !terminal.browserBridge.canRequestInput {
           await model.load(sessionsQuery)
         }
+        await resources
         let delayMs =
           (mode == "vnc" && terminal.bootstrapURL != nil && !showOptions) ? 10_000 : 1_500
         try? await Task.sleep(for: .milliseconds(delayMs))
-      }
-    }
-    .onChange(of: showOptions) { _, opened in
-      if opened && terminal.running {
-        Task {
-          await model.load(sharingQuery)
-          await model.load(sessionsQuery)
-        }
       }
     }
     .onChange(of: terminal.browserBridge.remoteSize) { _, newSize in
@@ -326,19 +333,20 @@ struct SharingViewer: View {
     }
   }
 
-  private func toggleInput() async {
+  private func toggleInput(release: Bool) async {
+    guard !busyInput, terminal.running else { return }
     failure = nil
     if mode == "vnc" && terminal.browserBridge.canRequestInput {
-      let wantEnable = !(inputGranted || inputRequested)
-      terminal.browserBridge.setInput(wantEnable)
+      terminal.browserBridge.setInput(!release)
       return
     }
     busyInput = true
     defer { busyInput = false }
     do {
-      await model.load(sharingQuery)
+      async let selectionRead: Void = model.load(sharingQuery)
       await model.load(sessionsQuery)
-      let release = inputGranted || inputRequested
+      await selectionRead
+      guard terminal.running, release == (inputGranted || inputRequested) else { return }
       if !release && mode == "tmux" {
         let currentTermID = selection["terminal_id"]?.string ?? ""
         let terminals = selection["terminals"]?.array ?? []
@@ -357,11 +365,10 @@ struct SharingViewer: View {
                 "reason": .string("Switch to input-capable shell terminal for Founder input"),
               ]),
               revision: selection["revision"]?.integer))
-          await model.load(sharingQuery)
-          await model.load(sessionsQuery)
+          await model.load(sessionsQuery, fresh: true)
         }
       }
-      guard let session = mySession, let sid = session.id else {
+      guard terminal.running, let session = mySession, let sid = session.id else {
         throw CLIFailure.invalid(
           "Wait a moment for the sharing session to become active, then retry.")
       }
@@ -377,6 +384,7 @@ struct SharingViewer: View {
   }
 
   private func open() async {
+    defer { opening = false }
     do {
       var body: [String: JSONValue] = ["mode": .string(mode)]
       if mode == "vnc" {

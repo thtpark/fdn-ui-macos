@@ -25,11 +25,11 @@ struct RegistryWorkspace: View {
       .responsibilities, project: agentRegistry ? "" : id, assignee: agentRegistry ? id : "",
       limit: 25)
   }
-  private var queries: [ReadQuery] {
-    [query, detailQuery, responsibilityQuery].compactMap { $0 }
-  }
-
   var body: some View {
+    let list = query
+    let detailQuery = self.detailQuery
+    let responsibilityQuery = self.responsibilityQuery
+    let observed = [detailQuery, responsibilityQuery, list].compactMap { $0 }
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 16) {
         HStack {
@@ -117,14 +117,16 @@ struct RegistryWorkspace: View {
         }.padding(28)
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-    .task(id: queries) {
-      let current = queries
+    .onChange(of: observed, initial: true) { _, current in
       model.activeQueries = current
-      for request in current {
-        guard !Task.isCancelled else { return }
-        await model.load(request, reset: request.kind == .responsibilities)
-      }
     }
+    .task(id: detailQuery) {
+      if let detailQuery { await model.load(detailQuery) }
+    }
+    .task(id: responsibilityQuery) {
+      if let responsibilityQuery { await model.load(responsibilityQuery, reset: true) }
+    }
+    .task(id: list) { await model.load(list) }
   }
   @ViewBuilder private func detail(_ value: JSONValue) -> some View {
     PageHeading(title: value["name"]?.string ?? "Name not supplied") {
@@ -246,6 +248,9 @@ struct RegistryWorkspace: View {
               .accessibilityIdentifier("registry-request-sign-in")
               Button("Open sign-in assistance", systemImage: "rectangle.connected.to.line.below") {
                 model.selectedAgentID = value.id
+                let preferred = value["preferences"]?["provider"]?.string ?? ""
+                model.pendingAssistanceProvider =
+                  ["codex", "copilot", "antigravity"].contains(preferred) ? preferred : "codex"
                 model.section = .sessions
               }
               if let id = value.id {

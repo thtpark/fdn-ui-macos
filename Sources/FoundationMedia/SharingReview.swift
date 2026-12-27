@@ -4,8 +4,11 @@ import SwiftUI
 public struct SharingReview: View {
   private let model: AppModel
   private let open: (String, String) -> Void
-  private let allowsOpening: Bool
-  @State private var target: String
+  public enum Section { case live, access, viewer }
+  private let section: Section
+  private let target: String
+  private let closeSession: ((JSONValue) -> Void)?
+  @State private var changingInput: String?
   @State private var delegate = ""
   @State private var hours = 1
   @State private var reason = ""
@@ -53,220 +56,217 @@ public struct SharingReview: View {
   }
 
   public init(
-    model: AppModel, target: String = "", allowsOpening: Bool = true,
+    model: AppModel, target: String, section: Section,
+    closeSession: ((JSONValue) -> Void)? = nil,
     open: @escaping (String, String) -> Void
   ) {
     self.model = model
     self.open = open
-    self.allowsOpening = allowsOpening
-    _target = State(initialValue: target)
+    self.target = target
+    self.section = section
+    self.closeSession = closeSession
   }
 
   public var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text("Live terminal & screen sharing").font(.headline)
-      Text(
-        "Founder viewing is permanent (no timed expiry) and does not occupy execution. Enable input inside the viewer for mouse, keyboard, and clipboard control; all bytes pass through Foundation."
-      )
-      .font(.caption).foregroundStyle(.secondary)
+    VStack(alignment: .leading, spacing: 14) {
       if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
-      Picker("Target", selection: $target) {
-        Text("Choose an agent").tag("")
-        ForEach(
-          model.agents.filter { $0.id != model.actor?.id && $0["active"]?.boolean == true },
-          id: \.id
-        ) { agent in
-          Text(agent["name"]?.string ?? "Agent").tag(agent.id ?? "")
+      if section != .access {
+        if let error = model.resource(sessionsQuery).failure {
+          Text(error).foregroundStyle(.red)
         }
-      }
-      if !target.isEmpty {
+        if !sessions.isEmpty {
+          Text("Shared sessions").font(.headline)
+          ForEach(sessions, id: \.id) { activeSession($0) }
+          Divider()
+        }
+        Text("Shared resources").font(.headline)
         if let message = model.resource(sharingQuery).failure {
           Text(message).foregroundStyle(.red)
         }
-        HStack {
-          Button("View terminal") { open(target, "tmux") }
-            .disabled(!available || !allowsOpening || selectedTerminalID.isEmpty)
-          Button("View screen") { open(target, "vnc") }
-            .disabled(!available || !allowsOpening || selectedScreenID.isEmpty)
-        }
-        HStack {
-          Menu("Select terminal") {
-            ForEach(terminals, id: \.id) { terminal in
-              Button(terminal["name"]?.string ?? "Terminal") {
-                Task {
-                  await select(
-                    "tmux", terminal.id ?? "", protect: selection["protected"]?.boolean ?? false)
-                }
-              }
-            }
-          }.disabled(!available || model.writing || terminals.isEmpty)
-          Menu("Select screen") {
-            ForEach(screens, id: \.id) { screen in
-              Button(screen["name"]?.string ?? "Screen") {
-                Task {
-                  await select(
-                    "vnc", screen.id ?? "", protect: selection["protected"]?.boolean ?? false)
-                }
-              }
-            }
-          }.disabled(!available || model.writing || screens.isEmpty)
-        }
-        let terminalSummary =
-          selectedTerminalID.isEmpty
-          ? "unavailable"
-          : (terminalBackendLabel.isEmpty
-            ? selectedTerminalID : "\(selectedTerminalID) (\(terminalBackendLabel))")
-        let screenSummary = selectedScreenID.isEmpty ? "unavailable" : selectedScreenID
-        Text("Selected terminal: \(terminalSummary) · screen: \(screenSummary)")
-          .font(.caption)
-        if let terminalReason = terminalUnavailableReason {
-          HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .foregroundStyle(.orange)
-              .font(.caption)
-            VStack(alignment: .leading, spacing: 2) {
-              Text("Why View terminal is unavailable")
-                .font(.caption.weight(.semibold))
-              Text(terminalReason)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-            }
+        if model.resource(sharingQuery).value == nil {
+          if model.resource(sharingQuery).failure == nil {
+            ProgressView("Checking available resources…").controlSize(.small)
           }
-          .padding(10)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-        }
-        if let screenReason = screenUnavailableReason {
-          HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "display.trianglebadge.exclamationmark")
-              .foregroundStyle(.orange)
-              .font(.caption)
-            VStack(alignment: .leading, spacing: 2) {
-              Text("Why View screen is unavailable")
-                .font(.caption.weight(.semibold))
-              Text(screenReason)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-            }
-          }
-          .padding(10)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-        }
-        if selection["protected"]?.boolean == true {
-          Label("Protected credential view: human Founder only", systemImage: "lock.shield")
-          Button("Allow approved viewers after checking this screen is safe") {
-            Task { await select("vnc", selectedScreenID, protect: false) }
-          }.disabled(!available || model.writing || selectedScreenID.isEmpty)
         } else {
-          Button("Protect selected terminal before credential entry") {
-            Task { await select("tmux", selectedTerminalID, protect: true) }
-          }.disabled(!available || model.writing || selectedTerminalID.isEmpty)
-          Button("Protect selected screen before credential entry") {
-            Task { await select("vnc", selectedScreenID, protect: true) }
-          }.disabled(!available || model.writing || selectedScreenID.isEmpty)
-        }
-        if selection["protected"]?.boolean == true && !selectedTerminalID.isEmpty {
-          Button("Allow approved viewers after checking this terminal is safe") {
-            Task { await select("tmux", selection["terminal_id"]?.string ?? "", protect: false) }
-          }.disabled(!available || model.writing)
-        }
-        if sessions.isEmpty {
-          Text(
-            "No live sharing sessions. Execution output is view-only; select a managed shell terminal for an input handoff."
-          )
-          .font(.caption).foregroundStyle(.secondary)
-        }
-        ForEach(sessions, id: \.id) { session in
-          VStack(alignment: .leading, spacing: 6) {
-            EntityText(
-              "\(model.name(for: session["requester_id"]?.string)) / \(session["mode"]?.string ?? "") / \(session.id ?? "")"
-            )
-            .font(.caption).textSelection(.enabled)
-            if let expiry = session["expires_at"]?.integer {
-              Text(
-                expiry > 0
-                  ? "Expires \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())"
-                  : ((session["grant_id"]?.string ?? "").isEmpty ? "Permanent" : "Expired")
-              )
-              .font(.caption).foregroundStyle(.secondary)
-            }
-            HStack {
-              Text(
-                session["input_granted"]?.boolean == true
-                  ? "Input granted"
-                  : ((session["input_requested_by"]?.string ?? "").isEmpty
-                    ? "View only" : "Waiting for task-safe handoff")
-              )
-              .font(.caption)
-              Button("Request input") { Task { await input(session, release: false) } }
-                .disabled(
-                  !available || model.writing
-                    || !(session["input_requested_by"]?.string ?? "").isEmpty)
-              Button("Release input") { Task { await input(session, release: true) } }
-                .disabled(
-                  !available || model.writing
-                    || (session["input_requested_by"]?.string ?? "").isEmpty)
-            }
-          }
-        }
-        DisclosureGroup("One-time delegate approval - fixed expiry, maximum 24 hours") {
-          VStack(alignment: .leading, spacing: 10) {
-            Picker("Approved delegate", selection: $delegate) {
-              Text("Choose a delegate").tag("")
-              ForEach(
-                model.agents.filter {
-                  $0.id != target && $0["founder"]?.boolean != true && $0["active"]?.boolean == true
-                }, id: \.id
-              ) { agent in
-                Text(agent["name"]?.string ?? "Agent").tag(agent.id ?? "")
-              }
-            }
-            Stepper("Expires \(hours) hour(s) after approval", value: $hours, in: 1...24)
-            Toggle("Permit explicitly labelled whole-desktop fallback", isOn: $desktop)
-            TextField("Non-secret approval reason", text: $reason)
-            Text(
-              "Reconnects and target/Founder selection changes do not renew expiry. The delegate cannot select other resources or grant itself input. Protected credential UI is never included."
-            )
-            .font(.caption).foregroundStyle(.secondary)
-            Button("Approve selected-target viewing") { Task { await approve() } }
-              .disabled(
-                !available || model.writing || delegate.isEmpty
-                  || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          }.padding(.top, 8)
-        }
-        ForEach(
-          model.resource(ReadQuery(.grants)).items.filter {
-            $0["purpose"]?.string == "sharing" && $0["target_id"]?.string == target
-              && $0["active"]?.boolean == true
-          }, id: \.id
-        ) { grant in
-          HStack {
-            Text(
-              "Approval for \(model.name(for: grant["requester_id"]?.string)) - expires \(grant["expires_at"]?.integer.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted() } ?? "unknown")"
-            )
-            .font(.caption)
-            Button("Revoke") { Task { await revoke(grant) } }.disabled(!available || model.writing)
+          resourceRow(terminal: true)
+          Divider()
+          resourceRow(terminal: false)
+          if selection["protected"]?.boolean == true {
+            Label("Credential protection on · Founder only", systemImage: "lock.shield")
+          } else if available {
+            Text("Protect the resource before entering credentials.")
+              .font(.callout).foregroundStyle(.secondary)
           }
         }
       }
+      if section != .live { delegateAccess }
       if !available {
-        Text(
-          "Connect as Founder with a compatible sharing-enabled CLI/runtime. Viewing needs no manual-mode change; physical display and backend readiness remain separate prerequisites."
-        )
-        .font(.caption).foregroundStyle(.secondary)
+        Text("Viewing requires a Founder connection with sharing support.")
+          .font(.callout).foregroundStyle(.secondary)
       }
     }
     .task(id: target) {
-      let queries =
-        [ReadQuery(.agents), ReadQuery(.grants)]
-        + (target.isEmpty ? [] : [sharingQuery, sessionsQuery])
-      for query in queries { model.retainObservation(query) }
-      defer { for query in queries { model.releaseObservation(query) } }
-      for query in queries { await model.load(query) }
-      while !Task.isCancelled { do { try await Task.sleep(for: .seconds(3600)) } catch { break } }
+      // The viewer already reads resources and sessions. Subscribe while options
+      // are visible so changes take effect immediately after a write.
+      guard section == .viewer else { return }
+      let grants = ReadQuery(.grants)
+      let visible = [grants, sharingQuery, sessionsQuery]
+      for query in visible { model.retainObservation(query) }
+      defer { for query in visible { model.releaseObservation(query) } }
+      await model.load(grants)
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .seconds(3600)) } catch { return }
+      }
+    }
+  }
+
+  private func resourceRow(terminal: Bool) -> some View {
+    let choices = terminal ? terminals : screens
+    let id = terminal ? selectedTerminalID : selectedScreenID
+    let mode = terminal ? "tmux" : "vnc"
+    let name = choices.first(where: { $0.id == id })?["name"]?.string ?? id
+    let reason = terminal ? terminalUnavailableReason : screenUnavailableReason
+    let protected = selection["protected"]?.boolean == true
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 12) {
+        Image(systemName: terminal ? "terminal" : "display")
+          .font(.title2).foregroundStyle(.tint).frame(width: 32)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(terminal ? "Terminal" : "Screen").fontWeight(.medium)
+          if id.isEmpty {
+            Text(terminal ? "No terminal selected" : "No display selected").foregroundStyle(
+              .secondary)
+          } else {
+            Text(
+              terminal && !terminalBackendLabel.isEmpty ? "\(name) · \(terminalBackendLabel)" : name
+            )
+            .lineLimit(2).foregroundStyle(.secondary)
+          }
+        }
+        Spacer(minLength: 4)
+        if section == .live && !id.isEmpty {
+          Button(terminal ? "View terminal" : "View screen") { open(target, mode) }
+            .disabled(!available || model.resource(sharingQuery).failure != nil)
+        }
+        if available {
+          Menu {
+            Text(terminal ? "Select terminal" : "Select screen")
+            ForEach(choices, id: \.id) { item in
+              Button {
+                if let selected = item.id {
+                  Task { await select(mode, selected, protect: protected) }
+                }
+              } label: {
+                let label = item["name"]?.string ?? item.id ?? "Unknown"
+                if item.id == id { Label(label, systemImage: "checkmark") } else { Text(label) }
+              }
+            }
+            if !id.isEmpty {
+              Divider()
+              Button(
+                protected
+                  ? "Allow approved viewers after checking safety" : "Protect for credential entry"
+              ) {
+                Task { await select(mode, id, protect: !protected) }
+              }
+            }
+          } label: {
+            if id.isEmpty {
+              Text(terminal ? "Choose terminal…" : "Choose screen…")
+            } else {
+              Image(systemName: "ellipsis.circle")
+            }
+          }
+          .menuStyle(.borderlessButton).fixedSize()
+          .accessibilityLabel(terminal ? "Terminal options" : "Screen options")
+          .disabled(model.writing || (id.isEmpty && choices.isEmpty))
+        }
+      }
+      if let reason {
+        DisclosureGroup(terminal ? "Terminal availability" : "Screen availability") {
+          Text(reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+        }.font(.caption)
+      }
+    }
+  }
+
+  private func activeSession(_ session: JSONValue) -> some View {
+    let granted = session["input_granted"]?.boolean == true
+    let requested = !(session["input_requested_by"]?.string ?? "").isEmpty
+    let busy = changingInput == session.id
+    let owned = session["requester_id"]?.string == model.actor?.id
+    let state = granted ? "Control enabled" : requested ? "Waiting for handoff" : "View only"
+    return VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Label(
+          session["mode"]?.string == "vnc" ? "Screen" : "Terminal",
+          systemImage: session["mode"]?.string == "vnc" ? "display" : "terminal")
+        Text("· " + model.name(for: session["requester_id"]?.string)).foregroundStyle(.secondary)
+        Spacer()
+        if busy { ProgressView().controlSize(.small) }
+        Text(busy ? "Updating…" : state).font(.callout.weight(.medium))
+      }
+      if let expiry = session["expires_at"]?.integer, expiry > 0 {
+        Text("Expires \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())").font(
+          .caption)
+      }
+      HStack {
+        Button(granted ? "Release control" : requested ? "Cancel request" : "Request control") {
+          Task { await input(session, release: requested || granted) }
+        }.disabled(!available || model.writing || changingInput != nil)
+        if owned, let closeSession {
+          Button("Disconnect…") { closeSession(session) }.disabled(model.writing)
+        }
+        Spacer()
+      }
+      DisclosureGroup("Session details") {
+        Text(session.id ?? "").textSelection(.enabled).font(.caption.monospaced())
+      }.font(.caption).foregroundStyle(.secondary)
+    }
+  }
+
+  private var delegateAccess: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Delegated viewing").font(.headline)
+      DisclosureGroup("Approve a viewer for up to 24 hours") {
+        VStack(alignment: .leading, spacing: 10) {
+          Picker("Approved delegate", selection: $delegate) {
+            Text("Choose a delegate").tag("")
+            ForEach(
+              model.agents.filter {
+                $0.id != target && $0["founder"]?.boolean != true && $0["active"]?.boolean == true
+              }, id: \.id
+            ) { agent in
+              Text(agent["name"]?.string ?? "Agent").tag(agent.id ?? "")
+            }
+          }
+          Stepper("Expires \(hours) hour(s) after approval", value: $hours, in: 1...24)
+          Toggle("Permit explicitly labelled whole-desktop fallback", isOn: $desktop)
+          TextField("Non-secret approval reason", text: $reason)
+          Text(
+            "Reconnects and target/Founder selection changes do not renew expiry. The delegate cannot select other resources or grant itself input. Protected credential UI is never included."
+          )
+          .font(.caption).foregroundStyle(.secondary)
+          Button("Approve selected-target viewing") { Task { await approve() } }
+            .disabled(
+              !available || model.writing || delegate.isEmpty
+                || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }.padding(.top, 8)
+      }
+      ForEach(
+        model.resource(ReadQuery(.grants)).items.filter {
+          $0["purpose"]?.string == "sharing" && $0["target_id"]?.string == target
+            && $0["active"]?.boolean == true
+        }, id: \.id
+      ) { grant in
+        HStack {
+          Text(
+            "Approval for \(model.name(for: grant["requester_id"]?.string)) - expires \(grant["expires_at"]?.integer.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted() } ?? "unknown")"
+          )
+          .font(.caption)
+          Button("Revoke") { Task { await revoke(grant) } }.disabled(!available || model.writing)
+        }
+      }
     }
   }
 
@@ -279,16 +279,17 @@ public struct SharingReview: View {
             "mode": .string(mode), "resource_id": .string(id), "protected": .bool(protect),
             "reason": .string("Founder selected the resource to inspect"),
           ]), revision: selection["revision"]?.integer))
-      await model.load(sharingQuery)
     } catch { failure = error.localizedDescription }
   }
   private func input(_ session: JSONValue, release: Bool) async {
+    guard changingInput == nil else { return }
+    changingInput = session.id
+    defer { changingInput = nil }
     do {
       _ = try await model.perform(
         Mutation(
           release ? .sharingReleaseInput : .sharingInput, target: session.id ?? "",
           revision: session["revision"]?.integer))
-      await model.load(sessionsQuery)
     } catch { failure = error.localizedDescription }
   }
   private func approve() async {
@@ -302,7 +303,6 @@ public struct SharingReview: View {
             "duration_seconds": .integer(Int64(hours * 3600)), "desktop_fallback": .bool(desktop),
             "reason": .string(reason),
           ])))
-      await model.load(ReadQuery(.grants))
     } catch { failure = error.localizedDescription }
   }
   private func revoke(_ grant: JSONValue) async {
@@ -313,7 +313,6 @@ public struct SharingReview: View {
           body: .object([
             "reason": .string("Founder revoked this sharing approval")
           ]), revision: grant["revision"]?.integer))
-      await model.load(ReadQuery(.grants))
     } catch { failure = error.localizedDescription }
   }
 }

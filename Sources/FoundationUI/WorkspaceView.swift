@@ -10,6 +10,7 @@ public struct WorkspaceView: View {
   @Environment(\.colorScheme) private var colorScheme
   @State private var pendingReference: EntityReference?
   @State private var showingAccountMenu = false
+  @State private var messageWorkspaceState = MessageWorkspaceState()
 
   public init(model: AppModel) { self.model = model }
 
@@ -80,6 +81,9 @@ public struct WorkspaceView: View {
     }
     .task { if model.preview && !model.connected { await model.connect() } }
     .onAppear { model.setVisible(true) }
+    .onChange(of: model.binding) { _, _ in
+      messageWorkspaceState = MessageWorkspaceState()
+    }
     .onChange(of: scenePhase, initial: true) { _, phase in
       model.sceneForeground = (phase == .active)
       if phase == .background {
@@ -178,10 +182,14 @@ public struct WorkspaceView: View {
               .font(.subheadline.weight(.semibold))
               .foregroundStyle(sidebarForeground)
               .lineLimit(1)
-            Text(accountStatusSubtitle)
-              .font(.caption)
-              .foregroundStyle(sidebarSecondary)
-              .lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+              Text(accountStatusSubtitle).fixedSize()
+              Text(model.connected ? (model.actor?.mode == "ai" ? "AI" : "Manual") : accountStatusSubtitle)
+            }
+            .font(.caption)
+            .foregroundStyle(sidebarSecondary)
+            .lineLimit(1)
+            .help(accountStatusSubtitle)
           }
           Spacer(minLength: 4)
           Image(systemName: "chevron.up.chevron.down")
@@ -204,7 +212,7 @@ public struct WorkspaceView: View {
         accountPopover
       }
     }.background(Color.workspaceCanvas)
-      .navigationSplitViewColumnWidth(min: 190, ideal: 215, max: 255)
+      .navigationSplitViewColumnWidth(min: 165, ideal: 185, max: 255)
   }
 
   private var actorInitials: String {
@@ -227,11 +235,16 @@ public struct WorkspaceView: View {
   private func primaryNavButton(_ destination: PrimaryDestination) -> some View {
     let selected = activeDestination == destination
     let unread = destination == .messages && model.connected ? model.totalUnreadMessages() : 0
+    let live = destination == .sessions && model.connected && model.observingReady
+      && model.resource(.init(.sessions)).items.contains {
+        $0["state"]?.string == "active" && $0["purpose"]?.string != "sharing-input"
+      }
     return Button {
       switch destination {
       case .tasks: model.section = .tasks
       case .messages: model.section = .messages
       case .agents: model.section = .agents
+      case .sessions: model.section = .sessions
       case .library:
         if let sec = model.section, LibrarySection(workspaceSection: sec) != nil {
           break
@@ -242,6 +255,9 @@ public struct WorkspaceView: View {
       HStack(spacing: 10) {
         Label(destination.rawValue, systemImage: destination.symbol)
         Spacer(minLength: 4)
+        if live {
+          Circle().fill(.green).frame(width: 8, height: 8).help("Active session")
+        }
         if unread > 0 {
           Text("\(unread)")
             .font(.caption2.weight(.semibold).monospacedDigit())
@@ -260,7 +276,9 @@ public struct WorkspaceView: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityValue(selected ? "Selected" : "")
+    .accessibilityValue(
+      [selected ? "Selected" : nil, live ? "Active session" : nil].compactMap { $0 }
+        .joined(separator: ", "))
     .accessibilityIdentifier("sidebar-\(destination.rawValue.lowercased())")
   }
 
@@ -282,8 +300,6 @@ public struct WorkspaceView: View {
       if model.actor?.founder == true || !model.connected {
         accountRow("Founder devices", symbol: "laptopcomputer.and.iphone", section: .devices)
       }
-      accountRow(
-        "Sessions & assistance", symbol: "rectangle.connected.to.line.below", section: .sessions)
       Divider()
       Text("THIS MAC").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
         .padding(.horizontal, 10).padding(.top, 2)
@@ -349,8 +365,9 @@ public struct WorkspaceView: View {
   @ViewBuilder private var sectionContent: some View {
     switch model.section ?? .tasks {
     case .overview, .tasks: TaskWorkspace(model: model)
-    case .chat: MessagesWorkspace(model: model, showingAssistantInitially: true)
-    case .messages: MessagesWorkspace(model: model, showingAssistantInitially: false)
+    case .chat, .messages:
+      MessagesWorkspace(
+        model: model, showingAssistantInitially: model.section == .chat, state: messageWorkspaceState)
     case .notes, .files, .publications, .activity, .knowledge: LibraryWorkspace(model: model)
     case .reference:
       if let reference = model.selectedReference {
