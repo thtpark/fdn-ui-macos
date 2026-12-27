@@ -918,10 +918,7 @@ public final class AppModel {
   }
 
   public func inboxPartition(_ query: ReadQuery? = nil) -> InboxPartition {
-    InboxPartition.partition(
-      resource(query ?? inboxQuery).items,
-      actorID: actor?.id,
-      roomMessageIDs: knownRoomMessageIDs())
+    resource(query ?? inboxQuery).inboxPartition(actorID: actor?.id, roomIDs: knownRoomMessageIDs())
   }
 
   public func totalUnreadRoomMessages(_ query: ReadQuery = ReadQuery(.rooms)) -> Int {
@@ -1320,6 +1317,21 @@ public final class AppModel {
     pendingReadIDs.insert(id)
     startReceiptDrain()
     await receiptTask?.value
+  }
+
+  /// Explicit action on a loaded alert group. New arrivals and other kinds stay untouched.
+  public func markHealthAlertsRead(_ group: InboxEntry) {
+    guard sceneForeground, visible, messageReadAvailable, let actor,
+      group.health != nil else { return }
+    let selected = Set(group.records.compactMap(\.id))
+    for item in inboxPartition().protectedAlerts {
+      guard let id = item.id, selected.contains(id), !attemptedReadIDs.contains(id),
+        item["recipient_id"]?.string == actor.id, item["kind"]?.string == "health",
+        item["origin"]?.string == "service", InboxPartition.isUnread(item)
+      else { continue }
+      pendingReadIDs.insert(id)
+    }
+    startReceiptDrain()
   }
 
   private func startReceiptDrain() {

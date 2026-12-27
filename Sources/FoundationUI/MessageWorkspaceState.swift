@@ -56,17 +56,17 @@ struct MessageLane: Identifiable {
   let id: String
   let peer: String?
   var room: RoomRecord?
-  var deliveries: [JSONValue] = []
+  var entries: [InboxEntry] = []
   var attentionIDs = Set<String>()
   var needsAttention: Bool { !attentionIDs.isEmpty || (room?.mentionCount ?? 0) > 0 }
-  var unread: Int { (room?.unreadCount ?? 0) + deliveries.filter(InboxPartition.isUnread).count }
+  var unread: Int { (room?.unreadCount ?? 0) + entries.filter(\.isUnread).count }
   var latest: Int64 {
-    max(room?.sortTimestamp ?? 0, deliveries.map { $0["created_at"]?.integer ?? 0 }.max() ?? 0)
+    max(room?.sortTimestamp ?? 0, entries.map(\.date).max() ?? 0)
   }
 
   static func grouped(
-    rooms: [RoomRecord], deliveries: [JSONValue], actorID: String?, captured: Date?,
-    now: Date = Date()
+    rooms: [RoomRecord], entries: [InboxEntry], actorID: String?, captured: Date?,
+    now: Date = Date(), matching: (JSONValue) -> Bool = { _ in true }
   ) -> [MessageLane] {
     var rows: [String: MessageLane] = [:]
     for room in rooms {
@@ -74,30 +74,33 @@ struct MessageLane: Identifiable {
       let key = peer ?? room.id
       rows[key] = MessageLane(id: key, peer: peer, room: room)
     }
-    for item in deliveries {
-      guard let id = item.id else { continue }
+    // Match a whole group so a search for the original reason also keeps its later transitions.
+    for entry in entries where entry.records.contains(where: matching) {
+      let item = entry.latest
+      let id = entry.id
+      guard !id.isEmpty else { continue }
       let peer = MessageConversation.otherParty(item, actorID: actorID)
       let key = peer ?? id
       if rows[key] == nil { rows[key] = MessageLane(id: key, peer: peer) }
-      rows[key]?.deliveries.append(item)
-      if needsResponse(item, captured: captured, now: now) { rows[key]?.attentionIDs.insert(id) }
+      rows[key]?.entries.append(entry)
+      if entry.health?.active ?? needsResponse(item, captured: captured, now: now) {
+        rows[key]?.attentionIDs.insert(id)
+      }
     }
     return rows.values.map { lane in
       var sorted = lane
-      sorted.deliveries.sort { left, right in
-        let a = lane.attentionIDs.contains(left.id ?? "")
-        let b = lane.attentionIDs.contains(right.id ?? "")
+      sorted.entries.sort { left, right in
+        let a = lane.attentionIDs.contains(left.id)
+        let b = lane.attentionIDs.contains(right.id)
         if a != b { return a }
         if a {
-          let leftExpiry = left["expires_at"]?.integer ?? 0
-          let rightExpiry = right["expires_at"]?.integer ?? 0
+          let leftExpiry = left.latest["expires_at"]?.integer ?? 0
+          let rightExpiry = right.latest["expires_at"]?.integer ?? 0
           let x = leftExpiry > 0 ? leftExpiry : Int64.max
           let y = rightExpiry > 0 ? rightExpiry : Int64.max
           if x != y { return x < y }
         }
-        let x = left["created_at"]?.integer ?? 0
-        let y = right["created_at"]?.integer ?? 0
-        return x == y ? (left.id ?? "") < (right.id ?? "") : x > y
+        return left.date == right.date ? left.id < right.id : left.date > right.date
       }
       return sorted
     }.sorted {
@@ -133,21 +136,28 @@ struct MessageLane: Identifiable {
 
 enum MessageTimelineItem: Identifiable {
   case room(RoomMessageRecord)
-  case delivery(JSONValue)
+  case delivery(InboxEntry)
   var id: String {
     switch self {
     case .room(let message): message.id
-    case .delivery(let message): message.id ?? ""
+    case .delivery(let entry): entry.id
     }
   }
   var date: Int64 {
     switch self {
     case .room(let message): message.createdAt
-    case .delivery(let message): message["created_at"]?.integer ?? 0
+    case .delivery(let entry): entry.date
     }
   }
 
-  static func merge(_ rooms: [RoomMessageRecord], _ deliveries: [JSONValue]) -> [Self] {
+  func contains(_ messageID: String) -> Bool {
+    switch self {
+    case .room(let message): message.id == messageID
+    case .delivery(let entry): entry.contains(messageID)
+    }
+  }
+
+  static func merge(_ rooms: [RoomMessageRecord], _ deliveries: [InboxEntry]) -> [Self] {
     guard !deliveries.isEmpty else { return rooms.map(Self.room) }
     return (rooms.map(Self.room) + deliveries.map(Self.delivery)).sorted {
       $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date

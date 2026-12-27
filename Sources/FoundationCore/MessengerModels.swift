@@ -204,10 +204,12 @@ public struct RoomMessageRecord: Identifiable, Hashable, Sendable {
 public struct InboxPartition: Equatable, Sendable {
   public let protectedAlerts: [JSONValue]
   public let ordinaryDeliveries: [JSONValue]
+  public let entries: [InboxEntry]
 
   public init(protectedAlerts: [JSONValue] = [], ordinaryDeliveries: [JSONValue] = []) {
     self.protectedAlerts = protectedAlerts
     self.ordinaryDeliveries = ordinaryDeliveries
+    entries = InboxEntry.grouped(protectedAlerts + ordinaryDeliveries)
   }
 
   public var allItems: [JSONValue] {
@@ -215,7 +217,7 @@ public struct InboxPartition: Equatable, Sendable {
   }
 
   public var unreadProtectedCount: Int {
-    protectedAlerts.filter(Self.isUnread).count
+    totalUnreadCount - unreadOrdinaryCount
   }
 
   public var unreadOrdinaryCount: Int {
@@ -223,7 +225,7 @@ public struct InboxPartition: Equatable, Sendable {
   }
 
   public var totalUnreadCount: Int {
-    unreadProtectedCount + unreadOrdinaryCount
+    entries.filter(\.isUnread).count
   }
 
   public static func isRuntimeControl(_ message: JSONValue) -> Bool {

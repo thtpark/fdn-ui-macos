@@ -18,7 +18,7 @@ private actor InboxDeliveryFixtureCLI: AgentCLI {
 
   let preview = PreviewCLI()
   private var inboxMessages: [String: JSONValue]
-  private let orderedIDs: [String]
+  private var orderedIDs: [String]
   private var observers: [UUID: AsyncThrowingStream<ObservationEvent, any Error>.Continuation] = [:]
   private var subscriptions: [ReadQuery] = []
   private var history: [JSONValue] = []
@@ -172,6 +172,12 @@ private actor InboxDeliveryFixtureCLI: AgentCLI {
 
   func message(_ id: String) -> JSONValue? {
     inboxMessages[id]
+  }
+
+  func appendNotice(_ message: JSONValue) {
+    guard let id = message.id else { return }
+    orderedIDs.append(id)
+    inboxMessages[id] = message
   }
 
   func seedReportAndAlerts() {
@@ -405,26 +411,60 @@ final class MessengerTests: XCTestCase {
     await app.connect()
     await app.load(ReadQuery(.rooms))
     await app.load(app.inboxQuery)
-    let items = app.inboxPartition().allItems
     let lanes = MessageLane.grouped(
-      rooms: app.rooms(), deliveries: items, actorID: app.actor?.id,
+      rooms: app.rooms(), entries: app.inboxPartition().entries, actorID: app.actor?.id,
       captured: app.resource(app.inboxQuery).capturedAt)
     XCTAssertEqual(lanes.count, 4)
     let atlas = try XCTUnwrap(lanes.first { $0.peer == PreviewIDs.atlas })
     let ember = try XCTUnwrap(lanes.first { $0.peer == PreviewIDs.ember })
     XCTAssertEqual(atlas.room?.id, PreviewIDs.atlasRoom)
-    XCTAssertEqual(atlas.deliveries.compactMap(\.id), [
+    XCTAssertEqual(atlas.entries.flatMap(\.records).compactMap(\.id), [
       InboxDeliveryFixtureCLI.serviceSessionAlertID, InboxDeliveryFixtureCLI.aiRequestID,
     ])
     XCTAssertEqual(atlas.attentionIDs.count, 2)
     XCTAssertFalse(ember.needsAttention)
     XCTAssertNil(ember.room)
     XCTAssertEqual(ember.unread, 2)
-    XCTAssertTrue(InboxPartition.isProtectedAlert(atlas.deliveries[0]))
-    XCTAssertTrue(InboxPartition.isOperationalRequest(atlas.deliveries[1]))
+    XCTAssertTrue(InboxPartition.isProtectedAlert(atlas.entries[0].latest))
+    XCTAssertTrue(InboxPartition.isOperationalRequest(atlas.entries[1].latest))
     XCTAssertEqual(lanes.map(\.unread).reduce(0, +), app.totalUnreadMessages())
     let mutations = await fixture.recordedMutations
     XCTAssertTrue(mutations.isEmpty)
+    await app.shutdown()
+  }
+
+  func testHealthGroupReadOnlyAcknowledgesTheSelectedOriginalsOnce() async throws {
+    let fixture = InboxDeliveryFixtureCLI()
+    let opening = healthFixture(1)
+    let update = healthFixture(1, transition: "work-prerequisite")
+    await fixture.appendNotice(opening)
+    await fixture.appendNotice(update)
+    let (app, dir) = makeModel(client: fixture)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    await app.connect()
+    await app.load(app.inboxQuery)
+    let inbox = app.inboxPartition()
+    let selected = try XCTUnwrap(inbox.entries.first { $0.health != nil })
+    let other = try XCTUnwrap(inbox.entries.first { $0.health == nil })
+    XCTAssertEqual(inbox.totalUnreadCount, 5)
+    app.markHealthAlertsRead(other)
+    app.sceneForeground = false
+    app.markHealthAlertsRead(selected)
+    let before = await fixture.recordedMutations
+    XCTAssertTrue(before.isEmpty)
+    app.sceneForeground = true
+    await fixture.appendNotice(healthFixture(2))
+    await app.load(app.inboxQuery, reset: true)
+    app.markHealthAlertsRead(selected)
+    app.markHealthAlertsRead(selected)
+    for _ in 0..<100 where app.hasActiveBackgroundWork {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let mutations = await fixture.recordedMutations.map(\.mutation)
+    XCTAssertEqual(mutations.count, 2)
+    XCTAssertTrue(mutations.allSatisfy { $0.kind == .messageRead })
+    XCTAssertEqual(Set(mutations.map(\.target)), Set([opening, update].compactMap(\.id)))
+    XCTAssertEqual(app.inboxPartition().totalUnreadCount, 5)
     await app.shutdown()
   }
 
