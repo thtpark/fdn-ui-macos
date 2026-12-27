@@ -183,6 +183,78 @@ final class AdministrationViewTests: XCTestCase {
     }
   }
 
+  func testProtectedCodexAssistanceFocusesTerminalAndForwardsMenuKeys() async throws {
+    let executable = directory.appendingPathComponent("fixture-cli")
+    let script = #"""
+      #!/bin/sh
+      set -eu
+      dir=$(dirname "$0")
+      case " $* " in
+        *" assistance open grant_fixture --ttl 300 --provider codex "*)
+          test -t 0 && test -t 1 || exit 9
+          stty -echo
+          : > "$dir/ready"
+          IFS= read -r selection
+          test "$selection" = 2 || exit 10
+          : > "$dir/accepted"
+          ;;
+        *" assistance status op_fixture_signin "*)
+          test -e "$dir/accepted" || exit 11
+          printf '%s\n' '{"ok":true,"data":{"id":"session_fixture","grant_id":"grant_fixture","state":"closed"},"warnings":[]}'
+          ;;
+        *) exit 12 ;;
+      esac
+      """#
+    try Data(script.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+    let session = ProtectedTerminalSession()
+    let invocation = try ProtectedInvocation(
+      settings: .init(executable: executable.path),
+      mutation: Mutation(
+        .assistanceOpen, target: "grant_fixture",
+        body: .object([
+          "provider": .string("codex"), "mode": .string("tmux"), "purpose": .string("authentication"),
+        ])), operationID: "op_fixture_signin")
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 900, height: 440), styleMask: [.titled, .closable],
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: ScrollView { ProtectedSessionContent(session: session) })
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    let task = Task { try await session.run(invocation) }
+    defer {
+      task.cancel()
+      session.cancel()
+      window.close()
+    }
+    let ready = directory.appendingPathComponent("ready").path
+    for _ in 0..<200 {
+      if FileManager.default.fileExists(atPath: ready), window.firstResponder === session.terminal {
+        break
+      }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    guard window.firstResponder === session.terminal, FileManager.default.fileExists(atPath: ready)
+    else { return XCTFail("The protected assistance terminal did not receive focus and start.") }
+    for (text, code) in [("2", UInt16(19)), ("\r", UInt16(36))] {
+      let event = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, characters: text,
+          charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+      window.firstResponder?.keyDown(with: event)
+    }
+    for _ in 0..<200 {
+      if !session.running { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    guard !session.running else { return XCTFail("The fixture did not receive the menu choice.") }
+    let result = try await task.value
+    XCTAssertEqual(result.data["state"]?.string, "closed")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("accepted").path))
+  }
+
   func testProtectedCLIActuallyRunsWithPTYWithoutSavingTranscript() async throws {
     let executable = directory.appendingPathComponent("fixture-cli")
     let script = """
