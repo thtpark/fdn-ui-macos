@@ -406,7 +406,8 @@ private struct LatestOccurrenceResult: View {
           TaskStateLabel(status: status).font(.caption)
         }
         Spacer()
-        Button("Open task") { model.openReference(occurrence.child) }.buttonStyle(.link)
+        Button("Open task") { model.openReference(occurrence.child) }
+          .occurrenceLinkButtonStyle()
       }
       HStack {
         Text(occurrence.period).font(.caption).foregroundStyle(.secondary)
@@ -427,7 +428,7 @@ private struct LatestOccurrenceResult: View {
               result.messages.count == 1 ? "Open message" : "Open message \(index + 1)",
               systemImage: "envelope")
           }
-          .buttonStyle(.link)
+          .occurrenceLinkButtonStyle()
           .help("Only the sender and recipient can open this message.")
         }
       }
@@ -435,6 +436,17 @@ private struct LatestOccurrenceResult: View {
     .task(id: query) { await model.load(query) }
     .onAppear { model.retainObservation(query) }
     .onDisappear { model.releaseObservation(query) }
+  }
+}
+
+extension View {
+  @ViewBuilder
+  fileprivate func occurrenceLinkButtonStyle() -> some View {
+    #if os(macOS)
+      buttonStyle(.link)
+    #else
+      buttonStyle(.borderless)
+    #endif
   }
 }
 
