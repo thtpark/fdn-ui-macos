@@ -111,13 +111,23 @@ unchanged verified prior mode; newer/manual intent and independent work/report/
 session fences win. No app installs policies, changes privileges or force-clears
 work. Native deployment and physical/production qualification remain separate.
 
-## Authenticated model choices
+## Model choices
 
-Provider/model editors offer only fresh authenticated choices reported by the
-selected agent computer. Unverified credentials, signed-out providers, missing
-catalogs and stale reports never become model options. Separate Founder devices
-retain their own catalogs; a choice pins the actual computer/key generation.
-The model field is a picker, not an arbitrary model-ID textbox.
+Open **Agents → Model & sign-in → Set provider & model defaults** on the
+selected agent. The picker reads fresh reports from that computer. Separate
+Founder devices retain their own catalogs.
+
+Codex can report a saved login without verifying access to a model. Founder
+can select **Codex (saved login, unverified)** and explicitly confirm its use.
+Future requests may incur API charges. This choice stays separate from the
+authenticated options available to the agent.
+
+With a 0.3.88 worker, Founder can set this agent default using **Let this
+provider choose**. The app rechecks the sole computer's saved login and
+generation before submitting the existing provider-only preference. This
+older command has no server-side catalog binding. Workers that publish model
+suggestions also offer a model picker and task-specific selection. These
+writes pin the computer and generation and require a current server report.
 
 Founder or the agent itself may change its preferred defaults, including an
 earlier Founder choice. **Ask agent to choose a model** sends an ordinary private

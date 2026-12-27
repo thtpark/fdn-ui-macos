@@ -7,9 +7,17 @@ import XCTest
 final class AuthenticatedModelOptionsTests: XCTestCase {
   private func report(
     auth: String = "authenticated", stale: Bool = false,
-    generation: Int64 = 2, received: Int64 = 1000
+    generation: Int64 = 2, received: Int64 = 1000,
+    codexAuth: String = "credentials-present-unverified", suggestions: [String]? = nil,
+    codexProblem: Bool = false
   ) -> JSONValue {
-    .object([
+    var codex: [String: JSONValue] = [
+      "provider": .string("codex"), "authentication": .string(codexAuth),
+      "observed_at": .integer(11000), "models": .array([]),
+    ]
+    if let suggestions { codex["suggested_models"] = .array(suggestions.map(JSONValue.string)) }
+    if codexProblem { codex["model_problem"] = .string("unavailable") }
+    return .object([
       "agent_id": .string("agent_target"), "server_observed_at": .integer(1020),
       "computers": .array([
         .object([
@@ -25,16 +33,99 @@ final class AuthenticatedModelOptionsTests: XCTestCase {
                 "models": .array(
                   auth == "authenticated" ? [.string("model-a"), .string("model-b")] : []),
               ]),
-              .object([
-                "provider": .string("codex"),
-                "authentication": .string("credentials-present-unverified"),
-                "observed_at": .integer(11000), "models": .array([]),
-              ]),
+              .object(codex),
             ]),
           ]),
         ])
       ]),
     ])
+  }
+
+  func testSavedCodexOnOlderWorkerAllowsOnlyFounderProviderDefault() throws {
+    let id = "agent_target"
+    let options = try AuthenticatedModelOptions(report(), agentID: id, requestStartedUptime: 100)
+    let choice = try XCTUnwrap(
+      options.savedCodex(on: id, target: id, founder: true, editor: .preferences, uptime: 101))
+    XCTAssertEqual(choice.models, [])
+    XCTAssertNil(try choice.binding(model: ""))
+    XCTAssertThrowsError(try choice.binding(model: "unreported"))
+    XCTAssertNil(
+      options.savedCodex(on: id, target: id, founder: false, editor: .preferences, uptime: 101))
+    XCTAssertNil(
+      options.savedCodex(on: id, target: id, founder: true, editor: .taskProvider, uptime: 101))
+    XCTAssertNil(
+      options.savedCodex(on: id, target: id, founder: true, editor: .taskAssign, uptime: 101))
+    let request = EditorRequest(
+      .preferences, target: id,
+      basis: .object([
+        "id": .string(id), "preferences": .object(["revision": .integer(6)]),
+      ]))
+    var draft = EditorDraft(request: request, actorID: "agent_founder")
+    draft.provider = "copilot"
+    draft.model = "model-b"
+    draft.selectProvider("codex")
+    draft.reason = "Use the saved Codex login for future requests."
+    draft.catalogBinding = try choice.binding(model: draft.model)
+    let write = try draft.mutation(for: request)
+    XCTAssertEqual(write.revision, 6)
+    XCTAssertEqual(write.body["provider"]?.string, "codex")
+    XCTAssertEqual(write.body["model"]?.string, "")
+    XCTAssertNil(write.body["catalog"])
+  }
+
+  func testSavedCodexSuggestionsAreSeparateAndRequireAnExplicitBinding() throws {
+    let id = "agent_target"
+    let options = try AuthenticatedModelOptions(
+      report(suggestions: ["model-c", "model-d"]), agentID: id, requestStartedUptime: 100)
+    XCTAssertEqual(options.providers(on: id, uptime: 100).map(\.id), ["copilot"])
+    XCTAssertThrowsError(
+      try options.binding(for: id, provider: "codex", model: "model-c", uptime: 100))
+    for editor in [EditorKind.preferences, .taskAssign, .taskProvider] {
+      let choice = try XCTUnwrap(
+        options.savedCodex(on: id, target: id, founder: true, editor: editor, uptime: 101))
+      XCTAssertEqual(choice.models, ["model-c", "model-d"])
+      for model in ["", "model-c"] {
+        let binding = try XCTUnwrap(choice.binding(model: model))
+        XCTAssertEqual(binding["binding_id"]?.string, id)
+        XCTAssertEqual(binding["generation"]?.integer, 2)
+        XCTAssertEqual(binding["allow_unverified_codex"]?.boolean, true)
+      }
+      XCTAssertThrowsError(try choice.binding(model: "model-a"))
+      XCTAssertNil(
+        options.savedCodex(on: id, target: id, founder: false, editor: editor, uptime: 101))
+      XCTAssertNil(
+        options.savedCodex(on: id, target: id, founder: true, editor: editor, uptime: 171))
+      XCTAssertNil(
+        options.savedCodex(on: id, target: id, founder: true, editor: editor, uptime: 99))
+      XCTAssertNil(
+        options.savedCodex(on: id, target: "another", founder: true, editor: editor, uptime: 101))
+      XCTAssertNil(
+        options.savedCodex(on: "another", target: id, founder: true, editor: editor, uptime: 101))
+    }
+  }
+
+  func testCodexSuggestionsRejectContradictionsAndExpiredReports() throws {
+    let id = "agent_target"
+    for invalid in [
+      report(codexAuth: "login-required", suggestions: ["model-c"]),
+      report(codexAuth: "authenticated", suggestions: ["model-c"]),
+      report(suggestions: ["model-c"], codexProblem: true),
+      report(suggestions: ["model-c", "model-c"]), report(suggestions: ["bad model"]),
+      report(suggestions: ["sk-fixture"]), report(suggestions: ["https://example.invalid"]),
+      report(suggestions: ["model-c\n"]), report(suggestions: []),
+    ] {
+      XCTAssertThrowsError(
+        try AuthenticatedModelOptions(invalid, agentID: id, requestStartedUptime: 100))
+    }
+    for value in [
+      report(stale: true), report(received: 900), report(received: 1021),
+      report(codexAuth: "login-required"), report(codexAuth: "credentials-rejected"),
+      report(codexAuth: "unknown"), report(codexProblem: true),
+    ] {
+      let options = try AuthenticatedModelOptions(value, agentID: id, requestStartedUptime: 100)
+      XCTAssertNil(
+        options.savedCodex(on: id, target: id, founder: true, editor: .preferences, uptime: 100))
+    }
   }
 
   func testOnlyAuthenticatedModelOptionsOnTheSelectedComputerAreOffered() throws {
