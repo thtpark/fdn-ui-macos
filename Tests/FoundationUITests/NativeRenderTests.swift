@@ -1144,4 +1144,389 @@ final class NativeRenderTests: XCTestCase {
     XCTAssertFalse(
       deniedText.contains("Flag field tests that need independent review"), deniedText)
   }
+
+  func testLatestOccurrenceResultRetainsMacLinksNavigatesOnClickAndEnforcesAccess()
+    async throws
+  {
+    _ = NSApplication.shared
+    let parentID = "task_99000000000000000000000000000001"
+    let childID = "task_99000000000000000000000000000002"
+    let allowedMessageID = "message_99000000000000000000000000000001"
+    let deniedMessageID = "message_99000000000000000000000000000002"
+    let transport = LatestOccurrenceFixtureCLI(
+      parentID: parentID, childID: childID, allowedMessageID: allowedMessageID,
+      deniedMessageID: deniedMessageID)
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "LatestOccurrenceRender-\(UUID().uuidString)")
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: root), client: transport)
+    addTeardownBlock {
+      _ = await model.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+
+    await model.connect()
+    model.section = .tasks
+    model.selectedTaskID = parentID
+    await model.load(ReadQuery(.task, id: parentID))
+    await model.load(ReadQuery(.taskRecurrence, id: parentID))
+    await model.load(ReadQuery(.taskOccurrences, id: parentID, limit: 10))
+    await model.load(ReadQuery(.discussion, id: parentID))
+    await model.load(ReadQuery(.runs, id: parentID))
+
+    let frame = NSRect(x: 0, y: 0, width: 1000, height: 1800)
+    let window = labelTestWindow(frame: frame, highResolution: false)
+    let host = NSHostingView(
+      rootView: TaskDetailContent(
+        model: model, id: parentID, activityFilter: .constant(.all), actionsEnabled: false
+      )
+      .entityLinks(model: model) { model.openReference($0) }
+      .background(Color.workspaceCanvas)
+      .environment(\.colorScheme, .light)
+      .environment(\.displayScale, window.backingScaleFactor))
+    window.appearance = NSAppearance(named: .aqua)
+    host.appearance = NSAppearance(named: .aqua)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.frame = frame
+    host.layoutSubtreeIfNeeded()
+    for _ in 0..<40 {
+      if await transport.count(ReadQuery(.task, id: childID)) > 0 { break }
+      try await Task.sleep(for: .milliseconds(25))
+      host.layoutSubtreeIfNeeded()
+    }
+    try await Task.sleep(for: .milliseconds(150))
+    host.layoutSubtreeIfNeeded()
+
+    // Rendering LatestOccurrenceResult loads the child task but never eagerly reads private messages.
+    let childReads = await transport.count(ReadQuery(.task, id: childID))
+    let allowedReadsBeforeClick = await transport.count(ReadQuery(.message, id: allowedMessageID))
+    let deniedReadsBeforeClick = await transport.count(ReadQuery(.message, id: deniedMessageID))
+    let mutationsBeforeClick = await transport.mutations()
+    XCTAssertEqual(childReads, 1)
+    XCTAssertEqual(allowedReadsBeforeClick, 0)
+    XCTAssertEqual(deniedReadsBeforeClick, 0)
+    XCTAssertEqual(mutationsBeforeClick, 0)
+    XCTAssertTrue(model.proposals.isEmpty)
+
+    let bitmap = try save(host, name: "task-latest-occurrence-links")
+    let observations = try fastRecognizedObservations(in: bitmap)
+    let renderedText = observations.map(\.text).joined(separator: " ")
+    for expected in [
+      "Latest occurrence", "Open task", "Delivered dated private report",
+      "Open message 1", "Open message 2",
+    ] {
+      XCTAssertTrue(
+        renderedText.contains(expected), "Missing '\(expected)' in: \(renderedText)")
+    }
+
+    let openTaskBox = try XCTUnwrap(
+      findObservationBox("Open task", in: observations),
+      "Could not locate 'Open task' in: \(observations.map(\.text))")
+    let openMessage1Box = try XCTUnwrap(
+      findObservationBox("Open message 1", in: observations),
+      "Could not locate 'Open message 1' in: \(observations.map(\.text))")
+    let openMessage2Box = try XCTUnwrap(
+      findObservationBox("Open message 2", in: observations),
+      "Could not locate 'Open message 2' in: \(observations.map(\.text))")
+
+    // Verify retained macOS .buttonStyle(.link) blue link appearance on all LatestOccurrenceResult controls.
+    for (label, box) in [
+      ("Open task", openTaskBox),
+      ("Open message 1", openMessage1Box),
+      ("Open message 2", openMessage2Box),
+    ] {
+      let bluePixels = countLinkBluePixels(in: bitmap, visionBox: box)
+      XCTAssertGreaterThan(
+        bluePixels, 10, "\(label) should retain macOS link-blue glyph styling.")
+    }
+
+    let recurrenceStatus = try XCTUnwrap(
+      model.resource(ReadQuery(.taskRecurrence, id: parentID)).value)
+    let occurrence = try XCTUnwrap(
+      LatestTaskOccurrence(parentID: parentID, status: recurrenceStatus))
+    let childTask = model.resource(ReadQuery(.task, id: childID)).value
+    let occurrenceResult = try XCTUnwrap(occurrence.result(from: childTask))
+    XCTAssertEqual(occurrence.child.id, childID)
+    XCTAssertEqual(
+      occurrenceResult.messages.map(\.id), [allowedMessageID, deniedMessageID])
+
+    // "Open task" action routes to exact child task without reading private messages.
+    model.openReference(occurrence.child)
+    XCTAssertEqual(model.section, .tasks)
+    XCTAssertEqual(model.selectedTaskID, childID)
+    XCTAssertEqual(model.taskTab, "Overview")
+    let allowedAfterTaskClick = await transport.count(ReadQuery(.message, id: allowedMessageID))
+    let deniedAfterTaskClick = await transport.count(ReadQuery(.message, id: deniedMessageID))
+    XCTAssertEqual(allowedAfterTaskClick, 0)
+    XCTAssertEqual(deniedAfterTaskClick, 0)
+
+    // "Open message 1" action routes to exact message reference and loads only when opened.
+    let allowedRef = occurrenceResult.messages[0]
+    model.openReference(allowedRef)
+    XCTAssertEqual(model.section, .reference)
+    XCTAssertEqual(model.selectedReference, allowedRef)
+    await model.load(allowedRef.query)
+    let allowedAfterOpen = await transport.count(ReadQuery(.message, id: allowedMessageID))
+    let deniedAfterFirstMessage = await transport.count(ReadQuery(.message, id: deniedMessageID))
+    XCTAssertEqual(allowedAfterOpen, 1)
+    XCTAssertEqual(deniedAfterFirstMessage, 0)
+    let allowedRendered = try await renderFastText(
+      EntityRecordContent(model: model, reference: allowedRef)
+        .entityLinks(model: model) { model.openReference($0) },
+      name: "occurrence-message-authorized", width: 900, height: 420)
+    XCTAssertTrue(allowedRendered.contains("Authorized daily report body"), allowedRendered)
+
+    // "Open message 2" action hits explicit sender/recipient permission boundary for non-parties.
+    let deniedRef = occurrenceResult.messages[1]
+    model.openReference(deniedRef)
+    XCTAssertEqual(model.section, .reference)
+    XCTAssertEqual(model.selectedReference, deniedRef)
+    await model.load(deniedRef.query)
+    let deniedAfterOpen = await transport.count(ReadQuery(.message, id: deniedMessageID))
+    XCTAssertEqual(deniedAfterOpen, 1)
+    let deniedRendered = try await renderFastText(
+      EntityRecordContent(model: model, reference: deniedRef)
+        .entityLinks(model: model) { model.openReference($0) },
+      name: "occurrence-message-denied", width: 900, height: 320)
+    XCTAssertTrue(
+      deniedRendered.contains("Only the sender and recipient can read this message"),
+      deniedRendered)
+    XCTAssertTrue(deniedRendered.contains("Retry lookup"), deniedRendered)
+    XCTAssertFalse(deniedRendered.contains("Restricted private message"), deniedRendered)
+
+    // Single message reference uses singular "Open message" label and retains macOS link styling.
+    await transport.setSingleMessageMode(true)
+    await model.load(ReadQuery(.task, id: childID), fresh: true)
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(120))
+    host.layoutSubtreeIfNeeded()
+    let singleBitmap = try save(host, name: "task-latest-occurrence-single-link")
+    let singleObservations = try fastRecognizedObservations(in: singleBitmap)
+    let singleMessageBox = try XCTUnwrap(
+      findObservationBox("Open message", in: singleObservations),
+      "Could not locate singular 'Open message' in: \(singleObservations.map(\.text))")
+    XCTAssertNil(findObservationBox("Open message 1", in: singleObservations))
+    let singleBluePixels = countLinkBluePixels(in: singleBitmap, visionBox: singleMessageBox)
+    XCTAssertGreaterThan(
+      singleBluePixels, 10, "Open message should retain macOS link-blue glyph styling.")
+  }
+
+  private struct RecognizedBox {
+    let text: String
+    let boundingBox: CGRect
+  }
+
+  private func fastRecognizedObservations(in bitmap: NSBitmapImageRep) throws -> [RecognizedBox] {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .fast
+    request.recognitionLanguages = ["en-US"]
+    request.usesLanguageCorrection = false
+    try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage), options: [:]).perform([request])
+    return (request.results ?? []).compactMap { observation in
+      guard let candidate = observation.topCandidates(1).first else { return nil }
+      return RecognizedBox(text: candidate.string, boundingBox: observation.boundingBox)
+    }
+  }
+
+  private func findObservationBox(
+    _ target: String, in observations: [RecognizedBox]
+  ) -> CGRect? {
+    if let exact = observations.first(where: {
+      $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == target
+    }) {
+      return exact.boundingBox
+    }
+    return observations.first(where: { $0.text.contains(target) })?.boundingBox
+  }
+
+  private func renderFastText<Content: View>(
+    _ content: Content, name: String, width: CGFloat, height: CGFloat
+  ) async throws -> String {
+    let frame = NSRect(x: 0, y: 0, width: width, height: height)
+    let window = labelTestWindow(frame: frame, highResolution: false)
+    let host = NSHostingView(
+      rootView: content.background(Color.workspaceCanvas).environment(\.colorScheme, .light)
+        .environment(\.displayScale, window.backingScaleFactor))
+    window.appearance = NSAppearance(named: .aqua)
+    host.appearance = NSAppearance(named: .aqua)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.frame = frame
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(120))
+    host.layoutSubtreeIfNeeded()
+    let bitmap = try save(host, name: name)
+    return try fastRecognizedObservations(in: bitmap).map(\.text).joined(separator: " ")
+  }
+
+  private func countLinkBluePixels(
+    in bitmap: NSBitmapImageRep, visionBox: CGRect
+  ) -> Int {
+    // Vision boundingBox uses bottom-left origin; NSBitmapImageRep.colorAt(x:y:) uses top-left origin.
+    let minX = max(0, Int(floor(visionBox.minX * Double(bitmap.pixelsWide))) - 4)
+    let maxX = min(bitmap.pixelsWide - 1, Int(ceil(visionBox.maxX * Double(bitmap.pixelsWide))) + 4)
+    let minY = max(0, Int(floor((1.0 - visionBox.maxY) * Double(bitmap.pixelsHigh))) - 4)
+    let maxY = min(
+      bitmap.pixelsHigh - 1, Int(ceil((1.0 - visionBox.minY) * Double(bitmap.pixelsHigh))) + 4)
+    guard minX <= maxX, minY <= maxY else { return 0 }
+    var bluePixels = 0
+    for x in minX...maxX {
+      for y in minY...maxY {
+        if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+          color.blueComponent > 0.55,
+          color.blueComponent - color.redComponent > 0.18
+        {
+          bluePixels += 1
+        }
+      }
+    }
+    return bluePixels
+  }
+}
+
+private actor LatestOccurrenceFixtureCLI: AgentCLI {
+  let parentID: String
+  let childID: String
+  let allowedMessageID: String
+  let deniedMessageID: String
+  private let preview = PreviewCLI(founder: true)
+  private var counts: [ReadQuery: Int] = [:]
+  private var mutationCalls = 0
+  private var singleMessageMode = false
+
+  init(
+    parentID: String, childID: String, allowedMessageID: String, deniedMessageID: String
+  ) {
+    self.parentID = parentID
+    self.childID = childID
+    self.allowedMessageID = allowedMessageID
+    self.deniedMessageID = deniedMessageID
+  }
+
+  func count(_ query: ReadQuery) -> Int { counts[query, default: 0] }
+  func mutations() -> Int { mutationCalls }
+  func setSingleMessageMode(_ enabled: Bool) { singleMessageMode = enabled }
+
+  func query(_ query: ReadQuery) async throws -> CLIResponse {
+    counts[query, default: 0] += 1
+    let occurrence: JSONValue = .object([
+      "id": .string("occurrence_20261226"),
+      "status": .string("generated"),
+      "period_key": .string("daily:2026-12-26"),
+      "parent_id": .string(parentID),
+      "child_task_id": .string(childID),
+      "generated_at": .integer(1_798_297_200),
+    ])
+    if query == ReadQuery(.task, id: parentID) {
+      return CLIResponse(
+        data: .object([
+          "id": .string(parentID),
+          "project_id": .string(PreviewIDs.project),
+          "title": .string("Daily operations check"),
+          "description": .string("Recurring operations check."),
+          "acceptance_criteria": .string("Deliver one concise report."),
+          "status": .string("todo"),
+          "repetitive": .bool(true),
+          "assignee_id": .string(PreviewIDs.atlas),
+          "priority": .integer(2),
+          "importance": .integer(2),
+          "revision": .integer(1),
+          "spec_generation": .integer(1),
+          "result_generation": .integer(0),
+        ]),
+        operationID: nil, warnings: [])
+    }
+    if query == ReadQuery(.taskRecurrence, id: parentID) {
+      return CLIResponse(
+        data: .object([
+          "task_id": .string(parentID),
+          "rule": .object([
+            "cadence": .string("daily"),
+            "interval": .integer(1),
+            "timezone": .string("America/Los_Angeles"),
+            "hour": .integer(7),
+            "minute": .integer(0),
+            "missed_policy": .string("skip"),
+            "inherit_readiness": .bool(true),
+          ]),
+          "last_occurrence": occurrence,
+        ]),
+        operationID: nil, warnings: [])
+    }
+    if query == ReadQuery(.taskOccurrences, id: parentID, limit: 10) {
+      return CLIResponse(
+        data: .object(["items": .array([occurrence])]),
+        operationID: nil, warnings: [])
+    }
+    if query == ReadQuery(.discussion, id: parentID) {
+      return CLIResponse(
+        data: .object(["items": .array([])]),
+        operationID: nil, warnings: [])
+    }
+    if query == ReadQuery(.runs, id: parentID) {
+      return CLIResponse(data: .array([]), operationID: nil, warnings: [])
+    }
+    if query == ReadQuery(.task, id: childID) {
+      return CLIResponse(
+        data: .object([
+          "id": .string(childID),
+          "parent_id": .string(parentID),
+          "project_id": .string(PreviewIDs.project),
+          "occurrence_id": .string("occurrence_20261226"),
+          "occurrence_period_key": .string("daily:2026-12-26"),
+          "title": .string("Daily operations check (2026-12-26)"),
+          "status": .string("done"),
+          "result": .object([
+            "summary": .string("Delivered dated private report."),
+            "evidence": .array([
+              .string(
+                singleMessageMode
+                  ? "Report receipt: \(allowedMessageID)."
+                  : "Report receipt: \(allowedMessageID) and restricted \(deniedMessageID).")
+            ]),
+          ]),
+        ]),
+        operationID: nil, warnings: [])
+    }
+    if query == ReadQuery(.message, id: allowedMessageID) {
+      return CLIResponse(
+        data: .object([
+          "id": .string(allowedMessageID),
+          "sender_id": .string(PreviewIDs.atlas),
+          "recipient_id": .string(PreviewIDs.mira),
+          "kind": .string("direct"),
+          "subject": .string("Daily operations report"),
+          "body": .string("Authorized daily report body."),
+          "state": .string("pending"),
+          "created_at": .integer(1_798_297_260),
+        ]),
+        operationID: nil, warnings: [])
+    }
+    if query == ReadQuery(.message, id: deniedMessageID) {
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "Only the sender and recipient can read this message.")
+    }
+    return try await preview.query(query)
+  }
+
+  func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    mutationCalls += 1
+    return try await preview.mutate(mutation, operationID: operationID)
+  }
+
+  func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+    await preview.watch(since: since)
+  }
+
+  func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+    await preview.observations()
+  }
+
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {
+    try await preview.setSubscriptions(queries)
+  }
+
+  func close() async { await preview.close() }
 }
