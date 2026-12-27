@@ -12,8 +12,13 @@ public final class ResourceState {
   public var pageOrder: [ReadQuery] = []
   public var pageValues: [ReadQuery: JSONValue] = [:]
   public var newerAvailable = false
-  var pendingReload = false
-  var pendingReset = false
+  // A subscription snapshot can clear the visual spinner while a GET is still
+  // outstanding. Keep ownership of the shared read separate from UI state.
+  @ObservationIgnored var readTask: Task<Void, Never>?
+  @ObservationIgnored var readWaiters: Set<UUID> = []
+  @ObservationIgnored var readingMore = false
+  @ObservationIgnored var pendingReload = false
+  @ObservationIgnored var pendingReset = false
   public var items: [JSONValue] { value?.array ?? value?["items"]?.array ?? [] }
   public var nextCursor: String? { value?["next_cursor"]?.string.flatMap { $0.isEmpty ? nil : $0 } }
   public init() {}
@@ -52,6 +57,7 @@ public final class ResourceState {
           var pageItems = object["items"]?.array,
           let idx = pageItems.firstIndex(where: { $0.id == id })
         else { continue }
+        guard pageItems[idx] != item else { continue }
         pageItems[idx] = item
         object["items"] = .array(pageItems)
         pageValues[page] = .object(object)
@@ -63,6 +69,7 @@ public final class ResourceState {
       return
     }
     if var array = value?.array, let idx = array.firstIndex(where: { $0.id == id }) {
+      guard array[idx] != item else { return }
       array[idx] = item
       value = .array(array)
       capturedAt = Date()
@@ -70,6 +77,7 @@ public final class ResourceState {
       var array = object["items"]?.array,
       let idx = array.firstIndex(where: { $0.id == id })
     {
+      guard array[idx] != item else { return }
       array[idx] = item
       object["items"] = .array(array)
       value = .object(object)
@@ -79,19 +87,26 @@ public final class ResourceState {
 
   private func rebuildMergedPages(fallback: JSONValue) {
     var merged: [JSONValue] = []
+    // The first occurrence fixes the position. Later pages can update the
+    // record at that position. Records without an ID remain independent.
+    var positions: [String: Int] = [:]
     for page in pageOrder {
       for item in pageValues[page]?["items"]?.array ?? [] {
-        if let id = item.id, let index = merged.firstIndex(where: { $0.id == id }) {
-          merged[index] = item
-        } else {
-          merged.append(item)
+        if let id = item.id {
+          if let index = positions[id] {
+            merged[index] = item
+            continue
+          }
+          positions[id] = merged.count
         }
+        merged.append(item)
       }
     }
     var object = fallback.object ?? [:]
     object["items"] = .array(merged)
     if let last = pageOrder.last { object["next_cursor"] = pageValues[last]?["next_cursor"] }
-    self.value = .object(object)
+    let result = JSONValue.object(object)
+    if value != result { value = result }
   }
 
   public func resetPages() {

@@ -74,16 +74,22 @@ badges, live worker activity headers, reply-to message quotes, `@mention`
 targeting, verified inline image/video previews, file attachments and
 per-member read receipts.
 
-Look for private reports from agents under **Messages → Direct messages**.
-This section shows the newest pending deliveries separately from 1:1 chat
-rooms and service alerts. Select **Load older inbox messages** to search
-earlier pages. Browsing the sidebar leaves read receipts unchanged.
+Choose an agent in **Messages** to see their 1:1 room and private deliveries
+in one timeline. Use **Needs you** for requests and mentions, or **Unread**
+to catch up. **Reply privately** stays tied to the original delivery. A room
+reply uses the audience shown above the composer. Protected alerts keep their
+own controls. Select **Load older inbox messages** for earlier inbox pages.
+
+Browsing the sidebar leaves receipts unchanged. Displayed messages are
+acknowledged in the background. Drafts stay with their conversation while
+switching views in the same window and are cleared on disconnect. A pending
+bubble shows what is sending. Failed sends keep the draft for review.
 
 On a recurring task, **Recurring schedule & occurrences** shows the latest
 child task and its result. If the evidence references a private message,
 select **Open message** to request it as the connected sender or recipient.
 
-![Realtime Messages project room with pinned AI assistant, inline latency chart, reply quote, @mentions, file attachment, and active worker status](Assets/Screenshots/messages.png)
+To preview the current Messages and Sessions layouts with sample data, run the screenshot test described below.
 
 ## Per-agent diagnostics and Founder recovery
 
@@ -392,9 +398,10 @@ and wait for the protected terminal’s hidden input prompt. Enter the OpenAI
 API key there and press Return. To switch back, choose **Sign in...** or
 **Switch account / Re-sign in...** and select ChatGPT.
 
-For a worker, open **Sharing & protected help**, select the worker and
-**Codex**, then choose **Authorize & open sign-in terminal** or open an
-existing authorized terminal. A LAN worker may also offer **Install & sign
+For a worker, select the worker in **Sessions**, then choose **Sign-in**
+and **Codex**. If permission is missing, choose **Review new access** and
+confirm the terminal scope with **Authorize access**. Choose **Open protected
+terminal** to connect. A LAN worker may also offer **Install & sign
 in via SSH**. When the Codex chooser appears, press Return for ChatGPT or
 choose **2** for a key. Enter the key only after the hidden prompt appears.
 If the chooser is missing, check that the target has a version of Foundation
@@ -429,18 +436,21 @@ and installation journal; interrupted native stages still require inspection.
 This does not enable sshd forwarding, provide reverse/NAT bootstrap or change
 the worker's need to reach Foundation for normal runtime connections.
 
-Agent details and **Sessions & assistance** offer Founder **Request fresh
-sign-in** with provider, non-secret reason and optional project. The protected
-request lasts 15 minutes; queued/handled does not mean signed in. It starts no
-login/inference and changes no automation mode.
+Open **Sessions** (⌘8) and select an agent.
 
-In **Sessions & assistance**, Founder explicitly authorizes this requester's
-exact target/provider and terminal or VNC scope. Grants persist until revoked;
-**Open terminal** and **Open VNC** explicitly open five-minute connections under
-that grant without repeated target-human consent. VNC requires an actually
-advertised screen/configured application; whole-desktop fallback needs an
-explicit checkbox. A headless agent cannot use VNC. Founder can revoke grants
-and the requester can explicitly close its current session.
+- **Live** shows current sessions and available terminals or screens.
+  Viewing and requesting input control are separate actions.
+- **Sign-in** shows account verification and available models for the selected
+  provider. A saved login can still be unverified. **Request sign-in check**
+  sends a 15-minute request. It starts no inference and leaves automation
+  mode unchanged.
+- **Access** lets you review or revoke permissions. A persistent sign-in
+  permission authorizes a specific requester, target, provider scope and
+  connection type. Closing a session leaves that permission in place.
+
+After reviewing access, use **Open protected terminal** or **Open screen** for
+a five-minute connection. Screen connections require an advertised screen or
+configured application. Whole-desktop access requires explicit confirmation.
 
 Both clients stay in the app. A real PTY hosts `agent-cli`/tmux and SSH prompts.
 The VNC client uses bundled local noVNC, the existing SSH/mTLS relay and an
@@ -537,7 +547,7 @@ execution or successful installation. Follow each recipient's thread for results
   confirmation to Discard, Keep draft & close, or Keep editing. Unresolved
   dispatched-operation evidence is never discarded with a text draft.
 - Light/dark appearance, scrollable/resizable navigation, keyboard Go shortcuts
-  (Command-1 through Command-7), and native text inputs.
+  (Command-1 through Command-8), and native text inputs.
 
 Human publishing requires fresh authoritative manual mode. Founder pause is
 the explicit exception needed to enter manual mode. Current project scope,

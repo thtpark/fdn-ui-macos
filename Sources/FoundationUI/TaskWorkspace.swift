@@ -26,12 +26,29 @@ struct TaskWorkspace: View {
       .tasks, project: model.taskFilters.project, assignee: model.actor?.id ?? "",
       archived: model.taskFilters.archived)
   }
-  private var activeListQuery: ReadQuery {
+  private var listQueries: [ReadQuery] {
     switch resolvedMode {
-    case .focus: assignedQuery
-    case .board: boardQuery
-    case .list: listQuery
+    case .focus: [awaitingQuery, assignedQuery, ReadQuery(.mentions), summaryQuery]
+    case .board: [boardQuery, summaryQuery]
+    case .list: [listQuery, summaryQuery]
     }
+  }
+
+  private struct ReadPlan: Equatable {
+    let section: WorkspaceSection?
+    let task: ReadQuery?
+    let activity: [ReadQuery]
+    let lists: [ReadQuery]
+
+    var observed: [ReadQuery] { [task].compactMap { $0 } + activity + lists }
+  }
+
+  private var readPlan: ReadPlan {
+    let task = model.selectedTaskID.map { ReadQuery(.task, id: $0) }
+    return ReadPlan(
+      section: model.section, task: task,
+      activity: task.map { TaskActivityFilter(tab: model.taskTab).queries(taskID: $0.id) } ?? [],
+      lists: listQueries)
   }
 
   private var currentSummary: TaskSummaryRecord {
@@ -55,6 +72,7 @@ struct TaskWorkspace: View {
   }
 
   var body: some View {
+    let plan = readPlan
     VStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 12) {
         HStack(spacing: 12) {
@@ -148,46 +166,26 @@ struct TaskWorkspace: View {
         listContent
       }
     }
-    .task(id: [
-      resolvedMode.rawValue, activeListQuery.project, activeListQuery.assignee,
-      activeListQuery.status, String(activeListQuery.archived), model.selectedTaskID ?? "",
-    ]) {
-      await loadActiveQueries()
+    // One owner for subscriptions. A selection doesn't restart list reads,
+    // and a filter change doesn't delay or refetch the selected task.
+    .onChange(of: plan, initial: true) { _, current in
+      guard current.section == .tasks || current.section == .overview else { return }
+      model.activeQueries = current.observed
     }
-    .onChange(of: model.selectedTaskID) { _, value in
-      if value == nil {
-        Task { await loadActiveQueries() }
+    .task(id: plan.task) {
+      if let task = plan.task { await model.load(task) }
+    }
+    .task(id: plan.activity) {
+      for query in plan.activity {
+        guard !Task.isCancelled else { return }
+        await model.load(query)
       }
     }
-  }
-
-  private func loadActiveQueries() async {
-    var queries: [ReadQuery] = [summaryQuery]
-    switch resolvedMode {
-    case .focus:
-      queries += [awaitingQuery, assignedQuery, ReadQuery(.mentions)]
-    case .board:
-      queries.append(boardQuery)
-    case .list:
-      queries.append(listQuery)
-    }
-    if let id = model.selectedTaskID {
-      let activityFilter: TaskActivityFilter =
-        switch model.taskTab {
-        case "Comments": .comments
-        case "Worklogs": .worklogs
-        case "Runs & result": .runs
-        default: .all
-        }
-      let historyQueries = model.taskTab == "History" ? [ReadQuery(.taskHistory, id: id)] : []
-      queries += [ReadQuery(.task, id: id)] + activityFilter.queries(taskID: id) + historyQueries
-    }
-    var seen = Set<ReadQuery>()
-    let unique = queries.filter { seen.insert($0).inserted }
-    model.activeQueries = unique
-    for q in unique {
-      if Task.isCancelled { return }
-      await model.load(q)
+    .task(id: plan.lists) {
+      for query in plan.lists {
+        guard !Task.isCancelled else { return }
+        await model.load(query)
+      }
     }
   }
 
@@ -374,7 +372,7 @@ struct TaskWorkspace: View {
           Label("Close issue", systemImage: "xmark")
         }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Close issue")
       }.padding(.horizontal, 20).padding(.vertical, 8)
-      TaskDetailView(model: model, id: id, listQuery: activeListQuery)
+      TaskDetailView(model: model, id: id)
     }.frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
   }
 }
@@ -438,21 +436,23 @@ private struct TaskResultsPane: View {
   }
 }
 
+private extension TaskActivityFilter {
+  init(tab: String) {
+    switch tab {
+    case "Comments": self = .comments
+    case "Worklogs": self = .worklogs
+    case "Runs & result": self = .runs
+    default: self = .all
+    }
+  }
+}
+
 struct TaskDetailView: View {
   let model: AppModel
   let id: String
-  let listQuery: ReadQuery
-  private var query: ReadQuery { ReadQuery(.task, id: id) }
   private var activity: Binding<TaskActivityFilter> {
     Binding(
-      get: {
-        switch model.taskTab {
-        case "Comments": .comments
-        case "Worklogs": .worklogs
-        case "Runs & result": .runs
-        default: .all
-        }
-      },
+      get: { TaskActivityFilter(tab: model.taskTab) },
       set: {
         switch $0 {
         case .all: model.taskTab = "Activity"
@@ -464,18 +464,11 @@ struct TaskDetailView: View {
   }
 
   var body: some View {
-    let historyQueries = model.taskTab == "History" ? [ReadQuery(.taskHistory, id: id)] : []
-    let observed =
-      [listQuery, query] + activity.wrappedValue.queries(taskID: id) + historyQueries
     TaskDetailContent(
       model: model, id: id, activityFilter: activity, actionsEnabled: model.manualAvailable,
       showHistory: model.taskTab == "History", showTechnical: model.taskTab == "Technical"
     ) {
       NativeScrollMemory(model: model, key: "task:\(id):\(model.taskTab)")
     }.id(id)
-      .task(id: observed) {
-        model.activeQueries = observed
-        for resource in observed.dropFirst() { await model.load(resource) }
-      }
   }
 }

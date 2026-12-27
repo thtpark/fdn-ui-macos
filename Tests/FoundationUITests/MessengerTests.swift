@@ -398,6 +398,67 @@ final class MessengerTests: XCTestCase {
     return text
   }
 
+  func testContactRowsKeepDistinctDeliveryRoutesAndAttentionWithoutMarkingRead() async throws {
+    let fixture = InboxDeliveryFixtureCLI()
+    let (app, dir) = makeModel(client: fixture)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    await app.connect()
+    await app.load(ReadQuery(.rooms))
+    await app.load(app.inboxQuery)
+    let items = app.inboxPartition().allItems
+    let lanes = MessageLane.grouped(
+      rooms: app.rooms(), deliveries: items, actorID: app.actor?.id,
+      captured: app.resource(app.inboxQuery).capturedAt)
+    XCTAssertEqual(lanes.count, 4)
+    let atlas = try XCTUnwrap(lanes.first { $0.peer == PreviewIDs.atlas })
+    let ember = try XCTUnwrap(lanes.first { $0.peer == PreviewIDs.ember })
+    XCTAssertEqual(atlas.room?.id, PreviewIDs.atlasRoom)
+    XCTAssertEqual(atlas.deliveries.compactMap(\.id), [
+      InboxDeliveryFixtureCLI.serviceSessionAlertID, InboxDeliveryFixtureCLI.aiRequestID,
+    ])
+    XCTAssertEqual(atlas.attentionIDs.count, 2)
+    XCTAssertFalse(ember.needsAttention)
+    XCTAssertNil(ember.room)
+    XCTAssertEqual(ember.unread, 2)
+    XCTAssertTrue(InboxPartition.isProtectedAlert(atlas.deliveries[0]))
+    XCTAssertTrue(InboxPartition.isOperationalRequest(atlas.deliveries[1]))
+    XCTAssertEqual(lanes.map(\.unread).reduce(0, +), app.totalUnreadMessages())
+    let mutations = await fixture.recordedMutations
+    XCTAssertTrue(mutations.isEmpty)
+    await app.shutdown()
+  }
+
+  func testDraftsAndPendingSendsStayWithTheOriginalDestination() {
+    let state = MessageWorkspaceState()
+    let room = state.draft(for: PreviewIDs.atlasRoom)
+    let reply = state.draft(for: InboxDeliveryFixtureCLI.aiRequestID)
+    room.text = "Team update"
+    reply.text = "Private response"
+    room.beginSending()
+    XCTAssertEqual(room.pending, "Team update")
+    XCTAssertNil(reply.pending)
+    room.finishSending(error: "Offline")
+    XCTAssertEqual(state.draft(for: PreviewIDs.atlasRoom).text, "Team update")
+    XCTAssertEqual(room.error, "Offline")
+    room.beginSending()
+    room.finishSending()
+    XCTAssertTrue(room.text.isEmpty)
+    XCTAssertNil(room.error)
+    XCTAssertEqual(reply.text, "Private response")
+    XCTAssertTrue(MessageWorkspaceState().draft(for: PreviewIDs.atlasRoom).text.isEmpty)
+  }
+
+  func testExpiredRequestsStopCountingAgainstNeedsYou() {
+    let item = JSONValue.object([
+      "kind": .string("request"), "state": .string("pending"), "response_requested": .bool(true),
+      "expires_at": .integer(107), "server_observed_at": .integer(100),
+    ])
+    let captured = Date(timeIntervalSince1970: 40_000)
+    XCTAssertTrue(MessageLane.needsResponse(item, captured: captured, now: captured))
+    XCTAssertFalse(MessageLane.needsResponse(
+      item, captured: captured, now: captured.addingTimeInterval(7)))
+  }
+
   func testDirectGroupAndProjectRoomsSendReplyAddMembersAndAcknowledgeRead() async throws {
     let (app, dir) = makeModel()
     defer { try? FileManager.default.removeItem(at: dir) }

@@ -7,19 +7,10 @@ import UniformTypeIdentifiers
 struct MessagesWorkspace: View {
   @Bindable var model: AppModel
   var showingAssistantInitially: Bool = false
-  @State private var search = ""
-  @State private var showAllDirect = false
+  @Bindable var state: MessageWorkspaceState
   @State private var showingNewRoom = false
   @State private var showingRoomSettings = false
-  @State private var composerText = ""
-  @State private var replyTarget: RoomMessageRecord?
-  @State private var attachedFiles: [FileAttachment] = []
-  @State private var uploadingFile = false
-  @State private var importingFile = false
-  @State private var showingSharedFilePicker = false
-  @State private var composerError: String?
-  @State private var highlightedMessageID: String?
-  @FocusState private var composerFocused: Bool
+  private var search: String { state.search }
 
   private var showingAssistant: Bool {
     model.section == .chat
@@ -55,17 +46,6 @@ struct MessagesWorkspace: View {
       ?? model.rooms().first { $0.id == id }
   }
 
-  private var availableDirectPeers: [JSONValue] {
-    let existingDirectPeers = Set(
-      model.rooms(ReadQuery(.rooms)).compactMap { $0.directPeerID(actorID: model.actor?.id) })
-    return model.agents.filter { agent in
-      guard let id = agent.id, id != model.actor?.id, agent["active"]?.boolean == true else {
-        return false
-      }
-      return !existingDirectPeers.contains(id)
-    }
-  }
-
   var body: some View {
     HStack(spacing: 0) {
       sidebarPane
@@ -73,9 +53,24 @@ struct MessagesWorkspace: View {
       if model.section == .chat {
         ChatWorkspace(model: model)
       } else if let inboxMessage = selectedInboxMessage {
-        InboxMessageDetailPane(model: model, message: inboxMessage)
+        if let peer = MessageConversation.otherParty(inboxMessage, actorID: model.actor?.id),
+          state.openedContact == inboxMessage.id
+        {
+          PrivateTimeline(model: model, state: state, peer: peer, focus: inboxMessage)
+            .id(peer)
+        } else {
+          InboxMessageDetailPane(model: model, state: state, message: inboxMessage)
+            .id(inboxMessage.id)
+        }
       } else if let roomID = model.selectedRoomID {
-        roomConversationPane(roomID: roomID)
+        RoomPane(
+          model: model, state: state, roomID: roomID, selectedRoom: selectedRoom,
+          draft: state.draft(for: roomID), showingRoomSettings: $showingRoomSettings
+        ).id(roomID)
+      } else if let id = selectedInboxID {
+        ResourceContent(state: model.resource(ReadQuery(.message, id: id))) { _ in
+          Text("This message is unavailable.")
+        }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         emptyConversationState
       }
@@ -88,28 +83,6 @@ struct MessagesWorkspace: View {
         RoomMembersSheet(model: model, room: room, isPresented: $showingRoomSettings)
       }
     }
-    .sheet(isPresented: $showingSharedFilePicker) {
-      SharedFilePickerSheet(model: model, room: selectedRoom) { picked in
-        for item in picked {
-          if let att = item.attachment, !attachedFiles.contains(where: { $0.id == att.id }) {
-            attachedFiles.append(att)
-          }
-        }
-        composerFocused = true
-      }
-    }
-    .fileImporter(
-      isPresented: $importingFile,
-      allowedContentTypes: [.item, .data, .image, .movie],
-      allowsMultipleSelection: true
-    ) { result in
-      switch result {
-      case .success(let urls):
-        Task { await uploadAndAttach(urls: urls) }
-      case .failure(let error):
-        composerError = error.localizedDescription
-      }
-    }
     .task(
       id: [
         model.actor?.id ?? "", roomsQuery.scope, model.selectedRoomID ?? "",
@@ -117,38 +90,26 @@ struct MessagesWorkspace: View {
       ]
     ) {
       guard model.connected else { return }
-      var queries: [ReadQuery] = [roomsQuery, model.inboxQuery]
+      var detail: [ReadQuery] = []
       if let id = model.selectedRoomID {
-        queries.append(ReadQuery(.room, id: id))
-        queries.append(ReadQuery(.roomMessages, id: id))
+        detail = [ReadQuery(.roomMessages, id: id), ReadQuery(.room, id: id)]
       } else if let inboxID = selectedInboxID {
-        queries.append(ReadQuery(.message, id: inboxID))
+        detail = [ReadQuery(.message, id: inboxID)]
       }
-      model.activeQueries = queries
-      await model.load(roomsQuery)
-      await model.load(model.inboxQuery)
-      if let id = model.selectedRoomID {
-        await model.load(ReadQuery(.room, id: id))
-        await model.load(ReadQuery(.roomMessages, id: id))
-      } else if let inboxID = selectedInboxID {
-        await model.load(ReadQuery(.message, id: inboxID))
-      } else if !showingAssistant, model.inboxPartition().allItems.isEmpty,
+      let lists = [roomsQuery, model.inboxQuery]
+      model.activeQueries = detail + lists
+      // Keep subscribed lists mounted. A selection only needs to fetch its own detail.
+      for query in detail + lists where model.resource(query).value == nil {
+        guard !Task.isCancelled else { return }
+        await model.load(query)
+      }
+      if !Task.isCancelled, model.selectedRoomID == nil, selectedInboxID == nil,
+        !showingAssistant, model.inboxPartition().allItems.isEmpty,
         let first = model.rooms(roomsQuery).first
       {
         model.selectedRoomID = first.id
       }
     }
-    .onChange(of: model.selectedRoomID) { oldValue, newValue in
-      if oldValue != newValue {
-        replyTarget = nil
-        composerError = nil
-      }
-    }
-  }
-
-  private enum SidebarSelection: Hashable {
-    case inbox(String)
-    case room(String)
   }
 
   private var selectedInboxID: String? {
@@ -174,40 +135,6 @@ struct MessagesWorkspace: View {
     return nil
   }
 
-  private var sidebarSelection: Binding<SidebarSelection?> {
-    Binding(
-      get: {
-        guard model.section != .chat else { return nil }
-        if let inboxID = selectedInboxID {
-          return .inbox(inboxID)
-        }
-        if let roomID = model.selectedRoomID {
-          return .room(roomID)
-        }
-        return nil
-      },
-      set: { next in
-        guard let next else { return }
-        switch next {
-        case .inbox(let id):
-          model.selectedRoomID = nil
-          model.selectedMessageID = id
-        case .room(let roomID):
-          if model.selectedMessageID?.hasPrefix("message_") == true {
-            model.selectedMessageID = nil
-          }
-          model.selectedRoomID = roomID
-        }
-        if model.section == .chat {
-          model.section = .messages
-        }
-      })
-  }
-
-  private var inboxPartition: InboxPartition {
-    model.inboxPartition()
-  }
-
   private func matchesSearch(_ message: JSONValue) -> Bool {
     let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return true }
@@ -223,23 +150,72 @@ struct MessagesWorkspace: View {
       || projectName.localizedCaseInsensitiveContains(trimmed)
   }
 
-  private var visibleProtectedAlerts: [JSONValue] {
-    inboxPartition.protectedAlerts.filter(matchesSearch)
+  private var lanes: [MessageLane] {
+    let partition = model.inboxPartition()
+    let items = partition.allItems.filter { message in
+      guard matchesSearch(message) else { return false }
+      if InboxPartition.isProtectedAlert(message) { return true }
+      switch model.roomFilter {
+      case "group": return false
+      case "project": return InboxPartition.projectID(for: message) != nil
+      case "direct": return InboxPartition.projectID(for: message) == nil
+      default: return true
+      }
+    }
+    return MessageLane.grouped(
+      rooms: loadedRooms, deliveries: items, actorID: model.actor?.id,
+      captured: model.resource(model.inboxQuery).capturedAt)
   }
 
-  private var visibleOrdinaryDeliveries: [JSONValue] {
-    inboxPartition.ordinaryDeliveries.filter { msg in
-      switch model.roomFilter {
-      case "group":
-        return false
-      case "project":
-        guard InboxPartition.projectID(for: msg) != nil else { return false }
-      case "direct":
-        guard InboxPartition.projectID(for: msg) == nil else { return false }
-      default:
-        break
-      }
-      return matchesSearch(msg)
+  private func select(_ lane: MessageLane) {
+    let focus = lane.deliveries.first?.id
+    state.openedContact = lane.room == nil ? focus : nil
+    model.selectedMessageID = lane.room == nil || !lane.attentionIDs.isEmpty ? focus : nil
+    model.selectedRoomID = lane.room?.id
+    if model.section == .chat { model.section = .messages }
+  }
+
+  private func selection(_ rows: [MessageLane]) -> Binding<String?> {
+    Binding(
+      get: {
+        guard model.section != .chat else { return nil }
+        if let roomID = model.selectedRoomID {
+          return rows.first { $0.room?.id == roomID }?.id
+        }
+        guard let selectedInboxID else { return nil }
+        return rows.first { $0.deliveries.contains { $0.id == selectedInboxID } }?.id
+      },
+      set: { id in
+        if let lane = rows.first(where: { $0.id == id }) { select(lane) }
+      })
+  }
+
+  private func rowsForSection(_ items: [MessageLane]) -> some View {
+    ForEach(items) { lane in
+      MessageLaneRow(model: model, lane: lane)
+        .tag(lane.id)
+        .contextMenu {
+          if let room = lane.room {
+            Button("Open chat") {
+              state.openedContact = nil
+              model.selectedMessageID = nil
+              model.selectedRoomID = room.id
+              model.section = .messages
+            }
+          }
+          ForEach(lane.deliveries, id: \.id) { message in
+            Button {
+              state.openedContact = nil
+              model.selectedMessageID = message.id
+              model.selectedRoomID = nil
+              model.section = .messages
+            } label: {
+              Label(
+                String(InboxPartition.headlineAndPreview(for: message).preview.prefix(65)),
+                systemImage: InboxPartition.symbol(for: message))
+            }
+          }
+        }
     }
   }
 
@@ -287,7 +263,7 @@ struct MessagesWorkspace: View {
       }
 
       HStack(spacing: 8) {
-        TextField("Search conversations…", text: $search)
+        TextField("Search conversations…", text: $state.search)
           .textFieldStyle(.roundedBorder)
           .accessibilityIdentifier("messages-search")
         Menu {
@@ -328,6 +304,9 @@ struct MessagesWorkspace: View {
         }
       }
 
+      TimelineView(.periodic(from: .now, by: 30)) { _ in
+        inboxList
+      }
       if model.actor?.founder == true {
         Button {
           model.section = .chat
@@ -357,9 +336,26 @@ struct MessagesWorkspace: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("messages-ai-assistant")
-        Divider()
       }
+    }
+    .padding(.horizontal, 12).padding(.vertical, 12)
+    .frame(minWidth: 256, idealWidth: 295, maxWidth: 312)
+    .background(.background)
+  }
 
+  private var inboxList: some View {
+    let rows = lanes
+    let urgent = rows.filter(\.needsAttention)
+    let recent = rows.filter { !$0.needsAttention }
+    let unread = rows.filter { $0.unread > 0 }
+    return VStack(spacing: 9) {
+      Picker("Filter", selection: $state.filter) {
+        Text("All").tag(MessageWorkspaceState.Filter.all)
+        Text("Needs you \(urgent.count)").tag(MessageWorkspaceState.Filter.attention)
+        Text("Unread").tag(MessageWorkspaceState.Filter.unread)
+      }
+      .labelsHidden().pickerStyle(.segmented)
+      .accessibilityIdentifier("messages-attention-filter")
       ResourceContent(state: model.resource(roomsQuery)) { _ in
         EmptyView()
       }
@@ -371,6 +367,27 @@ struct MessagesWorkspace: View {
             Task { await model.load(model.inboxQuery, reset: true) }
           }
           .controlSize(.small)
+        }
+      }
+      let empty =
+        state.filter == .attention
+        ? urgent.isEmpty
+        : state.filter == .unread ? unread.isEmpty : rows.isEmpty
+      List(selection: selection(rows)) {
+        if state.filter == .all {
+          if !urgent.isEmpty { Section("Needs you") { rowsForSection(urgent) } }
+          if !recent.isEmpty { Section("Recent") { rowsForSection(recent) } }
+        } else {
+          rowsForSection(state.filter == .attention ? urgent : unread)
+        }
+      }
+      .listStyle(.plain)
+      .overlay {
+        if empty, !inbox.loading, model.resource(roomsQuery).value != nil {
+          Text(
+            search.isEmpty && state.filter != .all ? "All caught up" : "No matching conversations."
+          )
+          .foregroundStyle(.secondary)
         }
       }
       if inbox.nextCursor != nil {
@@ -385,113 +402,6 @@ struct MessagesWorkspace: View {
         .accessibilityIdentifier("messages-load-older-inbox")
       }
 
-      let direct = visibleOrdinaryDeliveries.filter(InboxPartition.isDirectDelivery)
-      let notices = visibleOrdinaryDeliveries.filter { !InboxPartition.isDirectDelivery($0) }
-      List(selection: sidebarSelection) {
-        if !direct.isEmpty {
-          directSection(direct)
-        }
-        if !visibleProtectedAlerts.isEmpty {
-          Section {
-            ForEach(visibleProtectedAlerts, id: \.id) { handoff in
-              if let id = handoff.id {
-                InboxSidebarRow(model: model, message: handoff, isProtected: true)
-                  .tag(SidebarSelection.inbox(id))
-                  .accessibilityIdentifier("inbox-alert-row-\(id)")
-              }
-            }
-          } header: {
-            InboxSectionHeader(
-              title: "Agent alerts & handoffs",
-              totalCount: visibleProtectedAlerts.count,
-              unreadCount: visibleProtectedAlerts.filter(InboxPartition.isUnread).count,
-              tint: .orange
-            )
-            .accessibilityIdentifier("messages-protected-alerts-section")
-          }
-        }
-
-        if !notices.isEmpty {
-          Section {
-            ForEach(notices, id: \.id) { delivery in
-              if let id = delivery.id {
-                InboxSidebarRow(model: model, message: delivery, isProtected: false)
-                  .tag(SidebarSelection.inbox(id))
-                  .accessibilityIdentifier("inbox-delivery-row-\(id)")
-              }
-            }
-          } header: {
-            InboxSectionHeader(
-              title: "Announcements & requests",
-              totalCount: notices.count,
-              unreadCount: notices.filter(InboxPartition.isUnread).count,
-              tint: Color.foundationAccent
-            )
-            .accessibilityIdentifier("messages-ordinary-inbox-section")
-          }
-        }
-
-        if !visibleProtectedAlerts.isEmpty || !visibleOrdinaryDeliveries.isEmpty {
-          Section {
-            ForEach(loadedRooms) { room in
-              RoomSidebarRow(model: model, room: room)
-                .tag(SidebarSelection.room(room.id))
-            }
-          } header: {
-            Text("Conversations")
-              .font(.caption.weight(.semibold))
-              .foregroundStyle(.secondary)
-          }
-        } else {
-          ForEach(loadedRooms) { room in
-            RoomSidebarRow(model: model, room: room)
-              .tag(SidebarSelection.room(room.id))
-          }
-        }
-      }
-      .listStyle(.plain)
-
-      if model.resource(roomsQuery).value != nil && loadedRooms.isEmpty
-        && visibleProtectedAlerts.isEmpty && visibleOrdinaryDeliveries.isEmpty
-      {
-        Text("No matching conversations.")
-          .font(.callout).foregroundStyle(.secondary)
-          .padding(.vertical, 8)
-      }
-    }
-    .padding(16)
-    .frame(minWidth: 270, idealWidth: 305, maxWidth: 350)
-    .background(.background)
-  }
-
-  // Keep alerts in reach even when there is a long private message history.
-  private func directSection(_ items: [JSONValue]) -> some View {
-    let collapsedCount = 3
-    let selectedOutsidePreview = items.dropFirst(collapsedCount).contains {
-      $0.id == selectedInboxID
-    }
-    let canCollapse = items.count > collapsedCount && search.isEmpty && !selectedOutsidePreview
-    let visible = canCollapse && !showAllDirect ? Array(items.prefix(collapsedCount)) : items
-    return Section {
-      ForEach(visible, id: \.id) { delivery in
-        if let id = delivery.id {
-          InboxSidebarRow(model: model, message: delivery, isProtected: false)
-            .tag(SidebarSelection.inbox(id))
-            .accessibilityIdentifier("inbox-delivery-row-\(id)")
-        }
-      }
-      if canCollapse {
-        Button(showAllDirect ? "Show fewer" : "Show all \(items.count) direct messages") {
-          showAllDirect.toggle()
-        }
-        .buttonStyle(.borderless)
-      }
-    } header: {
-      InboxSectionHeader(
-        title: "Direct messages", totalCount: items.count,
-        unreadCount: items.filter(InboxPartition.isUnread).count, tint: Color.foundationAccent
-      )
-      .accessibilityIdentifier("messages-direct-inbox-section")
     }
   }
 
@@ -514,92 +424,198 @@ struct MessagesWorkspace: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
-  @ViewBuilder
-  private func roomConversationPane(roomID: String) -> some View {
-    let messagesQuery = ReadQuery(.roomMessages, id: roomID)
-    let messages = model.roomMessages(roomID)
+}
+
+private struct RoomPane: View {
+  let model: AppModel
+  let state: MessageWorkspaceState
+  let roomID: String
+  let selectedRoom: RoomRecord?
+  @Bindable var draft: MessageDraft
+  @Binding var showingRoomSettings: Bool
+  @State private var importingFile = false
+  @State private var showingSharedFilePicker = false
+  @State private var highlightedMessageID: String?
+  @State private var atBottom = true
+  @State private var waitingCount = 0
+  @FocusState private var composerFocused: Bool
+
+  private var composerText: String {
+    get { draft.text }
+    nonmutating set { draft.text = newValue }
+  }
+  private var replyTarget: RoomMessageRecord? {
+    get { draft.reply }
+    nonmutating set { draft.reply = newValue }
+  }
+  private var attachedFiles: [FileAttachment] {
+    get { draft.files }
+    nonmutating set { draft.files = newValue }
+  }
+  private var uploadingFile: Bool {
+    get { draft.uploading }
+    nonmutating set { draft.uploading = newValue }
+  }
+  private var composerError: String? {
+    get { draft.error }
+    nonmutating set { draft.error = newValue }
+  }
+
+  var body: some View {
     VStack(spacing: 0) {
       roomHeader(roomID: roomID)
       Divider()
-      ScrollViewReader { proxy in
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 12) {
-            if model.resource(messagesQuery).nextCursor != nil {
-              HStack {
-                Spacer()
-                Button("Load earlier messages") {
-                  Task { await model.load(messagesQuery, more: true) }
-                }
-                .controlSize(.small)
-                Spacer()
-              }
-              .padding(.vertical, 6)
-            }
-
-            if messages.isEmpty && !model.resource(messagesQuery).loading {
-              VStack(spacing: 8) {
-                Image(systemName: selectedRoom?.symbol ?? "bubble.left.and.bubble.right")
-                  .font(.largeTitle)
-                  .foregroundStyle(.secondary)
-                Text("No messages yet")
-                  .font(.headline)
-                Text(roomPromptHint)
-                  .font(.callout)
-                  .foregroundStyle(.secondary)
-                  .multilineTextAlignment(.center)
-              }
-              .frame(maxWidth: .infinity)
-              .padding(.vertical, 48)
-            }
-
-            ForEach(messages) { message in
-              RoomMessageBubble(
-                model: model,
-                room: selectedRoom,
-                message: message,
-                isHighlighted: highlightedMessageID == message.id,
-                onReply: {
-                  replyTarget = message
-                  composerFocused = true
-                },
-                onJumpToQuote: { quotedID in
-                  withAnimation {
-                    highlightedMessageID = quotedID
-                    proxy.scrollTo(quotedID, anchor: .center)
-                  }
-                }
-              )
-              .id(message.id)
-            }
-            Color.clear.frame(height: 1).id("room-bottom-\(roomID)")
-          }
-          .padding(.horizontal, 22)
-          .padding(.vertical, 16)
-        }
-        .onAppear {
-          if let target = model.selectedMessageID,
-            messages.contains(where: { $0.id == target })
-          {
-            highlightedMessageID = target
-            proxy.scrollTo(target, anchor: .center)
-          } else {
-            proxy.scrollTo("room-bottom-\(roomID)", anchor: .bottom)
-          }
-        }
-        .onChange(of: messages.last?.id) { _, _ in
-          withAnimation(.easeOut(duration: 0.2)) {
-            proxy.scrollTo("room-bottom-\(roomID)", anchor: .bottom)
-          }
-        }
-      }
-      .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-        handleDroppedFiles(providers)
-      }
-
+      timeline
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in handleDroppedFiles(providers) }
       Divider()
       composerBar(roomID: roomID)
     }
-    .background(Color.workspaceCanvas)
+    .background(.background)
+    .sheet(isPresented: $showingSharedFilePicker) {
+      SharedFilePickerSheet(model: model, room: selectedRoom) { picked in
+        for item in picked {
+          if let att = item.attachment, !attachedFiles.contains(where: { $0.id == att.id }) {
+            attachedFiles.append(att)
+          }
+        }
+        composerFocused = true
+      }
+    }
+    .fileImporter(
+      isPresented: $importingFile,
+      allowedContentTypes: [.item, .data, .image, .movie],
+      allowsMultipleSelection: true
+    ) { result in
+      switch result {
+      case .success(let urls):
+        Task { await uploadAndAttach(urls: urls) }
+      case .failure(let error):
+        composerError = error.localizedDescription
+      }
+    }
+  }
+
+  private var deliveries: [JSONValue] {
+    guard let peer = selectedRoom?.directPeerID(actorID: model.actor?.id) else { return [] }
+    return model.inboxPartition().allItems.filter {
+      MessageConversation.otherParty($0, actorID: model.actor?.id) == peer
+    }
+  }
+
+  private var timeline: some View {
+    let messagesQuery = ReadQuery(.roomMessages, id: roomID)
+    let resource = model.resource(messagesQuery)
+    let items = MessageTimelineItem.merge(model.roomMessages(roomID), deliveries)
+    let bottomID = "room-bottom-" + roomID
+    return ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 14) {
+          if let error = resource.failure {
+            ErrorNotice(message: error)
+          }
+          if resource.nextCursor != nil {
+            HStack {
+              Spacer()
+              Button("Load earlier messages") {
+                Task { await model.load(messagesQuery, more: true) }
+              }
+              .disabled(resource.loading).controlSize(.small)
+              Spacer()
+            }
+          }
+          if items.isEmpty && resource.failure == nil {
+            if resource.value == nil {
+              ProgressView("Loading messages…").controlSize(.small)
+                .frame(maxWidth: .infinity).padding()
+            } else {
+              ContentUnavailableView(
+                "No messages yet", systemImage: selectedRoom?.symbol ?? "bubble.left",
+                description: Text(roomPromptHint))
+            }
+          }
+          ForEach(items) { item in
+            timelineEntry(item, proxy: proxy).id(item.id)
+          }
+          if let text = draft.pending {
+            PendingBubble(text: text)
+          }
+          GeometryReader { bounds in
+            Color.clear.preference(
+              key: MessageBottomPreference.self,
+              value: bounds.frame(in: .named("room-scroll-" + roomID)).maxY)
+          }.frame(height: 1).id(bottomID)
+        }.padding(.horizontal, 22).padding(.vertical, 16)
+      }
+      .coordinateSpace(name: "room-scroll-" + roomID)
+      .background(
+        GeometryReader { bounds in
+          Color.clear.preference(key: MessageHeightPreference.self, value: bounds.size.height)
+        }
+      )
+      .onPreferenceChange(MessageHeightPreference.self) { height in
+        viewHeight = height
+      }
+      .onPreferenceChange(MessageBottomPreference.self) { bottom in
+        guard viewHeight > 0 else { return }
+        atBottom = bottom.map { $0 < viewHeight + 40 } ?? false
+        if atBottom { waitingCount = 0 }
+      }
+      .onChange(of: items.last?.id, initial: true) { old, new in
+        guard new != nil else { return }
+        if let target = model.selectedMessageID, old == nil || old == new,
+          items.contains(where: { $0.id == target })
+        {
+          highlightedMessageID = target
+          proxy.scrollTo(target, anchor: .center)
+        } else if old == nil || old == new || atBottom || draft.pending != nil {
+          proxy.scrollTo(bottomID, anchor: .bottom)
+        } else if let index = items.firstIndex(where: { $0.id == old }) {
+          waitingCount += items.count - index - 1
+        }
+      }
+      .onChange(of: draft.pending) { _, pending in
+        if pending != nil { proxy.scrollTo(bottomID, anchor: .bottom) }
+      }
+      .onChange(of: model.selectedMessageID) { _, target in
+        if let target, items.contains(where: { $0.id == target }) {
+          highlightedMessageID = target
+          proxy.scrollTo(target, anchor: .center)
+        }
+      }
+      .overlay(alignment: .bottom) {
+        if waitingCount > 0 {
+          Button {
+            proxy.scrollTo(bottomID, anchor: .bottom)
+            waitingCount = 0
+          } label: {
+            Label(
+              waitingCount == 1 ? "1 new message" : "\(waitingCount) new messages",
+              systemImage: "arrow.down")
+          }.buttonStyle(.borderedProminent).padding(12)
+        }
+      }
+    }
+  }
+  @State private var viewHeight: CGFloat = 0
+
+  @ViewBuilder
+  private func timelineEntry(_ item: MessageTimelineItem, proxy: ScrollViewProxy) -> some View {
+    switch item {
+    case .delivery(let message):
+      InboxMessageDetailPane(model: model, state: state, message: message, embedded: true)
+    case .room(let message):
+      RoomMessageBubble(
+        model: model, room: selectedRoom, message: message,
+        isHighlighted: highlightedMessageID == message.id,
+        onReply: {
+          replyTarget = message
+          composerFocused = true
+        },
+        onJumpToQuote: { quotedID in
+          highlightedMessageID = quotedID
+          proxy.scrollTo(quotedID, anchor: .center)
+        })
+    }
   }
 
   private var roomPromptHint: String {
@@ -621,7 +637,7 @@ struct MessagesWorkspace: View {
   @ViewBuilder
   private func roomHeader(roomID: String) -> some View {
     let room = selectedRoom
-    HStack(spacing: 12) {
+    HStack(spacing: 9) {
       ZStack {
         Circle()
           .fill(Color.foundationAccent.opacity(0.14))
@@ -635,15 +651,15 @@ struct MessagesWorkspace: View {
             room?.displayTitle(actorID: model.actor?.id, nameFor: model.name(for:))
               ?? "Conversation"
           )
-          .font(.headline)
-          if let kind = room?.kind {
-            StateBadge(text: kind)
-          }
+          .font(.headline).lineLimit(1).truncationMode(.tail)
+          .help(
+            room?.displayTitle(actorID: model.actor?.id, nameFor: model.name(for:))
+              ?? "Conversation")
         }
         if let room {
           let active = workingRoomMembers(room)
           let blocked = blockedRoomMembers(room)
-          if let first = active.first {
+          if let first = active.first, blocked.isEmpty {
             HStack(spacing: 6) {
               Circle().fill(Color.green).frame(width: 6, height: 6)
               Text(
@@ -687,45 +703,65 @@ struct MessagesWorkspace: View {
           }
         }
       }
-      Spacer()
-      if let room, room.unreadCount > 0 {
-        Button("Mark all read") {
-          Task {
-            _ = try? await model.perform(
-              Mutation(.roomRead, target: roomID), notifyOnSuccess: false)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if let room {
+        HStack(spacing: 12) {
+          if room.kind == "direct", let peer = room.directPeerID(actorID: model.actor?.id) {
+            if model.actor?.founder == true {
+              Button("Sessions", systemImage: "terminal") {
+                model.selectedAgentID = peer
+                model.section = .sessions
+              }.help("Open sessions")
+            }
+            Button("Agent", systemImage: "person") {
+              model.selectedAgentID = peer
+              model.section = .agents
+            }.help("View agent")
+          } else {
+            if room.kind == "project", !room.projectID.isEmpty {
+              Button("Project", systemImage: "folder") {
+                model.selectedProjectID = room.projectID
+                model.section = .projects
+              }.help("Open project")
+            }
+            Button("Members (\(room.memberIDs.count))", systemImage: "person.2") {
+              showingRoomSettings = true
+            }.help("View members (\(room.memberIDs.count))")
+          }
+          let blocked = blockedRoomMembers(room)
+          if room.unreadCount > 0 || !blocked.isEmpty {
+            Menu {
+              if room.unreadCount > 0 {
+                Button("Mark all read") {
+                  Task {
+                    do {
+                      _ = try await model.perform(
+                        Mutation(.roomRead, target: roomID), notifyOnSuccess: false)
+                    } catch {
+                      model.notice = error.localizedDescription
+                    }
+                  }
+                }.disabled(model.writing)
+              }
+              if !blocked.isEmpty {
+                Section("Inspect") {
+                  ForEach(blocked.map(\.id), id: \.self) { id in
+                    Button(model.name(for: id)) {
+                      model.selectedAgentID = id
+                      model.section = .agents
+                    }
+                  }
+                }
+              }
+            } label: {
+              Label("Conversation actions", systemImage: "ellipsis.circle")
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).help("Conversation actions")
           }
         }
-        .controlSize(.small)
-        .disabled(model.writing)
-      }
-      if let room, room.kind == "project", !room.projectID.isEmpty {
-        Button {
-          model.selectedProjectID = room.projectID
-          model.section = .projects
-        } label: {
-          Label("Project", systemImage: "folder")
-        }
-        .controlSize(.small)
-      }
-      if let room, room.kind == "direct", let peer = room.directPeerID(actorID: model.actor?.id) {
-        Button {
-          model.selectedAgentID = peer
-          model.section = .agents
-        } label: {
-          Label("Agent", systemImage: "person")
-        }
-        .controlSize(.small)
-      }
-      if let room, room.kind != "direct" {
-        Button {
-          showingRoomSettings = true
-        } label: {
-          Label("Members (\(room.memberIDs.count))", systemImage: "person.badge.plus")
-        }
-        .controlSize(.small)
+        .buttonStyle(.borderless).labelStyle(.iconOnly).fixedSize()
       }
     }
-    .padding(.horizontal, 20)
+    .padding(.horizontal, 16)
     .padding(.vertical, 12)
     .background(.background)
   }
@@ -772,58 +808,10 @@ struct MessagesWorkspace: View {
   @ViewBuilder
   private func composerBar(roomID: String) -> some View {
     VStack(alignment: .leading, spacing: 10) {
-      let activeWorkers = workingRoomMembers(selectedRoom)
-      let blockedWorkers = blockedRoomMembers(selectedRoom)
-      if !activeWorkers.isEmpty {
-        HStack(spacing: 8) {
-          ProgressView()
-            .controlSize(.small)
-          Text(
-            activeWorkers.map {
-              selectedRoom?.kind == "direct"
-                ? "\($0.name) — \($0.status)" : "\($0.name): \($0.status)"
-            }.joined(separator: " · ")
-          )
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color.foundationAccent.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-      }
-      if !blockedWorkers.isEmpty {
-        HStack(spacing: 8) {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(.orange)
-            .font(.caption)
-          Text(
-            blockedWorkers.map {
-              selectedRoom?.kind == "direct"
-                ? "\($0.name) — \($0.status)" : "\($0.name): \($0.status)"
-            }.joined(separator: " · ")
-          )
-          .font(.caption)
-          .foregroundStyle(.primary)
-          .lineLimit(1)
-          Spacer(minLength: 0)
-          if let first = blockedWorkers.first {
-            Button("Inspect...") {
-              model.selectedAgentID = first.id
-              model.section = .agents
-            }
-            .controlSize(.mini)
-          }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-      }
       if let composerError {
         ErrorNotice(message: composerError)
       }
-      if !model.manualAvailable {
+      if model.actor?.mode != "manual" {
         HStack(spacing: 8) {
           Image(systemName: "pause.circle")
           Text("Switch to manual mode to send messages or share files.")
@@ -895,6 +883,9 @@ struct MessagesWorkspace: View {
         }
       }
 
+      if let room = selectedRoom, room.kind != "direct" {
+        Text(promptAudience(room)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+      }
       HStack(alignment: .bottom, spacing: 10) {
         Menu {
           Button {
@@ -940,10 +931,11 @@ struct MessagesWorkspace: View {
 
         TextField(
           "Message \(selectedRoom?.displayTitle(actorID: model.actor?.id, nameFor: model.name(for:)) ?? "")...",
-          text: $composerText,
+          text: $draft.text,
           axis: .vertical
         )
         .lineLimit(1...8)
+        .disabled(draft.pending != nil)
         .textFieldStyle(.plain)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -982,7 +974,7 @@ struct MessagesWorkspace: View {
   }
 
   private var canSendMessage: Bool {
-    model.manualAvailable && !model.writing && !uploadingFile
+    draft.pending == nil && model.manualAvailable && !model.writing && !uploadingFile
       && (!composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         || !attachedFiles.isEmpty)
   }
@@ -1022,22 +1014,31 @@ struct MessagesWorkspace: View {
     if !attachedFiles.isEmpty {
       payload["attachment_ids"] = .array(attachedFiles.map { .string($0.id) })
     }
-    let savedText = composerText
-    let savedReply = replyTarget
-    let savedFiles = attachedFiles
-    composerText = ""
-    replyTarget = nil
-    attachedFiles = []
+    guard canSendMessage, roomID == model.selectedRoomID else { return }
+    draft.beginSending()
     do {
       _ = try await model.perform(
         Mutation(.roomSend, target: roomID, body: .object(payload)),
         notifyOnSuccess: false)
+      draft.finishSending()
     } catch {
-      composerText = savedText
-      replyTarget = savedReply
-      attachedFiles = savedFiles
-      composerError = error.localizedDescription
+      draft.finishSending(error: error.localizedDescription)
     }
+  }
+
+  private func promptAudience(_ room: RoomRecord) -> String {
+    let words = Set(draft.text.split { $0.isWhitespace || ",.:;!?".contains($0) }.map(String.init))
+    let mentioned = room.memberIDs.filter { $0 != model.actor?.id }.compactMap { id -> String? in
+      let name = model.name(for: id)
+      if words.contains("@" + name) || words.contains("@" + id)
+        || draft.text.contains("@{" + name + "}") || draft.text.contains("@{" + id + "}")
+      {
+        return name
+      }
+      return nil
+    }
+    return mentioned.isEmpty
+      ? "Prompts all members" : "Prompts " + mentioned.joined(separator: ", ")
   }
 
   private func uploadAndAttach(urls: [URL]) async {
@@ -1102,72 +1103,176 @@ struct MessagesWorkspace: View {
   }
 }
 
-private struct RoomSidebarRow: View {
+private struct MessageBottomPreference: PreferenceKey {
+  static let defaultValue: CGFloat? = nil
+  static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+    value = nextValue() ?? value
+  }
+}
+private struct MessageHeightPreference: PreferenceKey {
+  static let defaultValue: CGFloat = 0
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+    value = max(value, nextValue())
+  }
+}
+
+private struct PendingBubble: View {
+  let text: String
+  var body: some View {
+    VStack(alignment: .trailing, spacing: 4) {
+      Text(text).lineLimit(8).padding(12)
+        .background(Color.foundationAccent.opacity(0.1), in: RoundedRectangle(cornerRadius: 14))
+      Label("Sending…", systemImage: "clock").font(.caption).foregroundStyle(.secondary)
+    }.frame(maxWidth: .infinity, alignment: .trailing)
+  }
+}
+
+private struct MessageLaneRow: View {
   let model: AppModel
-  let room: RoomRecord
+  let lane: MessageLane
+
+  private var title: String {
+    if let peer = lane.peer { return model.name(for: peer) }
+    return lane.room?.displayTitle(actorID: model.actor?.id, nameFor: model.name(for:))
+      ?? lane.deliveries.first.map(InboxPartition.categoryTitle(for:)) ?? "Messages"
+  }
 
   var body: some View {
     HStack(alignment: .top, spacing: 10) {
       ZStack {
-        Circle()
-          .fill(Color.foundationAccent.opacity(0.12))
-          .frame(width: 36, height: 36)
-        Image(systemName: room.symbol)
-          .font(.subheadline)
-          .foregroundStyle(Color.foundationAccent)
-      }
-      VStack(alignment: .leading, spacing: 4) {
-        HStack {
-          Text(room.displayTitle(actorID: model.actor?.id, nameFor: model.name(for:)))
-            .font(.headline)
-            .lineLimit(1)
-          Spacer(minLength: 4)
-          if room.lastMessageAt > 0 {
-            Text(
-              Date(timeIntervalSince1970: TimeInterval(room.lastMessageAt)),
-              style: .time
-            )
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-          }
+        Circle().fill(Color.foundationAccent.opacity(0.13))
+        if lane.peer != nil {
+          Text(
+            title.split(separator: " ").prefix(2).map { String($0.prefix(1)) }.joined().uppercased()
+          )
+          .font(.caption.weight(.semibold))
+        } else {
+          Image(systemName: lane.room?.symbol ?? "envelope").font(.subheadline)
         }
-        HStack(alignment: .center, spacing: 6) {
-          Text(previewSubtitle)
-            .font(.caption)
-            .foregroundStyle(room.unreadCount > 0 ? .primary : .secondary)
-            .fontWeight(room.unreadCount > 0 ? .medium : .regular)
-            .lineLimit(2)
-          Spacer(minLength: 4)
-          if room.mentionCount > 0 {
-            Text("@")
-              .font(.caption2.bold())
-              .foregroundStyle(.white)
-              .padding(.horizontal, 6).padding(.vertical, 2)
-              .background(Color.orange, in: Capsule())
+      }.frame(width: 34, height: 34).foregroundStyle(Color.foundationAccent)
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 5) {
+          Text(title).font(.headline).lineLimit(1)
+          Spacer(minLength: 3)
+          if lane.latest > 0 {
+            Text(Date(timeIntervalSince1970: TimeInterval(lane.latest)), style: .time)
+              .font(.caption2).foregroundStyle(.secondary)
           }
-          if room.unreadCount > 0 {
-            Text("\(room.unreadCount)")
-              .font(.caption2.bold())
-              .foregroundStyle(.white)
-              .padding(.horizontal, 6).padding(.vertical, 2)
+          if (lane.room?.mentionCount ?? 0) > 0 { Image(systemName: "at").foregroundStyle(.orange) }
+          if lane.unread > 0 {
+            Text("\(lane.unread)").font(.caption2.bold()).foregroundStyle(.white)
+              .padding(.horizontal, 5).padding(.vertical, 2)
               .background(Color.foundationAccent, in: Capsule())
           }
         }
+        if let room = lane.room,
+          lane.deliveries.isEmpty
+            || room.lastMessageAt >= (lane.deliveries.first?["created_at"]?.integer ?? 0)
+            || room.unreadCount > 0
+        {
+          Text(roomPreview(room)).lineLimit(2).font(.caption)
+            .foregroundStyle(room.unreadCount > 0 ? .primary : .secondary)
+        }
+        ForEach(lane.deliveries.prefix(2), id: \.id) { item in
+          deliveryPreview(item)
+        }
+        if lane.deliveries.count > 2 {
+          Text("+\(lane.deliveries.count - 2) more").font(.caption2).foregroundStyle(.secondary)
+        }
       }
-    }
-    .padding(.vertical, 6)
+    }.padding(.vertical, 6).contentShape(Rectangle())
   }
 
-  private var previewSubtitle: String {
-    if !room.lastMessagePreview.isEmpty {
-      if room.kind != "direct", !room.lastSenderID.isEmpty {
-        let sender =
-          room.lastSenderID == model.actor?.id ? "You" : model.name(for: room.lastSenderID)
-        return "\(sender): \(room.lastMessagePreview)"
-      }
-      return room.lastMessagePreview
+  private func deliveryPreview(_ item: JSONValue) -> some View {
+    let summary = InboxPartition.headlineAndPreview(for: item)
+    let isProtected = InboxPartition.isProtectedAlert(item)
+    let category =
+      isProtected
+      ? "Agent alerts"
+      : InboxPartition.isAnnouncement(item)
+        ? "Announcements"
+        : InboxPartition.isDirectDelivery(item)
+          ? "Private" : InboxPartition.categoryTitle(for: item)
+    return VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 4) {
+        Image(systemName: InboxPartition.symbol(for: item))
+        Text(category)
+        if lane.attentionIDs.contains(item.id ?? ""), let expiry = item["expires_at"]?.integer,
+          let observed = item["server_observed_at"]?.integer,
+          let captured = model.resource(model.inboxQuery).capturedAt
+        {
+          let remaining = max(
+            0, TimeInterval(expiry - observed) - Date().timeIntervalSince(captured))
+          Text("· \(Int(ceil(remaining / 60))) min left")
+        }
+      }.font(.caption2.weight(.medium)).foregroundStyle(
+        isProtected ? Color.orange : .foundationAccent)
+      Text(summary.headline ?? summary.preview)
+        .font(.caption).lineLimit(1)
+        .foregroundStyle(InboxPartition.isUnread(item) ? .primary : .secondary)
     }
-    return room.subtitle(actorID: model.actor?.id, nameFor: model.name(for:))
+  }
+
+  private func roomPreview(_ room: RoomRecord) -> String {
+    if room.lastMessagePreview.isEmpty {
+      return room.subtitle(actorID: model.actor?.id, nameFor: model.name(for:))
+    }
+    if room.kind != "direct", !room.lastSenderID.isEmpty {
+      let name = model.name(for: room.lastSenderID)
+      let sender = room.lastSenderID == model.actor?.id ? "You" : name
+      let prefix = name + ": "
+      let preview =
+        room.lastMessagePreview.hasPrefix(prefix)
+        ? String(room.lastMessagePreview.dropFirst(prefix.count)) : room.lastMessagePreview
+      return "\(sender) · \(preview)"
+    }
+    return room.lastMessagePreview
+  }
+}
+
+private struct PrivateTimeline: View {
+  let model: AppModel
+  let state: MessageWorkspaceState
+  let peer: String
+  let focus: JSONValue
+
+  var body: some View {
+    let messages = chronological(
+      model.inboxPartition().allItems.filter {
+        MessageConversation.otherParty($0, actorID: model.actor?.id) == peer
+      } + [focus])
+    VStack(spacing: 0) {
+      HStack {
+        Text(model.name(for: peer)).font(.headline)
+        Spacer()
+        if model.actor?.founder == true {
+          Button("Sessions", systemImage: "terminal") {
+            model.selectedAgentID = peer
+            model.section = .sessions
+          }
+        }
+        Button("Open chat", systemImage: "bubble.left") {
+          Task {
+            do { _ = try await model.openDirectRoom(with: peer) } catch {
+              model.notice = error.localizedDescription
+            }
+          }
+        }.disabled(!model.manualAvailable)
+      }.padding(16)
+      Divider()
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(spacing: 16) {
+            ForEach(messages, id: \.id) { message in
+              InboxMessageDetailPane(model: model, state: state, message: message, embedded: true)
+                .id(message.id ?? "")
+            }
+          }.padding(20)
+        }.onChange(of: focus.id, initial: true) { _, id in
+          if let id { proxy.scrollTo(id, anchor: .center) }
+        }
+      }
+    }.frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 
@@ -1575,105 +1680,11 @@ struct ConversationMessageView: View {
   }
 }
 
-private struct InboxSectionHeader: View {
-  let title: String
-  let totalCount: Int
-  let unreadCount: Int
-  let tint: Color
-
-  var body: some View {
-    HStack(spacing: 6) {
-      Text("\(title) (\(totalCount))")
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(tint)
-      Spacer(minLength: 4)
-      if unreadCount > 0 {
-        Text("\(unreadCount) unread")
-          .font(.caption2.weight(.semibold))
-          .foregroundStyle(.white)
-          .padding(.horizontal, 6).padding(.vertical, 1)
-          .background(tint, in: Capsule())
-      }
-    }
-    .padding(.vertical, 2)
-  }
-}
-
-private struct InboxSidebarRow: View {
-  let model: AppModel
-  let message: JSONValue
-  let isProtected: Bool
-
-  private var unread: Bool {
-    InboxPartition.isUnread(message)
-  }
-
-  private var tint: Color {
-    isProtected ? .orange : Color.foundationAccent
-  }
-
-  var body: some View {
-    let summary = InboxPartition.headlineAndPreview(for: message)
-    HStack(alignment: .top, spacing: 10) {
-      ZStack {
-        Circle()
-          .fill(tint.opacity(0.14))
-          .frame(width: 34, height: 34)
-        Image(systemName: InboxPartition.symbol(for: message))
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(tint)
-      }
-      VStack(alignment: .leading, spacing: 3) {
-        HStack(spacing: 5) {
-          Text(model.name(for: message["sender_id"]?.string))
-            .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-          if message["origin"]?.string == "ai" {
-            Text("AI")
-              .font(.system(size: 9, weight: .semibold))
-              .foregroundStyle(.secondary)
-              .padding(.horizontal, 5).padding(.vertical, 1)
-              .background(Color.secondary.opacity(0.14), in: Capsule())
-          }
-          Spacer(minLength: 4)
-          Text(InboxPartition.categoryTitle(for: message))
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(tint.opacity(0.12), in: Capsule())
-        }
-        if let headline = summary.headline {
-          Text(headline)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.primary)
-            .lineLimit(1)
-        }
-        HStack(alignment: .center, spacing: 6) {
-          Text(summary.preview)
-            .font(.caption)
-            .foregroundStyle(unread ? .primary : .secondary)
-            .fontWeight(unread ? .medium : .regular)
-            .lineLimit(2)
-          Spacer(minLength: 4)
-          if let reqState = message["request"]?["state"]?.string, !reqState.isEmpty {
-            StateBadge(text: reqState)
-          }
-          if unread {
-            Circle()
-              .fill(tint)
-              .frame(width: 8, height: 8)
-              .accessibilityLabel("Unread")
-          }
-        }
-      }
-    }
-    .padding(.vertical, 5)
-  }
-}
-
 private struct InboxMessageDetailPane: View {
   let model: AppModel
+  let state: MessageWorkspaceState
   let message: JSONValue
+  var embedded = false
 
   private var isProtected: Bool {
     InboxPartition.isProtectedAlert(message)
@@ -1696,38 +1707,78 @@ private struct InboxMessageDetailPane: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      header
-      Divider()
-      ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-          if isProtected {
-            VStack(alignment: .leading, spacing: 12) {
-              ConversationMessageView(model: model, message: message)
+    if embedded {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          if let created = message["created_at"]?.integer {
+            Text(Date(timeIntervalSince1970: TimeInterval(created)), style: .time)
+          }
+          Spacer()
+          if !isProtected, let projectID = InboxPartition.projectID(for: message) {
+            Button("Project room") {
+              model.selectedMessageID = nil
+              model.openProjectRoom(projectID: projectID)
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-              Color(nsColor: .controlBackgroundColor),
-              in: RoundedRectangle(cornerRadius: 14)
-            )
-            .overlay(
-              RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
-            )
-            .accessibilityIdentifier("protected-alert-detail-card")
-          } else {
-            OrdinaryInboxDeliveryCard(model: model, message: message)
-              .accessibilityIdentifier("ordinary-inbox-detail-card")
+          }
+        }.font(.caption).foregroundStyle(.secondary)
+        detail
+      }
+    } else {
+      VStack(spacing: 0) {
+        header
+        Divider()
+        ScrollView {
+          VStack(alignment: .leading, spacing: 16) { detail }.padding(22)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color.workspaceCanvas)
+    }
+  }
 
-            actionRow
+  @ViewBuilder private var detail: some View {
+    if isProtected {
+      VStack(alignment: .leading, spacing: 12) {
+        if let captured = model.messageCapturedAt(message.id ?? ""),
+          let help = try? HumanHelp(message: message, capturedAt: captured)
+        {
+          TimelineView(.periodic(from: .now, by: 1)) { time in
+            HStack {
+              Label(
+                help.purpose == "authentication"
+                  ? "\(help.provider.capitalized) sign-in" : "Protected assistance",
+                systemImage: "lock.shield"
+              )
+              .font(.headline)
+              Spacer()
+              if help.live(at: time.date), let end = message["expires_at"]?.integer,
+                let start = message["server_observed_at"]?.integer
+              {
+                let minutes =
+                  (TimeInterval(end - start) - time.date.timeIntervalSince(captured)) / 60
+                Text("\(max(1, Int(ceil(minutes)))) min left").font(.caption)
+              }
+            }.foregroundStyle(.orange)
           }
         }
-        .padding(22)
+        ConversationMessageView(model: model, message: message)
+      }
+      .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+      .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.28)))
+      .accessibilityIdentifier("protected-alert-detail-card")
+    } else {
+      OrdinaryInboxDeliveryCard(model: model, message: message)
+        .accessibilityIdentifier("ordinary-inbox-detail-card")
+      actionRow
+      if let id = message.id,
+        let peer = MessageConversation.otherParty(message, actorID: model.actor?.id),
+        ["direct", "request", "request-update"].contains(message["kind"]?.string ?? "")
+      {
+        PrivateReplyComposer(
+          model: model, message: message, peer: peer, draft: state.draft(for: id))
       }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(Color.workspaceCanvas)
   }
 
   private var header: some View {
@@ -1822,11 +1873,25 @@ private struct InboxMessageDetailPane: View {
         if MessageConversation.otherParty(message, actorID: model.actor?.id) != nil,
           ["direct", "request", "request-update"].contains(message["kind"]?.string ?? "")
         {
-          ManualButton(
-            title: "Reply",
-            symbol: "arrowshape.turn.up.left",
-            model: model,
-            request: EditorRequest(.reply, target: id, basis: message))
+          Button("Reply privately", systemImage: "arrowshape.turn.up.left") {
+            state.draft(for: id).replyingPrivately = true
+          }.disabled(!model.manualAvailable)
+          Menu {
+            Button("Reply with options…") {
+              model.editor = EditorRequest(.reply, target: id, basis: message)
+            }
+            if embedded {
+              Button("Open original message") {
+                state.openedContact = nil
+                model.selectedRoomID = nil
+                model.selectedMessageID = id
+              }
+            }
+          } label: {
+            Image(systemName: "ellipsis.circle")
+          }
+          .menuStyle(.borderlessButton).fixedSize()
+          .accessibilityLabel("More reply options")
         }
         if message["recipient_id"]?.string == model.actor?.id,
           !InboxPartition.isRuntimeControl(message)
@@ -1846,6 +1911,85 @@ private struct InboxMessageDetailPane: View {
           }
         }
         Spacer(minLength: 0)
+      }
+    }
+  }
+}
+
+private struct PrivateReplyComposer: View {
+  let model: AppModel
+  let message: JSONValue
+  let peer: String
+  @Bindable var draft: MessageDraft
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    if let sent = draft.sentPrivately {
+      VStack(alignment: .trailing, spacing: 4) {
+        Text(sent).textSelection(.enabled).padding(12)
+          .background(Color.foundationAccent.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+        Text("Sent privately to \(model.name(for: peer))").font(.caption).foregroundStyle(
+          .secondary)
+      }.frame(maxWidth: .infinity, alignment: .trailing)
+    }
+    if let pending = draft.pending {
+      PendingBubble(text: pending)
+    } else if draft.replyingPrivately {
+      VStack(alignment: .leading, spacing: 6) {
+        HStack {
+          Label("Private reply to \(model.name(for: peer))", systemImage: "lock")
+            .font(.caption).foregroundStyle(Color.foundationAccent)
+          Spacer()
+          Button {
+            draft.replyingPrivately = false
+          } label: {
+            Image(systemName: "xmark")
+          }.buttonStyle(.plain).accessibilityLabel("Close reply")
+        }
+        HStack {
+          TextField("Reply…", text: $draft.text, axis: .vertical)
+            .textFieldStyle(.plain).lineLimit(1...8).focused($focused)
+            .onKeyPress(.return, phases: .down) { press in
+              guard !press.modifiers.contains(.shift), canSend else { return .ignored }
+              send()
+              return .handled
+            }
+          Button(action: send) {
+            Image(systemName: "arrow.up.circle.fill").font(.title2)
+          }.buttonStyle(.plain).foregroundStyle(Color.foundationAccent)
+            .disabled(!canSend).accessibilityLabel("Send private reply")
+        }
+        if let error = draft.error { ErrorNotice(message: error) }
+      }.padding(12)
+        .overlay(
+          RoundedRectangle(cornerRadius: 10).strokeBorder(Color.foundationAccent.opacity(0.35))
+        )
+        .onAppear { focused = true }
+    }
+  }
+
+  private var canSend: Bool {
+    model.manualAvailable && draft.pending == nil && model.actor?.id != peer
+      && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private func send() {
+    guard canSend, let actor = model.actor?.id, let id = message.id else { return }
+    let request = EditorRequest(.reply, target: id, basis: message)
+    var fields = EditorDraft(request: request, actorID: actor)
+    guard fields.recipient == peer else { return }
+    fields.body = draft.text
+    draft.beginSending()
+    Task {
+      do {
+        guard model.actor?.id == actor else { throw CLIFailure.invalid("Account changed.") }
+        let mutation = try fields.mutation(for: request)
+        _ = try await model.perform(mutation, notifyOnSuccess: false)
+        draft.sentPrivately = fields.body
+        draft.finishSending()
+        draft.replyingPrivately = false
+      } catch {
+        draft.finishSending(error: error.localizedDescription)
       }
     }
   }

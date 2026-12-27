@@ -92,10 +92,7 @@ public final class AppModel {
   public private(set) var writing = false {
     didSet {
       if !writing && (!pendingReadIDs.isEmpty || !pendingRoomReadIDs.isEmpty) {
-        Task {
-          await acknowledgePendingMessageReads()
-          await acknowledgePendingRoomMessageReads()
-        }
+        startReceiptDrain()
       }
       if oldValue != writing {
         onBackgroundWorkChanged?(hasActiveBackgroundWork)
@@ -145,7 +142,7 @@ public final class AppModel {
     }
   }
   @ObservationIgnored public var onBackgroundWorkChanged: (@MainActor (Bool) -> Void)?
-  public var hasActiveBackgroundWork: Bool { chatBusy || writing }
+  public var hasActiveBackgroundWork: Bool { chatBusy || writing || receiptTask != nil }
   public private(set) var chatLoadingProviders = false
   public var chatError: String?
   public private(set) var pendingChatConfirmation: ChatPendingConfirmation?
@@ -194,10 +191,14 @@ public final class AppModel {
   @ObservationIgnored private var scrollPositions: [String: CGPoint] = [:]
   @ObservationIgnored private var pendingReadIDs = Set<String>()
   @ObservationIgnored private var attemptedReadIDs = Set<String>()
-  @ObservationIgnored private var acknowledgingMessageReads = false
+  // Receipts have their own serial queue. They still use the same durable dispatch,
+  // revalidation and CLI writer permit as user actions, without disabling the UI.
+  @ObservationIgnored private var receiptTask: Task<Void, Never>?
+  @ObservationIgnored private var activeReceipt: Mutation?
+  @ObservationIgnored private var invalidations = Set<ReadQuery>()
+  @ObservationIgnored private var invalidationTask: Task<Void, Never>?
   @ObservationIgnored private var pendingRoomReadIDs = Set<String>()
   @ObservationIgnored private var attemptedRoomReadIDs = Set<String>()
-  @ObservationIgnored private var acknowledgingRoomMessageReads = false
   @ObservationIgnored private var diagnosticsIdentity: IdentityBinding?
   @ObservationIgnored private var operationObservedAt: [String: ContinuousClock.Instant] = [:]
   @ObservationIgnored private let chatModelClient: any ChatModelClient
@@ -534,6 +535,13 @@ public final class AppModel {
     guard !writing else { return }
     restoringRoute = true
     session = UUID()
+    let draining = receiptTask
+    draining?.cancel()
+    receiptTask = nil
+    activeReceipt = nil
+    invalidationTask?.cancel()
+    invalidationTask = nil
+    invalidations.removeAll()
     pendingReadIDs.removeAll()
     attemptedReadIDs.removeAll()
     for task in reads.values { task.cancel() }
@@ -552,6 +560,7 @@ public final class AppModel {
       let preceding = closingClient
       closingClient = Task {
         await preceding?.value
+        await draining?.value
         for task in pendingSharing { _ = await task.result }
         await previous.close()
       }
@@ -615,23 +624,68 @@ public final class AppModel {
     }
   }
 
-  public func load(_ query: ReadQuery, more: Bool = false, reset: Bool = false) async {
-    guard connected, let client else { return }
+  /// Visible views share an in-flight read. A refresh requested *after* a
+  /// mutation must observe a later snapshot, so it queues one follow-up read.
+  public func load(
+    _ query: ReadQuery, more: Bool = false, reset: Bool = false, fresh: Bool = false
+  ) async {
+    guard connected, let client, !Task.isCancelled else { return }
     let state = resource(query)
     let attempt = session
-    if state.loading {
-      guard !more else { return }
-      state.pendingReload = true
-      if reset { state.pendingReset = true }
-      while state.loading && connected && session == attempt && !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(15))
+    let task: Task<Void, Never>
+    if let running = state.readTask {
+      if !more && (fresh || reset || state.readingMore) {
+        state.pendingReload = true
+        state.pendingReset = state.pendingReset || reset
       }
-      guard connected, session == attempt, !Task.isCancelled, state.pendingReload else { return }
+      task = running
+    } else {
+      guard !more || state.nextCursor != nil else { return }
+      state.loading = true
+      state.readingMore = more
+      state.readWaiters.removeAll(keepingCapacity: true)
+      state.pendingReload = false
+      state.pendingReset = false
+      task = Task {
+        guard session == attempt, !Task.isCancelled else { return }
+        await loadPage(query, more: more, reset: reset, client: client, attempt: attempt)
+        while session == attempt && !Task.isCancelled && state.pendingReload {
+          let resetNext = state.pendingReset
+          state.pendingReload = false
+          state.pendingReset = false
+          state.readingMore = false
+          state.loading = true
+          await loadPage(query, more: false, reset: resetNext, client: client, attempt: attempt)
+        }
+        guard !Task.isCancelled else { return }
+        state.readTask = nil
+        state.readingMore = false
+        state.loading = false
+      }
+      state.readTask = task
     }
-    state.pendingReload = false
-    let shouldReset = reset || state.pendingReset
-    state.pendingReset = false
-    state.loading = true
+
+    let waiter = UUID()
+    state.readWaiters.insert(waiter)
+    defer { state.readWaiters.remove(waiter) }
+    await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      // Leaving one view must not cancel a read needed by another view.
+      Task { @MainActor in
+        state.readWaiters.remove(waiter)
+        guard state.readWaiters.isEmpty, state.readTask == task else { return }
+        task.cancel()
+        state.readTask = nil
+        state.loading = false
+      }
+    }
+  }
+
+  private func loadPage(
+    _ query: ReadQuery, more: Bool, reset: Bool, client: any AgentCLI, attempt: UUID
+  ) async {
+    let state = resource(query)
     var actual = query
     if more {
       guard let cursor = state.nextCursor else {
@@ -642,13 +696,13 @@ public final class AppModel {
     }
     do {
       let response = try await request(actual, transport: client)
-      guard session == attempt else { return }
+      guard session == attempt, !Task.isCancelled else { return }
       let value = response.data
       if [.diagnostics, .operation, .responsibility, .responsibilities].contains(query.kind) {
         try query.validate(value)
       }
       if query.isPaged {
-        if shouldReset { state.resetPages() }
+        if reset { state.resetPages() }
         state.installPage(
           actual, value: value,
           preservePosition: [.messageHistory, .threadPage, .roomMessages].contains(query.kind))
@@ -677,7 +731,7 @@ public final class AppModel {
         connectionError = nil
       }
     } catch {
-      guard session == attempt else { return }
+      guard session == attempt, !Task.isCancelled else { return }
       if query.kind == .responsibility,
         let failure = error as? CLIFailure,
         ["permission-denied", "not-found"].contains(failure.code)
@@ -690,9 +744,6 @@ public final class AppModel {
         modeObservedAt = nil
         connectionError = error.localizedDescription
       }
-    }
-    if state.pendingReload, connected, session == attempt, !Task.isCancelled {
-      await load(query, more: false, reset: state.pendingReset)
     }
   }
 
@@ -889,6 +940,12 @@ public final class AppModel {
   }
 
   public func openDirectRoom(with peerID: String) async throws -> RoomRecord {
+    if let room = rooms().first(where: { $0.directPeerID(actorID: actor?.id) == peerID }) {
+      selectedMessageID = nil
+      selectedRoomID = room.id
+      section = .messages
+      return room
+    }
     let proposal = try await perform(
       Mutation(
         .roomCreate,
@@ -972,24 +1029,58 @@ public final class AppModel {
 
   public func refreshOverview() async {
     guard let id = actor?.id else { return }
-    for query in [
+    await refreshQueries([
       ReadQuery(.status), ReadQuery(.work), ReadQuery(.rooms), inboxQuery,
       ReadQuery(.taskSummary), ReadQuery(.tasks, status: "completed"),
       ReadQuery(.tasks, assignee: id),
       ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
       ReadQuery(.note, id: id, scope: "agent"),
-    ] {
-      if Task.isCancelled { return }
-      await load(query)
+    ])
+  }
+
+  // Keep the observer's two snapshot workers busy without filling its bounded queue.
+  private func refreshQueries(_ queries: [ReadQuery]) async {
+    let token = session
+    var seen = Set<ReadQuery>()
+    var iterator = queries.filter { seen.insert($0).inserted }.makeIterator()
+    await withTaskGroup(of: Void.self) { group in
+      for _ in 0..<2 {
+        guard let query = iterator.next() else { break }
+        group.addTask { await self.refresh(query, session: token) }
+      }
+      while await group.next() != nil, !Task.isCancelled, let next = iterator.next() {
+        group.addTask { await self.refresh(next, session: token) }
+      }
+    }
+  }
+
+  private func refresh(_ query: ReadQuery, session token: UUID) async {
+    guard session == token else { return }
+    await load(query, fresh: true)
+  }
+
+  // Coalesce invalidations as writes arrive without holding the interactive writer.
+  private func invalidate(_ queries: [ReadQuery]) {
+    invalidations.formUnion(queries)
+    guard invalidationTask == nil, !invalidations.isEmpty else { return }
+    let token = session
+    invalidationTask = Task { [weak self] in
+      guard let self else { return }
+      defer { if self.session == token { self.invalidationTask = nil } }
+      while self.session == token, !Task.isCancelled, !self.invalidations.isEmpty {
+        let batch = Array(self.invalidations)
+        self.invalidations.removeAll()
+        await self.refreshQueries(batch)
+      }
     }
   }
 
   public func refreshCurrent() async {
-    await load(ReadQuery(.status))
-    if section != .overview, !activeQueries.isEmpty {
-      for query in activeQueries where query.kind != .status { await load(query) }
+    if !activeQueries.isEmpty {
+      await refreshQueries(activeQueries + [ReadQuery(.status)])
       return
     }
+    if section != .overview { await load(ReadQuery(.status), fresh: true) }
     switch section {
     case .overview: await refreshOverview()
     case .tasks:
@@ -1160,6 +1251,9 @@ public final class AppModel {
       return false
     }
     pendingReadIDs.removeAll()
+    pendingRoomReadIDs.removeAll()
+    receiptTask?.cancel()
+    invalidationTask?.cancel()
     watchTask?.cancel()
     subscriptionTask?.cancel()
     resolveChatConfirmation(approved: false)
@@ -1173,6 +1267,7 @@ public final class AppModel {
     for task in pendingReads { _ = await task.result }
     if let chatTask { await chatTask.value }
     if let writeTask { _ = await writeTask.result }
+    await receiptTask?.value
     for task in pendingSharing { _ = await task.result }
     if let transferTask { _ = await transferTask.result }
     let deadline = Date().addingTimeInterval(3)
@@ -1212,79 +1307,65 @@ public final class AppModel {
       !attemptedRoomReadIDs.contains(message.id)
     else { return }
     pendingRoomReadIDs.insert(message.id)
-    await acknowledgePendingRoomMessageReads()
-  }
-
-  private func acknowledgePendingRoomMessageReads() async {
-    guard !acknowledgingRoomMessageReads else { return }
-    acknowledgingRoomMessageReads = true
-    defer { acknowledgingRoomMessageReads = false }
-    let token = session
-    while sceneForeground, visible, connected, observingReady, session == token, !writing,
-      !Task.isCancelled,
-      let id = pendingRoomReadIDs.first
-    {
-      pendingRoomReadIDs.remove(id)
-      guard attemptedRoomReadIDs.insert(id).inserted,
-        !proposals.contains(where: {
-          $0.settings == settings && $0.mutation.kind == .roomMessageRead
-            && $0.mutation.target == id
-        })
-      else { continue }
-      do {
-        let proposal = try await perform(
-          Mutation(.roomMessageRead, target: id), notifyOnSuccess: false)
-        if let result = proposal.result {
-          setResource(
-            ReadQuery(.roomMessage, id: id),
-            response: CLIResponse(data: result, operationID: proposal.id, warnings: []))
-        }
-      } catch {
-        notice =
-          "Read acknowledgement failed: \(error.localizedDescription). Any original proposal is retained in Diagnostics; it was not automatically retried."
-      }
-    }
+    startReceiptDrain()
+    await receiptTask?.value
   }
 
   public func acknowledgeDisplayedMessage(_ message: JSONValue) async {
     guard sceneForeground, visible, connected, observingReady, let actor, let id = message.id,
       message["recipient_id"]?.string == actor.id,
-      message["kind"]?.string != "agent-operation", message["agent_operation"] == nil,
-      (message["read_at"]?.integer ?? 0) <= 0, !attemptedReadIDs.contains(id)
+      !InboxPartition.isRuntimeControl(message), InboxPartition.isUnread(message),
+      !attemptedReadIDs.contains(id)
     else { return }
     pendingReadIDs.insert(id)
-    await acknowledgePendingMessageReads()
+    startReceiptDrain()
+    await receiptTask?.value
   }
 
-  private func acknowledgePendingMessageReads() async {
-    guard !acknowledgingMessageReads else { return }
-    acknowledgingMessageReads = true
-    defer { acknowledgingMessageReads = false }
+  private func startReceiptDrain() {
+    guard receiptTask == nil, !writing, connected, observingReady, visible, sceneForeground,
+      !pendingReadIDs.isEmpty || !pendingRoomReadIDs.isEmpty else { return }
     let token = session
-    while sceneForeground, visible, connected, observingReady, session == token, !writing,
-      !Task.isCancelled,
-      let id = pendingReadIDs.first
-    {
-      pendingReadIDs.remove(id)
-      guard attemptedReadIDs.insert(id).inserted,
-        !proposals.contains(where: {
-          $0.settings == settings && $0.mutation.kind == .messageRead && $0.mutation.target == id
-        })
-      else { continue }
-      do {
-        let proposal = try await perform(
-          Mutation(.messageRead, target: id), notifyOnSuccess: false)
-        if let result = proposal.result {
-          setResource(
-            ReadQuery(.message, id: id),
-            response: CLIResponse(data: result, operationID: proposal.id, warnings: []))
+    receiptTask = Task { [weak self] in
+      guard let self else { return }
+      defer {
+        if self.session == token {
+          self.activeReceipt = nil
+          self.receiptTask = nil
+          self.onBackgroundWorkChanged?(self.hasActiveBackgroundWork)
         }
-      } catch {
-        notice =
-          "Read acknowledgement failed: \(error.localizedDescription). Any original proposal is retained in Diagnostics; it was not automatically retried."
+      }
+      while self.sceneForeground, self.visible, self.connected, self.observingReady,
+        self.session == token, !self.writing, !Task.isCancelled
+      {
+        let read: Mutation
+        if let id = self.pendingReadIDs.popFirst() {
+          guard self.attemptedReadIDs.insert(id).inserted else { continue }
+          read = Mutation(.messageRead, target: id)
+        } else if let id = self.pendingRoomReadIDs.popFirst() {
+          guard self.attemptedRoomReadIDs.insert(id).inserted else { continue }
+          read = Mutation(.roomMessageRead, target: id)
+        } else { break }
+        guard !self.proposals.contains(where: {
+          $0.settings == self.settings && $0.mutation.kind == read.kind
+            && $0.mutation.target == read.target
+            && !($0.state == .rejected && $0.failure?.code == "cancelled-before-dispatch")
+        }) else { continue }
+        self.activeReceipt = read
+        do {
+          _ = try await self.submit(read, draftKey: nil, notifyOnSuccess: false, protectedExecute: nil,
+            backgroundReceipt: true)
+        } catch {
+          if self.session == token && !Task.isCancelled {
+            self.notice = "Read acknowledgement failed: \(error.localizedDescription). Any original proposal is retained in Diagnostics; it was not automatically retried."
+          }
+        }
+        if self.session == token { self.activeReceipt = nil }
       }
     }
+    onBackgroundWorkChanged?(hasActiveBackgroundWork)
   }
+
   public func ensureObserving() {
     guard visible, connected else { return }
     if watchTask == nil || !observingReady {
@@ -1315,7 +1396,10 @@ public final class AppModel {
       while !Task.isCancelled {
         guard let self, self.session == token, self.connected, self.visible else { return }
         let events = await client.observations()
-        self.resubscribe()
+        guard !Task.isCancelled, self.session == token, self.connected, self.visible else {
+          return
+        }
+        self.resubscribe(force: true)
         do {
           for try await event in events {
             try Task.checkCancellation()
@@ -1324,6 +1408,7 @@ public final class AppModel {
             case .connection(let live):
               self.observingReady = live
               if live {
+                self.startReceiptDrain()
                 self.watchError = nil
                 backoffSeconds = 1
               }
@@ -1486,12 +1571,17 @@ public final class AppModel {
   }
 
   public func messageCapturedAt(_ id: String) -> Date? {
-    resources.values.compactMap { state in
-      guard state.value?.id == id || state.items.contains(where: { $0.id == id }) else {
-        return nil
+    var latest = resources[ReadQuery(.message, id: id)]?.capturedAt
+    for (query, state) in resources {
+      switch query.kind {
+      case .inbox, .messageHistory, .threadPage, .thread:
+        guard let date = state.capturedAt, latest.map({ $0 < date }) ?? true,
+          state.items.contains(where: { $0.id == id }) else { continue }
+        latest = date
+      default: continue
       }
-      return state.capturedAt
-    }.max()
+    }
+    return latest
   }
 
   public func messageHelpTarget(_ message: JSONValue) -> String? {
@@ -1542,28 +1632,35 @@ public final class AppModel {
     guard visible, connected, let actor else { return [] }
     var queries = [
       ReadQuery(.agent, id: actor.id), ReadQuery(.identity), ReadQuery(.agents),
-      ReadQuery(.projects),
+      ReadQuery(.projects), ReadQuery(.rooms), inboxQuery, ReadQuery(.sessions),
     ]
     if section == .overview {
       queries += [
-        ReadQuery(.work), ReadQuery(.rooms), inboxQuery,
+        ReadQuery(.work),
         ReadQuery(.tasks, assignee: actor.id),
         ReadQuery(.mentions), ReadQuery(.note, scope: "company"),
         ReadQuery(.note, id: actor.id, scope: "agent"),
       ]
-    } else {
-      queries += activeQueries
     }
+    // The initial Overview route presents the same task list and inspector
+    // as Tasks, so its selected detail must be observed as well.
+    queries += activeQueries
     queries += Array(additionalQueries.keys)
     for query in queries {
       if let page = resources[query]?.pageOrder.last, !page.cursor.isEmpty { queries.append(page) }
     }
     return Array(Set(queries.filter(\.subscribable)))
   }
-  private func resubscribe() {
+  @ObservationIgnored private var subscriptionQueries: Set<ReadQuery> = []
+  private func resubscribe(force: Bool = false) {
     guard visible, connected, let client else { return }
-    subscriptionTask?.cancel()
     let queries = requestedSubscriptions()
+    let requested = Set(queries)
+    if !force, subscriptionTask?.isCancelled == false, subscriptionQueries == requested {
+      return
+    }
+    subscriptionTask?.cancel()
+    subscriptionQueries = requested
     let token = session
     let pendingClose = closingClient
     subscriptionTask = Task { [weak self] in
@@ -1575,9 +1672,11 @@ public final class AppModel {
         try await client.setSubscriptions(queries)
         guard !Task.isCancelled, self.session == token else { return }
         self.observingReady = true
+        self.startReceiptDrain()
         self.watchError = nil
       } catch {
         guard !Task.isCancelled, self.session == token else { return }
+        self.subscriptionQueries.removeAll()
         self.observingReady = false
         self.watchError = error.localizedDescription
       }
@@ -1642,6 +1741,19 @@ public final class AppModel {
     _ mutation: Mutation, draftKey: String? = nil, notifyOnSuccess: Bool = true,
     protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)? = nil
   ) async throws -> Proposal {
+    guard activeReceipt != mutation else {
+      throw CLIFailure.invalid("This read receipt is already being recorded.")
+    }
+    return try await submit(mutation, draftKey: draftKey, notifyOnSuccess: notifyOnSuccess,
+      protectedExecute: protectedExecute, backgroundReceipt: false)
+  }
+
+  private func submit(
+    _ mutation: Mutation, draftKey: String?, notifyOnSuccess: Bool,
+    protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)?,
+    backgroundReceipt: Bool
+  ) async throws -> Proposal {
+    let token = session
     guard !writing, let client, let originalBinding = binding, connected else {
       throw CLIFailure.invalid("Connect first; only one write can be dispatched at a time.")
     }
@@ -1722,8 +1834,10 @@ public final class AppModel {
       )
     }
     let owner = UUID()
-    writeOwner = owner
-    writing = true
+    if !backgroundReceipt {
+      writeOwner = owner
+      writing = true
+    }
     defer {
       if writeOwner == owner {
         writing = false
@@ -1745,20 +1859,46 @@ public final class AppModel {
     {
       project = try await client.query(ReadQuery(.project, id: projectID)).data
     }
+    guard token == session, binding == originalBinding, settings == connectedSettings else {
+      throw CancellationError()
+    }
+    try Task.checkCancellation()
     try HumanWritePolicy.check(
       mutation, actor: fresh, binding: originalBinding, basis: basis, project: project)
     var proposal = Proposal(
       binding: originalBinding, settings: settings, mutation: mutation, draftKey: draftKey)
     try await privateStore.save(proposal)
+    let prepared = proposal
     proposal.state = .sending
-    try await privateStore.save(proposal)
+    do {
+      try await privateStore.save(proposal)
+    } catch {
+      recordSavedProposal(prepared)
+      throw error
+    }
+    guard token == session, binding == originalBinding, !Task.isCancelled else {
+      // There was no transport call. Preserve that distinction from an
+      // interrupted in-flight write when this identity reconnects.
+      let sending = proposal
+      proposal.state = .rejected
+      proposal.failure = CLIFailure(
+        code: "cancelled-before-dispatch", message: "Cancelled before sending.")
+      do {
+        try await privateStore.save(proposal)
+        recordSavedProposal(proposal)
+      } catch {
+        recordSavedProposal(sending)
+        throw error
+      }
+      throw CancellationError()
+    }
     if mutation.kind == .sharingOpen {
       writing = false
       writeOwner = nil
     }
     return try await dispatch(
       &proposal, client: client, notifyOnSuccess: notifyOnSuccess,
-      protectedExecute: protectedExecute)
+      protectedExecute: protectedExecute, backgroundReceipt: backgroundReceipt)
   }
 
   public func replay(_ original: Proposal) async throws {
@@ -1853,7 +1993,7 @@ public final class AppModel {
       proposal.result = resolvedData
       proposal.failure = nil
       try await privateStore.save(proposal)
-      proposals = try await privateStore.proposals(binding: binding)
+      recordSavedProposal(proposal)
     } else if original.mutation.kind == .agentAdd,
       Self.isVerifiedPreInstallAdditionStop(resolvedData)
     {
@@ -1868,7 +2008,7 @@ public final class AppModel {
         )
       }
       try await privateStore.save(proposal)
-      proposals = try await privateStore.proposals(binding: binding)
+      recordSavedProposal(proposal)
     }
     return resolvedData
   }
@@ -1918,7 +2058,7 @@ public final class AppModel {
     settled.result = response.data
     settled.failure = CLIFailure(code: "prerequisite", message: reason)
     try await privateStore.save(settled)
-    proposals = try await privateStore.proposals(binding: binding)
+    recordSavedProposal(settled)
   }
 
   private func reconcilePreInstallAdditionIfProvenUnmodified(
@@ -1941,17 +2081,14 @@ public final class AppModel {
           "Verified pre-installation stop at stage 'created'; no changes were made on the target computer."
       )
       try await privateStore.save(settled)
-      proposals = try await privateStore.proposals(binding: binding)
+      recordSavedProposal(settled)
     } catch let fault as CLIFailure where fault.code == "not-found" {
       var settled = existing
       settled.state = .rejected
       settled.failure = CLIFailure(
         code: "prerequisite",
         message: "Original addition operation never created a target record.")
-      try? await privateStore.save(settled)
-      if let updated = try? await privateStore.proposals(binding: binding) {
-        proposals = updated
-      }
+      if (try? await privateStore.save(settled)) != nil { recordSavedProposal(settled) }
     } catch {
       // Preserve unresolved state on transport/unknown inspection errors.
     }
@@ -1976,17 +2113,14 @@ public final class AppModel {
       settled.result = response.data
       settled.failure = nil
       try await privateStore.save(settled)
-      proposals = try await privateStore.proposals(binding: binding)
+      recordSavedProposal(settled)
     } catch let fault as CLIFailure where fault.code == "not-found" {
       var settled = existing
       settled.state = .rejected
       settled.failure = CLIFailure(
         code: "prerequisite",
         message: "Original sharing viewer operation never created a session.")
-      try? await privateStore.save(settled)
-      if let updated = try? await privateStore.proposals(binding: binding) {
-        proposals = updated
-      }
+      if (try? await privateStore.save(settled)) != nil { recordSavedProposal(settled) }
     } catch {
       // Preserve unresolved state when session closure is not yet verified.
     }
@@ -1995,6 +2129,7 @@ public final class AppModel {
   private func revalidate(client: any AgentCLI, original: IdentityBinding) async throws
     -> AgentSnapshot
   {
+    let token = session
     do {
       let currentBinding = try IdentityBinding(try await client.query(ReadQuery(.identity)).data)
       guard currentBinding == original else {
@@ -2005,6 +2140,7 @@ public final class AppModel {
         )
       }
       let status = try await client.query(ReadQuery(.status))
+      guard token == session, binding == original else { throw CancellationError() }
       guard let raw = status.data["agent"] else {
         throw CLIFailure.protocolError("Status has no agent.")
       }
@@ -2017,7 +2153,7 @@ public final class AppModel {
       setResource(ReadQuery(.status), response: status)
       return fresh
     } catch {
-      modeObservedAt = nil
+      if token == session { modeObservedAt = nil }
       throw error
     }
   }
@@ -2203,11 +2339,25 @@ public final class AppModel {
     return try await driver.cache(attachment)
   }
 
+  // Reload the journal on connect. After a durable save, update only that operation.
+  // Concurrent viewers and receipts may finish out of creation order.
+  private func recordSavedProposal(_ proposal: Proposal) {
+    guard binding == proposal.binding else { return }
+    if let index = proposals.firstIndex(where: { $0.id == proposal.id }) {
+      proposals[index] = proposal
+    } else {
+      let index = proposals.firstIndex(where: { $0.createdAt <= proposal.createdAt }) ?? proposals.endIndex
+      proposals.insert(proposal, at: index)
+    }
+  }
+
   private func dispatch(
     _ proposal: inout Proposal, client: any AgentCLI, notifyOnSuccess: Bool = true,
-    protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)? = nil
+    protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)? = nil,
+    backgroundReceipt: Bool = false
   ) async throws -> Proposal {
     let dispatchSession = session
+    let lastDurable = proposal
     do {
       let mutation = proposal.mutation
       let operationID = proposal.id
@@ -2217,13 +2367,13 @@ public final class AppModel {
       }
       if mutation.kind == .sharingOpen {
         sharingTasks[operationID] = pending
-      } else {
+      } else if !backgroundReceipt {
         writeTask = pending
       }
       defer {
         if mutation.kind == .sharingOpen {
           sharingTasks[operationID] = nil
-        } else {
+        } else if !backgroundReceipt {
           writeTask = nil
         }
       }
@@ -2255,9 +2405,8 @@ public final class AppModel {
       proposal.failure = nil
       proposal.warnings = result.warnings
       try await privateStore.save(proposal)
-      let saved = try await privateStore.proposals(binding: proposal.binding)
       guard session == dispatchSession else { return proposal }
-      proposals = saved
+      recordSavedProposal(proposal)
       if mutation.isAgentControl { try await persistDiagnostics(operation: result.data) }
       if notifyOnSuccess {
         feedback = .success(
@@ -2278,10 +2427,10 @@ public final class AppModel {
       proposal.failure = fault
       do {
         try await privateStore.save(proposal)
-        let saved = try await privateStore.proposals(binding: proposal.binding)
-        if session == dispatchSession { proposals = saved }
+        if session == dispatchSession { recordSavedProposal(proposal) }
       } catch {
         if session == dispatchSession {
+          recordSavedProposal(lastDurable)
           notice =
             "The original proposal remains durable, but its result could not be saved: \(error.localizedDescription). Do not submit a replacement."
         }
@@ -2359,7 +2508,41 @@ public final class AppModel {
       break
     }
 
-    await refreshCurrent()
+    // Receipts already carry the authoritative item. Room summaries arrive on
+    // the persistent subscription; rereading every visited message here made
+    // opening a conversation progressively slower.
+    switch mutation.kind {
+    case .roomMessageRead, .messageRead:
+      return
+    case .roomSend:
+      let query = ReadQuery(.roomMessages, id: mutation.target)
+      if let id = data.id, data["room_id"]?.string == mutation.target {
+        let state = resource(query)
+        if !state.items.contains(where: { $0.id == id }) {
+          var page = state.pageValues[query]?.object ?? [:]
+          page["items"] = .array([data] + (page["items"]?.array ?? []))
+          state.installPage(query, value: .object(page), preservePosition: true)
+        }
+      }
+      invalidate([query, ReadQuery(.rooms), ReadQuery(.room, id: mutation.target)])
+      return
+    case .roomRead:
+      await refreshQueries([ReadQuery(.rooms), ReadQuery(.room, id: mutation.target)]
+        + activeQueries.filter { $0.kind == .rooms || ($0.kind == .roomMessages && $0.id == mutation.target) })
+      return
+    case .roomCreate, .roomChange:
+      invalidate([ReadQuery(.rooms)] + activeQueries.filter { $0.kind == .rooms })
+      return
+    case .messageSend, .messageReceipt, .requestReport, .announcementSend:
+      invalidate([inboxQuery] + activeQueries.filter { [.inbox, .messageHistory, .threadPage].contains($0.kind) })
+      return
+    case .sharingOpen, .sharingSelect, .sharingApprove, .sharingRevoke, .sharingInput,
+      .sharingReleaseInput, .assistanceOpen, .assistanceGrant, .assistanceRevoke, .sessionClose, .signInRequest:
+      let visible = Set(activeQueries + Array(additionalQueries.keys))
+      invalidate(visible.filter { [.sharing, .sharingSessions, .sessions, .grants].contains($0.kind) })
+      return
+    default: break
+    }
 
     let relatedKinds: Set<ReadQuery.Kind>
     switch mutation.kind {
@@ -2375,10 +2558,6 @@ public final class AppModel {
       relatedKinds = [.responsibilities, .responsibility]
     case .noteSet:
       relatedKinds = [.note, .noteHistory, .noteContext]
-    case .messageSend, .messageRead, .messageReceipt, .requestReport, .announcementSend:
-      relatedKinds = [.inbox, .messageHistory, .threadPage, .message]
-    case .roomCreate, .roomChange, .roomSend, .roomRead, .roomMessageRead:
-      relatedKinds = [.rooms, .room, .roomMessages, .roomMessage]
     case .mode, .status, .agentPreferences, .preferences:
       relatedKinds = [.agents, .agent, .diagnostics]
     case .usageReset, .usageReport:
@@ -2401,13 +2580,19 @@ public final class AppModel {
     default:
       relatedKinds = []
     }
-    let alreadyRefreshed = Set(activeQueries)
+    let visible = Set(activeQueries + Array(additionalQueries.keys))
     let candidates = resources.keys.filter { query in
-      query.cursor.isEmpty && relatedKinds.contains(query.kind) && !alreadyRefreshed.contains(query)
-        && resources[query]?.value != nil
+      guard query.cursor.isEmpty && relatedKinds.contains(query.kind) else { return false }
+      // Responsibilities have no subscription and may be filtered by different owners.
+      return query.kind == .responsibilities || visible.contains(query)
+        || (resources[query]?.value != nil && (query.id == mutation.target || query.id == data.id))
     }
-    for query in candidates {
-      await load(query)
+    if mutation.kind == .responsibilitySet {
+      await refreshQueries(candidates)
+    } else if relatedKinds.isEmpty {
+      invalidate(activeQueries)
+    } else {
+      invalidate(candidates)
     }
   }
 }

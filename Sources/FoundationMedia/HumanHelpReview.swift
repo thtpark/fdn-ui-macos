@@ -5,6 +5,7 @@ public struct HumanHelpButton: View {
   public let model: AppModel
   public let message: JSONValue
   @State private var diagnostics = false
+  @State private var opening = false
 
   public init(model: AppModel, message: JSONValue) {
     self.model = model
@@ -18,13 +19,24 @@ public struct HumanHelpButton: View {
       {
         TimelineView(.periodic(from: .now, by: 1)) { context in
           Button {
-            Task { await model.beginHumanHelp(message) }
+            opening = true
+            Task {
+              defer { opening = false }
+              await model.beginHumanHelp(message)
+            }
           } label: {
-            Label(
-              help.live(at: context.date) ? help.title : "Help request expired or resolved",
-              systemImage: help.mode == "vnc" ? "display" : "terminal")
+            if opening {
+              HStack {
+                ProgressView().controlSize(.small)
+                Text("Checking access…")
+              }
+            } else {
+              Label(
+                help.live(at: context.date) ? help.title : "Help request expired or resolved",
+                systemImage: help.mode == "vnc" ? "display" : "terminal")
+            }
           }
-          .disabled(!help.live(at: context.date) || !model.manualAvailable || model.preview)
+          .disabled(opening || !help.live(at: context.date) || !model.manualAvailable || model.preview)
           .accessibilityIdentifier("open-human-help")
         }
       }
@@ -116,7 +128,9 @@ public struct HumanHelpReview: View {
       Text(
         "Credentials stay only in the protected viewer. No clipboard sharing or transcript logging. Opening does not change automation mode or approve task execution."
       ).font(.callout)
-      if grant == nil {
+      if current == nil && failure == nil {
+        ProgressView("Checking permissions…").controlSize(.small)
+      } else if grant == nil {
         Text(
           "No exact active grant exists. Review this scope before authorizing a persistent, revocable grant; opening remains a separate explicit action."
         ).font(.callout).foregroundStyle(.secondary)
@@ -172,7 +186,12 @@ public struct HumanHelpReview: View {
     busy = true
     defer { busy = false }
     do {
+      let reviewedGrant = grant?.id
+      failure = nil
       try await revalidate()
+      guard reviewedGrant == grant?.id else {
+        throw CLIFailure.invalid("Permissions changed. Review the updated access before continuing.")
+      }
       guard let current else { throw CLIFailure.invalid("Fresh help metadata is required.") }
       if let grant {
         let fresh = try await model.readForHuman(ReadQuery(.grant, id: grant.id ?? ""))

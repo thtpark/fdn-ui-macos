@@ -4,6 +4,7 @@ public enum PrimaryDestination: String, CaseIterable, Identifiable, Sendable {
   case tasks = "Tasks"
   case messages = "Messages"
   case agents = "Agents"
+  case sessions = "Sessions"
   case library = "Library"
 
   public var id: String { rawValue }
@@ -13,6 +14,7 @@ public enum PrimaryDestination: String, CaseIterable, Identifiable, Sendable {
     case .tasks: "checklist"
     case .messages: "bubble.left.and.bubble.right"
     case .agents: "person.2"
+    case .sessions: "terminal"
     case .library: "books.vertical"
     }
   }
@@ -75,8 +77,9 @@ extension WorkspaceSection {
     case .overview, .tasks, .projects: .tasks
     case .messages, .chat: .messages
     case .agents: .agents
+    case .sessions: .sessions
     case .files, .notes, .publications, .activity, .knowledge: .library
-    case .usage, .workspaces, .providers, .sessions, .devices, .diagnostics, .help, .connection,
+    case .usage, .workspaces, .providers, .devices, .diagnostics, .help, .connection,
       .reference:
       nil
     }
@@ -84,7 +87,7 @@ extension WorkspaceSection {
 
   public var isAccountSection: Bool {
     switch self {
-    case .connection, .usage, .devices, .sessions, .workspaces, .providers, .diagnostics, .help:
+    case .connection, .usage, .devices, .workspaces, .providers, .diagnostics, .help:
       true
     default:
       false

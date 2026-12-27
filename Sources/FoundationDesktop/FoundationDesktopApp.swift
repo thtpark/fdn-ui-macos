@@ -61,7 +61,7 @@ struct FoundationDesktopApp: App {
         }
         ForEach(
           Array(
-            [WorkspaceSection.tasks, .messages, .projects, .agents, .files, .notes, .activity]
+            [WorkspaceSection.tasks, .messages, .projects, .agents, .files, .notes, .activity, .sessions]
               .enumerated()), id: \.offset
         ) { index, section in
           Button(section.title) { model.section = section }
