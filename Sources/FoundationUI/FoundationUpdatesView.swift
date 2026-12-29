@@ -199,12 +199,29 @@ struct FoundationUpdatesSheet: View {
     if let failure = updates.failure { return failure }
     if let reason = updates.snapshot?.message, !reason.isEmpty { return reason }
     if updates.needsLocalHelper { return "This Mac build is missing the signed Founder updater." }
+    if updates.busy, updates.snapshot?.followServer == true,
+      updates.snapshot?.state == .running
+    {
+      if updates.monitoring {
+        return
+          "Foundation is managing the remote updates. Continue here afterward to check the Founder."
+      }
+      if updates.remoteOnly {
+        return "Foundation is managing the workers. You can close the app and check back later."
+      }
+      return
+        "Workers update independently after server verification. Keep this Mac awake for the Founder."
+    }
     if updates.busy { return "Keep this Mac awake and connected. You can hide this window." }
     if updates.checking { return nil }
     if model.actor?.mode != "manual" { return "Switch the Founder to manual mode to update." }
     if updates.upToDate { return nil }
     if model.chatBusy { return "Wait for your current chat to finish." }
     if !model.observingReady { return "Waiting for the Founder connection." }
+    if updates.snapshot?.followServer == true {
+      return
+        "Installs the official GitHub release. After server verification, each AI worker updates independently and returns to AI mode."
+    }
     return
       "Installs the official GitHub release. Foundation pauses work during maintenance and restores prior agent modes after verification."
   }
@@ -266,10 +283,11 @@ struct FoundationUpdatesSheet: View {
     label: String, icon: String, color: Color, spinning: Bool
   ) {
     switch row.phase {
-    case "failed", "blocked", "denied", "declined":
+    case "failed", "blocked", "denied", "declined", "deferred":
       return ("Needs attention", "exclamationmark.circle", .orange, false)
     case "executing", "installing": return ("Installing", "", .foundationAccent, true)
     case "preparing", "preflight", "checking": return ("Checking", "", .foundationAccent, true)
+    case "verify-local": return ("Check receipt", "doc.text.magnifyingglass", .secondary, false)
     case "verifying", "installed": return ("Verifying", "", .foundationAccent, true)
     case "queued", "waiting", "accepted": return ("Waiting", "clock", .secondary, false)
     default:

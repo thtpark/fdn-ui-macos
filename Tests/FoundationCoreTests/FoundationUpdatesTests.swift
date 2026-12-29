@@ -5,6 +5,7 @@
   private actor SimulatedFounder: FounderUpdating {
     let cli: RolloutFixture
     var calls: [String] = []
+    var installedAtApply: Set<String>?
     let invalidReceipt: Bool
     init(_ cli: RolloutFixture, invalidReceipt: Bool = false) {
       self.cli = cli
@@ -26,6 +27,7 @@
       else { throw CLIFailure.invalid("Server has not verified") }
       if mode == .apply {
         await onPhase("installing")
+        installedAtApply = await cli.installed
         await cli.finishFounder()
       }
       return .init(
@@ -51,14 +53,21 @@
   final class FoundationUpdatesTests: XCTestCase {
     let cli = RolloutFixture()
     let settings = ConnectionSettings(executable: "/fixture/cli")
-    private func setup(_ found: (any FounderUpdating)?, preview: Bool = false) async throws
+    private func setup(
+      _ found: (any FounderUpdating)?, preview: Bool = false,
+      existing: URL? = nil
+    ) async throws
       -> FoundationUpdates
     {
-      let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+      let dir =
+        existing
+        ?? FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
         .appendingPathComponent(UUID().uuidString)
-      try FileManager.default.createDirectory(
-        at: dir, withIntermediateDirectories: false,
-        attributes: [.posixPermissions: 0o700])
+      if existing == nil {
+        try FileManager.default.createDirectory(
+          at: dir, withIntermediateDirectories: false,
+          attributes: [.posixPermissions: 0o700])
+      }
       addTeardownBlock { try FileManager.default.removeItem(at: dir) }
       let binding = try IdentityBinding(RolloutFixture.identity)
       let remote = FoundationRollout(
@@ -89,6 +98,82 @@
       XCTAssertEqual(targets, ["server", "two", "one"])
       XCTAssertEqual(local, ["precheck", "apply"])
       XCTAssertEqual(center.targets[1].officialRollbacks, 1)
+    }
+
+    func testOneCombinedApprovalRunsFounderAsSoonAsServerVerifies() async throws {
+      await cli.capability(true)
+      let helper = SimulatedFounder(cli)
+      let center = try await setup(helper)
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let installed = await helper.installedAtApply
+      XCTAssertEqual(installed, ["server"])
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["server", "one", "two"]])
+      let calls = await helper.calls
+      XCTAssertEqual(calls, ["precheck", "apply"])
+    }
+
+    private func reopened(_ helper: SimulatedFounder, alreadyCurrent: Bool) async throws
+      -> FoundationUpdates
+    {
+      let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        .appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(
+        at: dir, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+      await cli.capability(true)
+      let binding = try IdentityBinding(RolloutFixture.identity)
+      let previous = FoundationRollout(settings: settings, binding: binding, root: dir, runner: cli)
+      _ = try await previous.start(previous.check())
+      for id in ["server", "one", "two"] { await cli.makeCurrent(id) }
+      if alreadyCurrent { await cli.finishFounder() }
+      let center = try await setup(helper, existing: dir)
+      XCTAssertTrue(center.continuing)
+      XCTAssertTrue(center.canStart)
+      XCTAssertFalse(center.upToDate)
+      let initialCalls = await helper.calls
+      XCTAssertTrue(initialCalls.isEmpty)
+      return center
+    }
+
+    func testReopenedCombinedApprovalNeedsExplicitLocalContinuation() async throws {
+      let helper = SimulatedFounder(cli)
+      let center = try await reopened(helper, alreadyCurrent: false)
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let calls = await helper.calls
+      XCTAssertEqual(calls, ["precheck", "apply"])
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes.count, 1)
+    }
+
+    func testReopenedCombinedApprovalRechecksExistingFounderReceiptInsteadOfReapplying()
+      async throws
+    {
+      let helper = SimulatedFounder(cli)
+      let center = try await reopened(helper, alreadyCurrent: true)
+      XCTAssertEqual(center.snapshot?.founder.phase, "verify-local")
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let calls = await helper.calls
+      XCTAssertEqual(calls, ["status"])
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes.count, 1)
+    }
+
+    func testCombinedWorkersContinueAfterLocalReceiptFailure() async throws {
+      await cli.capability(true)
+      let helper = SimulatedFounder(cli, invalidReceipt: true)
+      let center = try await setup(helper)
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertFalse(center.upToDate)
+      XCTAssertNotNil(center.failure)
+      XCTAssertEqual(center.snapshot?.workers.map(\.phase), ["verified", "verified"])
+      let calls = await helper.calls
+      XCTAssertEqual(calls, ["precheck", "apply"])
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes.count, 1)
     }
 
     func testBadLocalReceiptLeavesWorkersUntouched() async throws {

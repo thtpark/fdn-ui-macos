@@ -46,7 +46,10 @@
       XCTAssertEqual(continued?.server.phase, "verified")
       XCTAssertEqual(continued?.founder.phase, "separate")
       await cli.finishFounder()
+      let before = await cli.inventories
       let second = try await manager.advance()
+      let afterAdvance = await cli.inventories
+      XCTAssertEqual(afterAdvance - before, 1)
       XCTAssertEqual(second?.workers.last?.phase, "executing")
       XCTAssertFalse(second?.founder.needsUpdate ?? true)
       await cli.finish()
@@ -65,6 +68,114 @@
       XCTAssertEqual(current.state, .current)
       let targets = await cli.applied
       XCTAssertEqual(targets, ["server", "two", "one"])
+    }
+
+    func testFollowServerAllowsWorkersToFinishIndependentlyWithoutReadingPausedModes() async throws
+    {
+      await cli.capability(true)
+      await cli.finishFounder()
+      let manager = try make()
+      let selected = try await manager.check()
+      XCTAssertEqual(selected.followServer, true)
+      let running = try await manager.start(selected)
+      XCTAssertEqual(running.workers.map(\.phase), ["waiting", "waiting"])
+      let count = await cli.inventories
+      await cli.makeCurrent("server")
+      await cli.inject(.waitingServer)
+      let checking = try await manager.status()
+      XCTAssertEqual(checking?.server.phase, "verifying")
+      XCTAssertTrue(checking?.server.needsUpdate == true)
+      await cli.inject(.modeChanged)
+      await cli.makeCurrent("two")
+      let resumed = try await make().status()
+      XCTAssertEqual(resumed?.server.phase, "verified")
+      XCTAssertEqual(resumed?.workers.map(\.phase), ["executing", "verified"])
+      XCTAssertEqual(resumed?.workers.last?.version, "0.3.93")
+      let whileRunning = await cli.inventories
+      XCTAssertEqual(whileRunning, count)
+      await cli.makeCurrent("one")
+      do {
+        _ = try await manager.status()
+        XCTFail("A changed mode was accepted at final verification")
+      } catch is CLIFailure {}
+      await cli.inject(.missingRetention)
+      let waiting = try await manager.status()
+      XCTAssertEqual(waiting?.state, .running)
+      XCTAssertEqual(waiting?.workers.map(\.phase), ["verified", "verifying"])
+      await cli.inject(.none)
+      let done = try await manager.status()
+      XCTAssertEqual(done?.state, .completed)
+      XCTAssertEqual(done?.workers.map(\.officialRollbacks), [1, 1])
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["server", "one", "two"]])
+    }
+
+    func testFollowServerOnlyUpdatesSelectedWorkersAndPinsCapability() async throws {
+      await cli.capability(true)
+      await cli.makeCurrent("one")
+      let manager = try make()
+      let selected = try await manager.check()
+      await cli.capability(false)
+      do {
+        _ = try await manager.start(selected)
+        XCTFail("Capability changed since approval")
+      } catch is CLIFailure {}
+      await cli.capability(true)
+      let current = try await manager.start(selected)
+      XCTAssertEqual(current.workers.map(\.phase), ["current", "waiting"])
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["server", "two"]])
+    }
+
+    func testFollowServerRefusesChangedWorkerRouteAndLostFollowFlag() async throws {
+      await cli.capability(true)
+      let manager = try make()
+      let selected = try await manager.check()
+      await cli.inject(.badWorkerRoute)
+      do {
+        _ = try await manager.start(selected)
+        XCTFail("Non-Foundation worker route")
+      } catch is CLIFailure {}
+      await cli.inject(.missingFlag)
+      let blocked = try await manager.start(selected)
+      XCTAssertEqual(blocked.state, .blocked)
+      let again = try await manager.start(selected)
+      XCTAssertEqual(again.state, .blocked)
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes.count, 1)
+    }
+
+    func testFollowServerRejectsMismatchedWorkerEvidenceAndRetainsBlockedPlan() async throws {
+      await cli.capability(true)
+      let manager = try make()
+      _ = try await manager.start(manager.check())
+      for id in ["server", "one", "two"] { await cli.makeCurrent(id) }
+      for reason in [RolloutFixture.Condition.reusedChallenge, .changedProposal, .wrongReceipt] {
+        await cli.inject(reason)
+        do {
+          _ = try await manager.status()
+          XCTFail("Invalid worker evidence \(reason)")
+        } catch is CLIFailure {}
+      }
+      await cli.inject(.blockedWorker)
+      let stopped = try await make().advance()
+      XCTAssertEqual(stopped?.state, .blocked)
+      XCTAssertEqual(stopped?.workers.map(\.phase), ["failed", "verified"])
+      XCTAssertEqual(stopped?.message, "Worker failed")
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["server", "one", "two"]])
+    }
+
+    func testNoCombinedSubmissionForWorkerOnlyUpdates() async throws {
+      await cli.capability(true)
+      await cli.makeCurrent("server")
+      await cli.finishFounder()
+      let manager = try make()
+      let selected = try await manager.check()
+      XCTAssertNotEqual(selected.followServer, true)
+      _ = try await manager.start(selected)
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["two"]])
     }
 
     func testManualAccountWithoutAComputerDoesNotBlockOrReceiveMaintenance() async throws {
@@ -199,7 +310,8 @@
     enum Condition {
       case none, modeChanged, generationChanged, wrongSource, wrongRoute, stale, busy,
         wrongIdentity, lostReply, blocked, extraRollback, assistance, activeRun,
-        offlineManual, offlineAI, promotedDuringPlan
+        offlineManual, offlineAI, promotedDuringPlan, blockedWorker, changedProposal,
+        reusedChallenge, wrongReceipt, waitingServer, badWorkerRoute, missingFlag, missingRetention
     }
     static let identity: JSONValue = .object([
       "state": .string("active"), "instance_id": .string("server"),
@@ -209,13 +321,19 @@
     let new = String(repeating: "b", count: 40)
     let hash = String(repeating: "1", count: 64)
     var applied: [String] = []
+    var scopes: [[String]] = []
+    var inventories = 0
+    var supportsFollow: Bool?
+    func capability(_ supported: Bool?) { supportsFollow = supported }
     var calls = 0
     var planPath: String?
     var condition: Condition = .none
     var installed: Set<String> = []
 
     func inject(_ value: Condition) { condition = value }
-    func finish() { if let id = applied.last { installed.insert(id) } }
+    func finish() {
+      if let id = scopes.last?.first(where: { !installed.contains($0) }) { installed.insert(id) }
+    }
     func finishFounder() { installed.insert("founder") }
     func makeCurrent(_ id: String) { installed.insert(id) }
 
@@ -327,6 +445,7 @@
         targets = try load(a[3])["targets"]!.array!
       }
       if a[1] == "check" {
+        if !targets.isEmpty { inventories += 1 }
         let rows = targets.map { target -> JSONValue in
           var row = target.object!
           let id = row["target_id"]!.string!
@@ -334,47 +453,56 @@
           row["version"] = version(id)
           row["commit"] = commit(id)
           row["upgrade_available"] = .bool(!installed.contains(id))
-          if id != "server" && installed.contains(id) {
+          if id != "server" && installed.contains(id)
+            && !(condition == .missingRetention && id == "two")
+          {
             row["official_rollbacks"] = .integer(condition == .extraRollback ? 2 : 1)
             row["protected_archives"] = .integer(id == "one" ? 1 : 0)
             row["current_rollback"] = .bool(true)
           }
           return .object(row)
         }
-        return .object([
+        var fields: [String: JSONValue] = [
           "foundation_version": version("server"), "foundation_commit": commit("server"),
           "foundation_upgrade_available": .bool(!installed.contains("server")),
           "targets": .array(rows),
           "local_version": version("founder"), "local_commit": commit("founder"),
           "latest": release(.string("darwin-arm64")),
-        ])
+        ]
+        if let supportsFollow { fields["follow_server_supported"] = .bool(supportsFollow) }
+        return .object(fields)
       }
       if a[1] == "plan" {
-        guard targets.count == 1, a[4] == "--output" else { throw CLIFailure.invalid("Plan") }
+        guard !targets.isEmpty, a[4] == "--output" else { throw CLIFailure.invalid("Plan") }
         let path = a[5]
         planPath = path
         let planID = "upgrade_" + String(repeating: "1", count: 32)
-        var route = targets[0].object!
-        route["via_foundation"] = .bool(true)
-        if condition == .wrongRoute { route["helper"] = .string("/other-service") }
-        let id = route["target_id"]!.string!
-        let challenge: JSONValue = .object([
-          "id": .string(planID + ".0"), "target_id": .string(id),
-          "role": route["role"]!, "instance_id": .string("server"),
-          "current_version": version(id),
-          "current_commit": condition == .wrongSource ? .string(new) : commit(id),
-          "generation": .integer(1),
-        ])
-        let proposal: JSONValue = .object([
-          "challenge": challenge, "release": release(route["platform"]!),
-          "backup_recipient": .string("recipient"),
-        ])
-        let item: JSONValue = .object([
-          "target": .object(route), "proposal": proposal, "preflight_id": .string("preflight_1"),
-        ])
+        let items = targets.enumerated().map { index, target -> JSONValue in
+          var route = target.object!
+          route["via_foundation"] = .bool(true)
+          if condition == .wrongRoute || (condition == .badWorkerRoute && index == 2) {
+            route["helper"] = .string("/other-service")
+          }
+          let id = route["target_id"]!.string!
+          let challenge: JSONValue = .object([
+            "id": .string(planID + "." + String(index)), "target_id": .string(id),
+            "role": route["role"]!, "instance_id": .string("server"),
+            "current_version": version(id),
+            "current_commit": condition == .wrongSource ? .string(new) : commit(id),
+            "generation": .integer(1),
+          ])
+          let proposal: JSONValue = .object([
+            "challenge": challenge, "release": release(route["platform"]!),
+            "backup_recipient": .string("recipient"),
+          ])
+          return .object([
+            "target": .object(route), "proposal": proposal,
+            "preflight_id": .string("preflight_" + String(index)),
+          ])
+        }
         let fields: [String: JSONValue] = [
           "id": .string(planID), "state": .string("planned"),
-          "operation_id": .string(operation), "items": .array([item]),
+          "operation_id": .string(operation), "items": .array(items),
           "recovery_key": .string(path + ".agekey"),
           "instance_id": .string("server"), "founder_id": .string("founder"),
           "version": .integer(2),
@@ -384,13 +512,17 @@
         return .object(["plan": .object(fields), "applied": .bool(false)])
       }
       var plan = try load(a[3]).object!
-      let proposal = plan["items"]!.array![0]["proposal"]!
-      let id = proposal["challenge"]!["target_id"]!.string!
+      let proposals = plan["items"]!.array!.map { $0["proposal"]! }
+      let ids = proposals.map { $0["challenge"]!["target_id"]!.string! }
+      let id = ids[0]
       if a[1] == "apply" {
-        guard a.suffix(2) == ["--rollout-window", "4h"], !applied.contains(id) else {
+        let flags = ["--rollout-window", "4h"] + (ids.count > 1 ? ["--follow-server"] : [])
+        guard Array(a.dropFirst(4)) == flags, !applied.contains(id) else {
           throw CLIFailure.invalid("Unexpected repeat submission")
         }
         applied.append(id)
+        scopes.append(ids)
+        if ids.count > 1 && condition != .missingFlag { plan["follow_server"] = .bool(true) }
         plan["state"] = .string("rollout-submitting")
         plan["rollout_window_seconds"] = .integer(14400)
         try write(plan, a[3])
@@ -401,29 +533,46 @@
         condition = .none
         throw CLIFailure(code: "not-found", message: "Waiting for receipt")
       }
-      var step: [String: JSONValue] = ["proposal": proposal, "state": .string("executing")]
-      var state = "running"
-      if condition == .blocked {
+      let serverConfirmed = installed.contains("server") && condition != .waitingServer
+      let steps = proposals.enumerated().map { index, proposal -> JSONValue in
+        let current = ids[index]
+        let hash = String(repeating: String(index + 1), count: 64)
+        var step: [String: JSONValue] = ["proposal": proposal, "state": .string("executing")]
+        if condition == .changedProposal && index == 1 { step["proposal"] = proposals[0] }
+        if index > 0 && !serverConfirmed {
+          step["state"] = .string("waiting")
+        } else if condition == .blocked || (condition == .blockedWorker && current == "one") {
+          step["state"] = .string("failed")
+          step["reason"] = .string("Worker failed")
+        } else if installed.contains(current) {
+          let original = proposal["challenge"]!["id"]!
+          let challenge =
+            index == 0 || condition == .reusedChallenge
+            ? original : JSONValue.string("upgrade_refreshed_" + current + ".0")
+          step["state"] = .string("completed")
+          step["reason"] = .string(
+            condition == .waitingServer && index == 0
+              ? "Final verification pending." : "Final verification passed.")
+          step["challenge_id"] = challenge
+          step["permit_sha256"] = .string(hash)
+          step["result"] = .object([
+            "challenge_id": condition == .wrongReceipt && index == 1 ? original : challenge,
+            "permit_sha256": .string(hash),
+            "backup_sha256": .string(hash), "resume_safe": .bool(true),
+            "version": version(current), "commit": commit(current),
+          ])
+        }
+        return .object(step)
+      }
+      var state = ids.allSatisfy(installed.contains) ? "completed" : "running"
+      if condition == .blocked || (condition == .blockedWorker && installed.contains("two")) {
         state = "blocked"
-        step["state"] = .string("failed")
-      } else if installed.contains(id) {
-        state = "completed"
-        let challenge = proposal["challenge"]!["id"]!
-        step["state"] = .string("completed")
-        step["reason"] = .string("Final verification passed.")
-        step["challenge_id"] = challenge
-        step["permit_sha256"] = .string(hash)
-        step["result"] = .object([
-          "challenge_id": challenge, "permit_sha256": .string(hash),
-          "backup_sha256": .string(hash), "resume_safe": .bool(true),
-          "version": version(id), "commit": commit(id),
-        ])
       }
       return .object([
         "rollout": .object([
           "id": plan["id"]!, "founder_id": .string("founder"),
           "window_seconds": .integer(14400), "state": .string(state),
-          "steps": .array([.object(step)]),
+          "steps": .array(steps),
         ])
       ])
     }

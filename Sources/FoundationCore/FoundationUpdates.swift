@@ -8,6 +8,7 @@
     func status() async throws -> FoundationUpdateSnapshot?
     func start(_ approved: FoundationUpdateSnapshot) async throws -> FoundationUpdateSnapshot
     func advance() async throws -> FoundationUpdateSnapshot?
+    func confirmFounder(_ receipt: FounderInstallation.Report) async throws
   }
   extension FoundationRollout: UpdateSource {}
 
@@ -72,16 +73,28 @@
     }
 
     public var needsLocalHelper: Bool {
-      !preview && snapshot?.founder.needsUpdate == true && founder == nil
+      !preview
+        && (snapshot?.founder.needsUpdate == true || snapshot?.founder.phase == "verify-local")
+        && founder == nil
     }
     public var canStart: Bool {
       guard !preview, !checking, !updating, !monitoring, failure == nil, !needsLocalHelper,
         let s = snapshot, s.inventoryComplete, s.server.id == binding.instanceID,
         s.founder.id == binding.agentID, s.state != .blocked, s.state != .running
       else { return false }
-      return s.canStart || (s.founder.needsUpdate && matches(s.server, s))
+      return s.canStart
+        || ((s.founder.needsUpdate || s.founder.phase == "verify-local")
+          && matches(s.server, s) && s.founder.mode == "manual")
     }
     public var busy: Bool { updating || monitoring }
+    public var remoteOnly: Bool {
+      guard let snapshot, snapshot.followServer == true, snapshot.state == .running,
+        snapshot.server.phase == "verified"
+      else { return false }
+      return !snapshot.founder.needsUpdate
+        || (localReceipt?.version == snapshot.latestVersion
+          && localReceipt?.commit == snapshot.latestCommit)
+    }
     public var targets: [FoundationUpdateTarget] {
       guard let s = snapshot else { return [] }
       var local = s.founder
@@ -288,13 +301,54 @@
           localPhase = nil
         }
         var submitted = false
+        var founderConfirmed = false
         while true {
           try requireSameScope(approved, value)
           present(value)
           if value.state == .blocked { return }
-          if value.state == .running {
+          // On a follow-server rollout, workers proceed independently as soon as
+          // the server verifies. This click also authorizes the local Founder then.
+          let delegated = value.followServer == true && value.server.phase == "verified"
+          if matches(value.server, approved) && approved.founder.needsUpdate && localReceipt == nil
+            && failure == nil && (value.state != .running || delegated)
+          {
+            do {
+              guard let founder, value.founder.version == approved.founder.version,
+                value.founder.commit == approved.founder.commit
+              else {
+                throw CLIFailure.invalid("The Founder source changed. Check versions again.")
+              }
+              stage = "Updating the Founder on this Mac…"
+              let receipt = try await founder.run(.apply, approved: value) { [weak self] in
+                self?.localPhase = $0
+              }
+              try receipt.validate(for: value, mode: .apply)
+              let fresh = try await source.versions()
+              guard matches(fresh.founder, approved), matches(fresh.server, approved),
+                fresh.latestCommit == approved.latestCommit,
+                fresh.latestVersion == approved.latestVersion
+              else {
+                throw CLIFailure.protocolError(
+                  "The updated Founder or server version could not be verified.")
+              }
+              localReceipt = receipt
+              localPhase = nil
+              value.founder = fresh.founder
+              present(value)
+            } catch {
+              // Do not issue a second local apply or interrupt independent workers.
+              guard delegated, value.state == .running else { throw error }
+              failure = Self.describe(error)
+              localPhase = "failed"
+            }
+          }
+          if delegated, let receipt = localReceipt, !founderConfirmed {
+            try await source.confirmFounder(receipt)
+            founderConfirmed = true
+          }
+          if value.state == .running || (delegated && value.state == .ready && founderConfirmed) {
             stage = nil
-            try await Task.sleep(for: delay)
+            if value.state == .running { try await Task.sleep(for: delay) }
             guard let current = try await source.status() else {
               throw CLIFailure.protocolError(
                 "Waiting for the original request. Check status before continuing.")
@@ -302,31 +356,7 @@
             value = current
             continue
           }
-          if matches(value.server, approved) && approved.founder.needsUpdate && localReceipt == nil
-          {
-            guard let founder, value.founder.version == approved.founder.version,
-              value.founder.commit == approved.founder.commit
-            else {
-              throw CLIFailure.invalid("The Founder source changed. Check versions again.")
-            }
-            stage = "Updating the Founder on this Mac…"
-            let receipt = try await founder.run(.apply, approved: value) { [weak self] in
-              self?.localPhase = $0
-            }
-            try receipt.validate(for: value, mode: .apply)
-            localReceipt = receipt
-            localPhase = nil
-            let fresh = try await source.versions()
-            guard matches(fresh.founder, approved), matches(fresh.server, approved),
-              fresh.latestCommit == approved.latestCommit,
-              fresh.latestVersion == approved.latestVersion
-            else {
-              throw CLIFailure.protocolError(
-                "The updated Founder or server version could not be verified.")
-            }
-            value.founder = fresh.founder
-            present(value)
-          }
+          guard failure == nil else { return }
           if value.state == .current || value.state == .completed {
             guard
               ([value.server, value.founder] + value.workers).allSatisfy({ matches($0, approved) })
@@ -374,7 +404,7 @@
       try requireSameScope(approved, fresh)
       let original = [approved.server, approved.founder] + approved.workers
       let observed = [fresh.server, fresh.founder] + fresh.workers
-      guard
+      guard approved.followServer == fresh.followServer,
         original.allSatisfy({ a in
           observed.contains(where: { b in
             a.id == b.id && a.version == b.version && a.commit == b.commit

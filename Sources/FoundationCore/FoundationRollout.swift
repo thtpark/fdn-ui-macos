@@ -47,6 +47,8 @@
     public var workers: [FoundationUpdateTarget]
     // Display only. Manual accounts have no implicit authority to receive maintenance.
     public var manualAccounts: [String]?
+    // Optional so existing single-target journals always retain their original semantics.
+    public var followServer: Bool?
     public var latestVersion: String
     public var latestCommit: String
     public var state: FoundationUpdateState
@@ -77,11 +79,28 @@
       if server.id == id { server.phase = phase }
       if let i = workers.firstIndex(where: { $0.id == id }) { workers[i].phase = phase }
     }
+
+    fileprivate mutating func verified(_ id: String) {
+      let version = latestVersion
+      let commit = latestCommit
+      func update(_ target: inout FoundationUpdateTarget) {
+        target.phase = "verified"
+        target.version = version
+        target.commit = commit
+        target.needsUpdate = false
+        // Only a new receiver inventory can report retention after activation.
+        target.officialRollbacks = nil
+        target.protectedArchives = nil
+        target.currentRollback = nil
+      }
+      if server.id == id { update(&server) }
+      if let i = workers.firstIndex(where: { $0.id == id }) { update(&workers[i]) }
+    }
   }
 
   /// The CLI owns release discovery, private recovery keys and all maintenance authority.
-  /// Each delegated plan has only one target, so a refusal before shutdown cannot
-  /// strand another machine's temporary pause. The local Founder is not a remote target.
+  /// Capable servers receive one explicit server-first approval. Older servers still
+  /// receive isolated single-target plans. The Founder only installs locally.
   public actor FoundationRollout {
     private let settings: ConnectionSettings
     private let binding: IdentityBinding
@@ -89,6 +108,8 @@
     private let runner: any ProcessRunning
     private let root: URL
     private var retentionChecks: [String: Int] = [:]
+    // Never restore this from disk. A reopened app rechecks the native Founder receipt.
+    private var confirmedFounderOperation: String?
 
     public init(
       settings: ConnectionSettings, binding: IdentityBinding, serverPlatform: String = "linux-amd64"
@@ -116,6 +137,23 @@
       let snapshot: Snapshot
       let releases: [String: JSONValue]
       let freeBytes: [String: Int64]
+    }
+
+    private struct Inspection {
+      let snapshot: Snapshot
+      var inventory: Inventory?
+    }
+
+    func confirmFounder(_ receipt: FounderInstallation.Report) throws {
+      let store = try journal()
+      defer { store.unlock() }
+      guard let request = try store.pending(), request.snapshot.followServer == true,
+        request.snapshot.founder.needsUpdate
+      else {
+        throw CLIFailure.invalid("The original Foundation request is unavailable.")
+      }
+      try receipt.validate(for: request.snapshot, mode: .status)
+      confirmedFounderOperation = request.operation
     }
 
     // Keep one local diagnostic for checks that stop before a plan exists. No
@@ -153,7 +191,7 @@
       let store = try journal()
       defer { store.unlock() }
       guard let request = try store.pending() else { return nil }
-      return try await inspect(request, store)
+      return try await inspect(request, store).snapshot
     }
 
     public func start(_ approved: FoundationUpdateSnapshot) async throws -> FoundationUpdateSnapshot
@@ -161,13 +199,21 @@
       try require(approved.canStart, "Refresh the complete inventory as the manual Founder.")
       let store = try journal()
       defer { store.unlock() }
+      let fresh: Inventory
       if let pending = try store.pending() {
         let verified = try await inspect(pending, store)
-        guard verified.canStart else { return verified }
-        try match(approved, verified)
-        return try await submit(verified, store)
+        guard verified.snapshot.canStart, let inventory = verified.inventory else {
+          return verified.snapshot
+        }
+        fresh = inventory
+      } else {
+        fresh = try await inventory()
       }
-      return try await submit(approved, store)
+      try match(approved, fresh.snapshot)
+      try require(
+        approved.followServer == fresh.snapshot.followServer,
+        "The server update capability changed. Check versions again.")
+      return try await submit(fresh, store)
     }
 
     /// Called only while the original explicit, user-initiated update is active.
@@ -177,8 +223,12 @@
       defer { store.unlock() }
       guard let request = try store.pending() else { return nil }
       let verified = try await inspect(request, store)
-      guard verified.canStart else { return verified }
-      return try await submit(verified, store)
+      // inspect has just validated the same live inventory, including original
+      // modes and generation. Reuse it only under this lock, never across polls.
+      guard verified.snapshot.canStart, let inventory = verified.inventory else {
+        return verified.snapshot
+      }
+      return try await submit(inventory, store)
     }
 
     private func command(_ args: [String], operation: String? = nil) async throws -> JSONValue {
@@ -381,6 +431,11 @@
           result.workers.append(installed)
         }
       }
+      if data["follow_server_supported"]?.boolean == true, result.server.needsUpdate,
+        result.workers.contains(where: \.needsUpdate)
+      {
+        result.followServer = true
+      }
       result.inventoryComplete = true
       result.state = result.remote.contains(where: \.needsUpdate) ? .ready : .current
       stage = .ready
@@ -398,7 +453,8 @@
       try privateWrite(try JSONValue.object(["targets": .array(targets)]).encoded(), url)
     }
 
-    private func match(_ approved: Snapshot, _ current: Snapshot, verified id: String? = nil) throws
+    private func match(_ approved: Snapshot, _ current: Snapshot, verified ids: Set<String> = [])
+      throws
     {
       try require(
         approved.latestVersion == current.latestVersion
@@ -408,7 +464,7 @@
       for (old, new) in zip(
         approved.remote + [approved.founder], current.remote + [current.founder])
       {
-        let upgraded = id == old.id || old.id == binding.agentID && !new.needsUpdate
+        let upgraded = ids.contains(old.id) || old.id == binding.agentID && !new.needsUpdate
         try require(
           old.id == new.id && old.name == new.name && old.mode == new.mode
             && old.generation == new.generation && old.platform == new.platform
@@ -421,14 +477,11 @@
       }
     }
 
-    private func submit(_ approved: Snapshot, _ store: UpdateJournal) async throws -> Snapshot {
-      let fresh = try await inventory()
+    private func submit(_ fresh: Inventory, _ store: UpdateJournal) async throws -> Snapshot {
       let current = fresh.snapshot
-      try match(approved, current)
       let remaining = current.workers.filter(\.needsUpdate)
       let worker = remaining.max { (fresh.freeBytes[$0.id] ?? -1) < (fresh.freeBytes[$1.id] ?? -1) }
-      guard current.canStart, let target = current.server.needsUpdate ? current.server : worker,
-        let release = fresh.releases[target.id]
+      guard current.canStart, let target = current.server.needsUpdate ? current.server : worker
       else {
         throw CLIFailure.invalid("No eligible remote installation remains.")
       }
@@ -436,7 +489,8 @@
       let folder = try store.create(op)
       let targets = folder.appendingPathComponent("targets.json")
       let url = folder.appendingPathComponent("plan.json")
-      try writeTargets([route(target.id, target.platform)], to: targets)
+      let selected = current.followServer == true ? [current.server] + remaining : [target]
+      try writeTargets(selected.map { route($0.id, $0.platform) }, to: targets)
       _ = try await authority(forWrite: true)
       try await requireQuiet(target)
       let response = try await command(
@@ -444,44 +498,55 @@
         operation: op)
       let plan = try privateJSON(url)
       guard response["applied"]?.boolean == false, response["plan"] == plan,
-        let items = plan["items"]?.array, items.count == 1,
-        let request = items.first, let proposal = request["proposal"],
-        let challenge = proposal["challenge"], let route = request["target"],
+        let items = plan["items"]?.array, items.count == selected.count,
         let planID = plan["id"]?.string
       else {
         throw CLIFailure.protocolError("No matching, unsubmitted native plan was returned.")
       }
-      let role = target.id == binding.instanceID ? "foundation" : "agent"
-      let ssh = route["ssh"]?.object ?? [:]
       try require(
         plan["state"]?.string == "planned" && plan["version"]?.integer == 2
           && plan["operation_id"]?.string == op && plan["founder_id"]?.string == binding.agentID
           && plan["instance_id"]?.string == binding.instanceID
           && planID.hasPrefix("upgrade_") && hex(String(planID.dropFirst(8)), 32)
           && plan["recovery_key"]?.string == url.path + ".agekey"
-          && plan["rollout_window_seconds"] == nil && plan["recovery_rollout_id"] == nil,
+          && plan["rollout_window_seconds"] == nil && plan["recovery_rollout_id"] == nil
+          && plan["follow_server"] == nil,
         "The plan identity, approval or recovery key location changed.")
-      try require(
-        route["role"]?.string == role && route["target_id"]?.string == target.id
-          && route["platform"]?.string == target.platform
-          && route["via_foundation"]?.boolean == true
-          && (route["helper"]?.string ?? "").isEmpty && (route["policy_file"]?.string ?? "").isEmpty
-          && route["sudo"]?.boolean != true
-          && ssh.values.allSatisfy { $0 == .string("") || $0 == .integer(0) }
-          && request["message_id"] == nil && request["permit"] == nil && request["result"] == nil
-          && request["preflight_id"]?.string?.hasPrefix("preflight_") == true,
-        "This plan requires a Foundation-only route and an unused preflight.")
-      try require(
-        challenge["id"]?.string == planID + ".0" && challenge["role"]?.string == role
-          && challenge["target_id"]?.string == target.id
-          && challenge["instance_id"]?.string == binding.instanceID
-          && challenge["generation"]?.integer == target.generation
-          && challenge["current_version"]?.string == target.version
-          && challenge["current_commit"]?.string == target.commit
-          && proposal["release"] == release
-          && proposal["backup_recipient"] == plan["backup_recipient"]
-          && plan["backup_recipient"]?.string?.isEmpty == false,
-        "Target, generation, current source or release changed during preflight.")
+      var preflights = Set<String>()
+      for (index, target) in selected.enumerated() {
+        let request = items[index]
+        guard let proposal = request["proposal"], let challenge = proposal["challenge"],
+          let route = request["target"], let release = fresh.releases[target.id],
+          let preflight = request["preflight_id"]?.string, preflight.hasPrefix("preflight_"),
+          preflights.insert(preflight).inserted
+        else {
+          throw CLIFailure.protocolError("Missing or repeated native preflight.")
+        }
+        let role = target.id == binding.instanceID ? "foundation" : "agent"
+        let ssh = route["ssh"]?.object ?? [:]
+        try require(
+          route["role"]?.string == role && route["target_id"]?.string == target.id
+            && route["platform"]?.string == target.platform
+            && route["via_foundation"]?.boolean == true
+            && (route["helper"]?.string ?? "").isEmpty
+            && (route["policy_file"]?.string ?? "").isEmpty
+            && route["sudo"]?.boolean != true
+            && ssh.values.allSatisfy { $0 == .string("") || $0 == .integer(0) }
+            && request["message_id"] == nil && request["permit"] == nil && request["result"] == nil,
+          "This plan requires a Foundation-only route and an unused preflight.")
+        try require(
+          challenge["id"]?.string == planID + "." + String(index)
+            && challenge["role"]?.string == role
+            && challenge["target_id"]?.string == target.id
+            && challenge["instance_id"]?.string == binding.instanceID
+            && challenge["generation"]?.integer == target.generation
+            && challenge["current_version"]?.string == target.version
+            && challenge["current_commit"]?.string == target.commit
+            && proposal["release"] == release
+            && proposal["backup_recipient"] == plan["backup_recipient"]
+            && plan["backup_recipient"]?.string?.isEmpty == false,
+          "Target, generation, current source or release changed during preflight.")
+      }
 
       // Revalidate before the single write. The CLI then verifies the private key,
       // published bundle, policy, current authority and admission constraints.
@@ -499,22 +564,35 @@
       try Task.checkCancellation()
       try store.record(pending)
       do {
-        _ = try await command(["upgrade", "apply", "--input", url.path, "--rollout-window", "4h"])
+        var args = ["upgrade", "apply", "--input", url.path, "--rollout-window", "4h"]
+        if current.followServer == true { args.append("--follow-server") }
+        _ = try await command(args)
       } catch {
         // A lost process or transport response cannot authorize another apply.
         if Task.isCancelled { throw CancellationError() }
       }
-      return try await inspect(pending, store)
+      return try await inspect(pending, store).snapshot
     }
 
     private func inspect(_ request: UpdateJournal.Intent, _ store: UpdateJournal) async throws
-      -> Snapshot
+      -> Inspection
     {
       let url = try store.plan(request)
       let plan = try privateJSON(url)
       var result = request.snapshot
       result.state = .running
-      result.mark(request.target, "queued")
+      let combined = request.snapshot.followServer == true
+      let selected = request.snapshot.remote.filter {
+        combined ? $0.needsUpdate : $0.id == request.target
+      }
+      guard let items = plan["items"]?.array, selected.first?.id == request.target,
+        items.count == selected.count,
+        !combined || (selected.count > 1 && request.target == binding.instanceID),
+        zip(selected, items).allSatisfy({ $0.id == $1["target"]?["target_id"]?.string })
+      else { throw CLIFailure.invalid("The retained update scope changed.") }
+      for target in selected {
+        result.mark(target.id, target.id == request.target ? "queued" : "waiting")
+      }
       try require(
         try fingerprint(plan) == request.digest && plan["id"]?.string == request.planID
           && plan["operation_id"]?.string == request.operation
@@ -524,13 +602,14 @@
         "The retained approval changed. No installation was requested.")
       guard let state = plan["state"]?.string,
         ["rollout-submitting", "rollout-accepted"].contains(state),
-        plan["rollout_window_seconds"]?.integer == 14400
+        plan["rollout_window_seconds"]?.integer == 14400,
+        plan["follow_server"] == (combined ? .bool(true) : nil)
       else {
         result.state = .blocked
         result.mark(request.target, "blocked")
         result.message =
           "The CLI could not confirm submission. Keep the original plan for inspection."
-        return result
+        return Inspection(snapshot: result)
       }
 
       let reply: JSONValue
@@ -542,89 +621,147 @@
         ["transport", "internal", "unavailable", "not-found"].contains(error.code)
       {
         result.message = "Waiting for Foundation to report the original request."
-        return result
+        return Inspection(snapshot: result)
       }
       guard let record = reply["rollout"], record["id"]?.string == request.planID,
         record["founder_id"]?.string == binding.agentID, record["window_seconds"]?.integer == 14400,
-        let steps = record["steps"]?.array, steps.count == 1, let step = steps.first,
-        step["proposal"] == plan["items"]?.array?.first?["proposal"],
-        let phase = step["state"]?.string
+        let steps = record["steps"]?.array, steps.count == selected.count,
+        zip(steps, items).allSatisfy({ $0["proposal"] == $1["proposal"] }),
+        let state = record["state"]?.string
       else {
         throw CLIFailure.protocolError("Foundation returned a different update request.")
       }
       // Preserve a small, private, per-plan observation even after the next
       // target becomes active. Never use observations to authorize a write.
-      func retain(_ value: Snapshot) throws -> Snapshot {
+      func retain(_ value: Snapshot, inventory: Inventory? = nil) throws -> Inspection {
         let file = url.deletingLastPathComponent().appendingPathComponent("observation.json")
         let temp = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         let encoded = try JSONEncoder().encode(value)
         try privateWrite(encoded, temp)
         try require(rename(temp.path, file.path) == 0, "Could not retain the update observation.")
-        return value
+        return Inspection(snapshot: value, inventory: inventory)
       }
-      switch record["state"]?.string {
-      case "blocked":
-        result.state = .blocked
-        result.mark(request.target, phase == "completed" ? "blocked" : phase)
-        result.message =
-          step["reason"]?.string ?? record["reason"]?.string
-          ?? "Foundation stopped this update. Check its original request."
-        return try retain(result)
-      case "running":
-        result.mark(request.target, phase == "completed" ? "verifying" : phase)
-        return try retain(result)
-      case "completed":
-        guard phase == "completed", step["reason"]?.string == "Final verification passed.",
+
+      var verified = Set<String>()
+      var challengeIDs = Set(
+        items.dropFirst().compactMap { $0["proposal"]?["challenge"]?["id"]?.string })
+      var permits = Set<String>()
+      for (index, step) in steps.enumerated() {
+        let id = selected[index].id
+        let phase = try step.requiredString("state")
+        if index > 0 && !verified.contains(request.target) {
+          try require(
+            ["waiting", "blocked"].contains(phase),
+            "Foundation has not verified the server before releasing workers.")
+        }
+        guard phase == "completed", step["reason"]?.string == "Final verification passed." else {
+          let reason = step["reason"]?.string ?? ""
+          var display = phase
+          if phase == "completed" {
+            let pending = reason.isEmpty || reason == "Final verification pending."
+            display = state == "running" && pending ? "verifying" : "blocked"
+          }
+          result.mark(id, display)
+          if result.message == nil
+            && ["blocked", "failed", "declined", "deferred"].contains(display)
+            && !reason.isEmpty
+          {
+            result.message = reason
+          }
+          continue
+        }
+        // The first target keeps its original challenge. Foundation issues each
+        // worker a fresh challenge for its approved proposal after server verification.
+        guard let challenge = step["challenge_id"]?.string, validID(challenge),
+          let original = step["proposal"]?["challenge"]?["id"]?.string,
+          index == 0 ? challenge == original : challenge != original,
+          challengeIDs.insert(challenge).inserted,
           let receipt = step["result"], receipt["resume_safe"]?.boolean == true,
           receipt["version"]?.string == result.latestVersion,
           receipt["commit"]?.string == result.latestCommit,
-          receipt["challenge_id"] == step["proposal"]?["challenge"]?["id"],
-          receipt["challenge_id"] == step["challenge_id"],
-          receipt["permit_sha256"] == step["permit_sha256"],
-          hex(receipt["permit_sha256"]?.string ?? "", 64),
+          receipt["challenge_id"]?.string == challenge,
+          let permit = step["permit_sha256"]?.string, hex(permit, 64),
+          permits.insert(permit).inserted, receipt["permit_sha256"]?.string == permit,
           hex(receipt["backup_sha256"]?.string ?? "", 64)
         else {
           throw CLIFailure.protocolError(
             "The installation or its rollback has no verified receipt.")
         }
+        verified.insert(id)
+        result.verified(id)
+      }
+      switch state {
+      case "blocked":
+        result.state = .blocked
+        result.message =
+          result.message ?? record["reason"]?.string
+          ?? "Foundation stopped this update. Check its original request."
+        return try retain(result)
+      case "running":
+        return try retain(result)
+      case "completed":
+        try require(
+          verified.count == selected.count, "Final verification is missing for an installation.")
       default: throw CLIFailure.protocolError("Unknown Foundation rollout state.")
       }
 
-      var observed: Snapshot
-      do { observed = try await inventory().snapshot } catch let fault as CLIFailure
+      // Temporary manual pauses are expected during the rollout. Check the fleet
+      // only after all selected receivers have finished and modes are restored.
+      let fresh: Inventory
+      do { fresh = try await inventory() } catch let fault as CLIFailure
         where ["internal", "transport", "unavailable"].contains(fault.code)
       {
-        result.mark(request.target, "verifying")
+        for id in verified { result.mark(id, "verifying") }
         result.message = "The installation finished. Waiting for a fresh inventory."
         return try retain(result)
       }
-      try match(request.snapshot, observed, verified: request.target)
+      var observed = fresh.snapshot
+      try match(request.snapshot, observed, verified: verified)
+      if combined {
+        observed.followServer = true
+        try require(
+          confirmedFounderOperation != request.operation || !observed.founder.needsUpdate,
+          "The Founder no longer matches its verified receipt. Inspect the local installation.")
+      }
       if request.snapshot.founder.needsUpdate && !observed.founder.needsUpdate {
         observed.founder.phase = "verify-local"
       }
-      observed.mark(request.target, "verified")
-      if let worker = observed.workers.first(where: { $0.id == request.target }),
-        !(try versionLess(observed.founder.version, "0.3.93")),
-        worker.officialRollbacks != 1 || worker.currentRollback != true
-      {
+      for id in verified { observed.mark(id, "verified") }
+      let unresolved = observed.workers.filter {
+        verified.contains($0.id) && ($0.officialRollbacks != 1 || $0.currentRollback != true)
+      }
+      if !unresolved.isEmpty, try combined || !versionLess(observed.founder.version, "0.3.93") {
         retentionChecks[request.operation, default: 0] += 1
         let waiting = (retentionChecks[request.operation] ?? 0) <= 10
-        observed.mark(worker.id, waiting ? "verifying" : "blocked")
+        for worker in unresolved { observed.mark(worker.id, waiting ? "verifying" : "blocked") }
         observed.state = waiting ? .running : .blocked
+        let names = unresolved.map(\.name).joined(separator: ", ")
         observed.message =
           waiting
-          ? "Waiting for \(worker.name) to confirm one verified rollback."
-          : "\(worker.name) updated but rollback retention remains unconfirmed. Refresh its status."
+          ? "Waiting for \(names) to confirm one verified rollback."
+          : "Rollback retention remains unconfirmed for \(names). Refresh status."
         return try retain(observed)
       }
       retentionChecks[request.operation] = nil
+      if combined && request.snapshot.founder.needsUpdate {
+        if observed.founder.needsUpdate || confirmedFounderOperation != request.operation {
+          observed.state = .ready
+          observed.message =
+            observed.founder.needsUpdate
+            ? "The remote updates finished. Continue to update the Founder on this Mac."
+            : "The remote updates finished. Continue to verify the Founder on this Mac."
+          return try retain(observed)
+        }
+        observed.founder.phase = "verified"
+      }
       if observed.state == .current {
         observed.state = .completed
-        _ = try retain(observed)
+        let done = try retain(observed)
         try store.finish(request)
-        return observed
+        confirmedFounderOperation = nil
+        return done
       }
-      return try retain(observed)
+      return try retain(observed, inventory: fresh)
     }
 
     private func directory() throws -> URL {
@@ -778,6 +915,8 @@
     // These are the only fields the CLI changes while submitting a rollout.
     fields.removeValue(forKey: "state")
     fields.removeValue(forKey: "rollout_window_seconds")
+    // Checked independently against the immutable approval scope.
+    fields.removeValue(forKey: "follow_server")
     return Data(SHA256.hash(data: try JSONValue.object(fields).encoded()))
   }
 

@@ -1286,7 +1286,7 @@ public final class AppModel {
 
   @discardableResult public func shutdown() async -> Bool {
     #if os(macOS)
-      if updates?.updating == true {
+      if let updates, updates.updating && !updates.remoteOnly {
         showingFoundationUpdates = true
         notice = "Keep Foundation open until the active update finishes."
         return false
