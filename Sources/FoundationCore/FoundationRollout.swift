@@ -41,6 +41,26 @@
     }
   }
 
+  // A failed pre-lease worker has a specific, temporary pause. No other
+  // manual account or blocked request is eligible for the recovery control.
+  struct WorkerRecovery: Codable, Sendable, Equatable {
+    let planID, targetID, permit, messageID: String
+    var pausedAt: Int64
+    let originalMiB, budgetMiB: Int64
+    var minimumMiB: Int64 { budgetMiB + 1025 }
+
+    static func shortage(_ message: String) -> (Int64, Int64)? {
+      let format =
+        /Insufficient backup space before service shutdown \(([0-9]{1,13}) MiB available, ([0-9]{1,13}) MiB budgeted\)\. Free space and request a fresh upgrade\./
+      guard let match = message.wholeMatch(of: format),
+        let available = Int64(match.1), let needed = Int64(match.2),
+        String(available) == match.1, String(needed) == match.2,
+        available < needed
+      else { return nil }
+      return (available, needed)
+    }
+  }
+
   public struct FoundationUpdateSnapshot: Sendable, Codable, Equatable {
     public var server: FoundationUpdateTarget
     public var founder: FoundationUpdateTarget
@@ -49,6 +69,13 @@
     public var manualAccounts: [String]?
     // Optional so existing single-target journals always retain their original semantics.
     public var followServer: Bool?
+    var recovery: WorkerRecovery?
+    var freeMiB: Int64?
+    public var mayRecover: Bool {
+      guard state == .blocked, inventoryComplete, let recovery, let freeMiB else { return false }
+      return freeMiB >= recovery.minimumMiB
+    }
+    public var hasCapacityFailure: Bool { recovery != nil && state == .blocked }
     public var latestVersion: String
     public var latestCommit: String
     public var state: FoundationUpdateState
@@ -296,10 +323,28 @@
         generation: generation)
     }
 
-    private func roster() async throws -> (workers: [AgentSnapshot], manual: [String]) {
+    private func roster(recovering pause: WorkerRecovery? = nil, readingPause: Bool = false)
+      async throws -> (
+        workers: [AgentSnapshot], manual: [String]
+      )
+    {
       let people = try await command(["agent", "list"])
       let agents = try (people.array ?? []).map(AgentSnapshot.init).filter(\.active)
-      let workers = agents.filter { !$0.founder && $0.mode == "ai" }
+      if let pause {
+        let reason =
+          "Temporary Founder-authorized upgrade " + pause.planID
+          + "; prior AI intent will resume only after exact verified maintenance"
+        guard let agent = agents.first(where: { $0.id == pause.targetID }),
+          !agent.founder, agent.mode == "manual",
+          agent.raw["mode_requested_by"]?.string == binding.agentID,
+          agent.raw["mode_reason"]?.string == reason,
+          let stamp = agent.raw["mode_changed_at"]?.integer, stamp >= pause.pausedAt,
+          stamp == pause.pausedAt || (readingPause && stamp - pause.pausedAt == 1)
+        else {
+          throw CLIFailure.invalid("The original worker pause could not be verified.")
+        }
+      }
+      let workers = agents.filter { !$0.founder && ($0.mode == "ai" || $0.id == pause?.targetID) }
       try require(
         workers.count < 32 && Set(agents.map(\.id)).count == agents.count
           && agents.filter(\.founder).map(\.id) == [binding.agentID]
@@ -307,7 +352,8 @@
         "The enrolled roster is missing, ambiguous or exceeds 32 remote targets.")
       // The agent directory includes human and inactive manual profiles. Decide scope
       // from mode before polling any computers. A stale AI worker must still block.
-      let manual = agents.filter { !$0.founder && $0.mode == "manual" }.map(\.name).sorted()
+      let manual = agents.filter { !$0.founder && $0.mode == "manual" && $0.id != pause?.targetID }
+        .map(\.name).sorted()
       return (workers.sorted { $0.id < $1.id }, manual)
     }
 
@@ -345,40 +391,49 @@
       }
     }
 
-    private func inventory() async throws -> Inventory {
+    private func computer(_ agent: AgentSnapshot, after earliest: Int64 = 0) async throws -> (
+      String, Int64, Int64?
+    ) {
+      let env = try await command(["agent", "environment", agent.id])
+      guard env["agent_id"]?.string == agent.id, let computers = env["computers"]?.array,
+        computers.count == 1, let computer = computers.first,
+        computer["binding_id"]?.string == agent.id, computer["stale"]?.boolean == false,
+        let now = env["server_observed_at"]?.integer,
+        let received = computer["received_at"]?.integer,
+        received > earliest, now >= received, now - received <= 90,
+        let gen = computer["generation"]?.integer, gen > 0,
+        let system = computer["observation"]?["system"]
+      else {
+        throw CLIFailure(
+          code: "unavailable", message: "Waiting for a fresh computer report from \(agent.name).",
+          retryable: true)
+      }
+      let platform = try system.requiredString("os") + "-" + system.requiredString("architecture")
+      try require(
+        ["linux-amd64", "linux-arm64", "darwin-arm64"].contains(platform),
+        "\(agent.name) has an unsupported native platform.")
+      return (platform, gen, computer["observation"]?["disk"]?["available_bytes"]?.integer)
+    }
+
+    private func inventory(recovering pause: WorkerRecovery? = nil) async throws -> Inventory {
       var stage = CheckStage.founder
       defer { try? saveCheckStage(stage) }
       let founder = try await authority()
       try require(
         ["linux-amd64", "linux-arm64"].contains(serverPlatform), "Unsupported server platform.")
       stage = .roster
-      let (agents, manual) = try await roster()
+      let (agents, manual) = try await roster(recovering: pause)
       stage = .computers
       var platforms = [binding.instanceID: serverPlatform]
       var generations = [binding.instanceID: Int64(1)]
       var free: [String: Int64] = [:]
       for agent in agents {
-        let env = try await command(["agent", "environment", agent.id])
-        guard env["agent_id"]?.string == agent.id, let computers = env["computers"]?.array,
-          computers.count == 1, let computer = computers.first,
-          computer["binding_id"]?.string == agent.id, computer["stale"]?.boolean == false,
-          let now = env["server_observed_at"]?.integer,
-          let received = computer["received_at"]?.integer,
-          received > 0, now >= received, now - received <= 90,
-          let gen = computer["generation"]?.integer, gen > 0,
-          let system = computer["observation"]?["system"]
-        else {
-          throw CLIFailure(
-            code: "unavailable", message: "Waiting for a fresh computer report from \(agent.name).",
-            retryable: true)
-        }
-        let platform = try system.requiredString("os") + "-" + system.requiredString("architecture")
-        try require(
-          ["linux-amd64", "linux-arm64", "darwin-arm64"].contains(platform),
-          "\(agent.name) has an unsupported native platform.")
+        let (platform, gen, bytes) = try await computer(
+          agent,
+          after: agent.id == pause?.targetID ? (pause?.pausedAt ?? 0) : 0)
         platforms[agent.id] = platform
         generations[agent.id] = gen
-        free[agent.id] = computer["observation"]?["disk"]?["available_bytes"]?.integer
+        free[agent.id] = bytes
       }
 
       stage = .inventory
@@ -477,13 +532,153 @@
       }
     }
 
-    private func submit(_ fresh: Inventory, _ store: UpdateJournal) async throws -> Snapshot {
+    private struct Recovery {
+      let request: UpdateJournal.Intent
+      let plan: JSONValue
+      let url: URL
+      let proof: WorkerRecovery
+    }
+
+    // Called only for a validated, blocked rollout and its exact, retained plan.
+    // Never assume an ordinary capacity error grants authority over a manual agent.
+    private func recoveryOffer(_ intent: UpdateJournal.Intent, record: JSONValue) async throws
+      -> Snapshot?
+    {
+      let original = intent.snapshot
+      guard intent.recoveryRolloutID == nil, original.followServer != true,
+        original.remote.filter(\.needsUpdate).map(\.id) == [intent.target],
+        !original.server.needsUpdate, !original.founder.needsUpdate,
+        original.founder.mode == "manual",
+        original.workers.allSatisfy({ $0.mode == "ai" }),
+        let i = original.workers.firstIndex(where: { $0.id == intent.target }),
+        record["state"]?.string == "blocked",
+        record["reason"]?.string?.hasPrefix(
+          "The first worker failed before Foundation issued a start lease.") == true,
+        let when = record["created_at"]?.integer, when > 0,
+        let steps = record["steps"]?.array, steps.count == 1, let step = steps.first,
+        step["state"]?.string == "failed", step["result"] == nil || step["result"] == .null,
+        step["challenge_id"]?.string == intent.planID + ".0",
+        let permit = step["permit_sha256"]?.string, hex(permit, 64),
+        let message = step["message_id"]?.string, validID(message),
+        let challenge = step["proposal"]?["challenge"],
+        challenge["id"] == step["challenge_id"], challenge["role"]?.string == "agent",
+        challenge["target_id"]?.string == intent.target,
+        challenge["generation"]?.integer == original.workers[i].generation,
+        challenge["current_version"]?.string == original.workers[i].version,
+        challenge["current_commit"]?.string == original.workers[i].commit,
+        let (before, budget) = WorkerRecovery.shortage(step["reason"]?.string ?? "")
+      else { return nil }
+      var proof = WorkerRecovery(
+        planID: intent.planID, targetID: intent.target, permit: permit,
+        messageID: message, pausedAt: when, originalMiB: before, budgetMiB: budget)
+      // Foundation reads its clock twice in the same transaction. Allow a second
+      // boundary only on first observation, then bind the exact recorded pause.
+      let active = try await roster(recovering: proof, readingPause: true).workers
+      try require(
+        active.map(\.id) == original.workers.map(\.id)
+          && zip(active, original.workers).allSatisfy { $0.name == $1.name },
+        "The worker roster changed since the failed update.")
+      proof.pausedAt = try active[i].raw.requiredInteger("mode_changed_at")
+      let (platform, generation, bytes) = try await computer(active[i], after: proof.pausedAt)
+      let target = original.workers[i]
+      guard platform == target.platform, generation == target.generation, let bytes, bytes >= 0
+      else {
+        throw CLIFailure.invalid(
+          "The original worker or its available storage could not be verified.")
+      }
+      let available = bytes / 1_048_576
+      var result = original
+      result.state = .blocked
+      result.workers[i].mode = "manual"
+      result.recovery = proof
+      result.freeMiB = available
+      result.mark(intent.target, result.mayRecover ? "recoverable" : "blocked")
+      result.message =
+        result.mayRecover
+        ? "\(target.name) stopped before shutdown. \(available) MiB is now available. Recovery updates only this worker and restores AI mode after verification."
+        : "\(target.name) stopped before shutdown. \(available) MiB available. Free another \(proof.minimumMiB - available) MiB and refresh to recover."
+      return result
+    }
+
+    private func requirePausedHeartbeat(_ proof: WorkerRecovery) async throws {
+      let report = try await command(["agent", "diagnose", proof.targetID])
+      guard report["agent_id"]?.string == proof.targetID, report["mode"]?.string == "manual",
+        report["stale"]?.boolean == false, report["state"]?.string == "paused",
+        report["reason"]?.string == "founder-paused",
+        let received = report["received_at"]?.integer, received >= proof.pausedAt,
+        let health = report["health"], health["mode"]?.string == "manual",
+        health["pending_reports"]?.integer == 0,
+        ["paused", "idle", "checking"].contains(health["phase"]?.string ?? ""),
+        ["", "founder-paused"].contains(health["blocker"]?.string ?? ""),
+        (health["journal_id"]?.string ?? "").isEmpty, (health["action_kind"]?.string ?? "").isEmpty
+      else {
+        throw CLIFailure.invalid("Wait for a fresh, idle worker report under the original pause.")
+      }
+    }
+
+    // A fresh approval is accepted only by the explicit recovery action. The CLI
+    // revalidates both recovery keys, and Foundation atomically checks pause
+    // revisions and consumes the old, never-leased authorization.
+    func recover(_ approved: FoundationUpdateSnapshot) async throws -> FoundationUpdateSnapshot {
+      let store = try journal()
+      defer { store.unlock() }
+      guard approved.mayRecover, let proof = approved.recovery, let request = try store.pending(),
+        request.planID == proof.planID, request.target == proof.targetID
+      else {
+        throw CLIFailure.invalid("Refresh the original blocked request before recovering.")
+      }
+      let live = try await inspect(request, store).snapshot
+      try require(
+        live.mayRecover && live.recovery == proof,
+        "The original failure, pause or available storage changed. Refresh status.")
+      try match(approved, live)
+      let url = try store.plan(request)
+      let recovery = Recovery(request: request, plan: try privateJSON(url), url: url, proof: proof)
+      let fresh = try await inventory(recovering: proof)
+      try match(live, fresh.snapshot)
+      try require(
+        (fresh.freeBytes[proof.targetID] ?? 0) / 1_048_576 >= proof.minimumMiB,
+        "The worker no longer has enough free space.")
+      try await requirePausedHeartbeat(proof)
+      return try await submit(fresh, store, recovery: recovery)
+    }
+
+    private func validateReplacement(_ new: JSONValue, _ old: JSONValue) throws {
+      guard let item = new["items"]?.array?.first, let prior = old["items"]?.array?.first,
+        new["id"] != old["id"], new["operation_id"] != old["operation_id"],
+        new["recovery_key"] != old["recovery_key"],
+        new["backup_recipient"] != old["backup_recipient"],
+        item["target"] == prior["target"], item["preflight_id"] != prior["preflight_id"],
+        item["proposal"]?["release"] == prior["proposal"]?["release"],
+        var fresh = item["proposal"]?["challenge"]?.object,
+        let previous = prior["proposal"]?["challenge"]?.object,
+        let nonce = fresh["nonce"]?.string, nonce.utf8.count == 43,
+        fresh["nonce"] != previous["nonce"],
+        fresh["expires_at"]?.integer != nil
+      else {
+        throw CLIFailure.invalid(
+          "Recovery requires a fresh challenge and key for the same release.")
+      }
+      for key in ["id", "nonce", "expires_at"] { fresh[key] = previous[key] }
+      try require(fresh == previous, "The worker source, identity or native policy changed.")
+    }
+
+    private func submit(_ fresh: Inventory, _ store: UpdateJournal, recovery: Recovery? = nil)
+      async throws -> Snapshot
+    {
       let current = fresh.snapshot
       let remaining = current.workers.filter(\.needsUpdate)
       let worker = remaining.max { (fresh.freeBytes[$0.id] ?? -1) < (fresh.freeBytes[$1.id] ?? -1) }
       guard current.canStart, let target = current.server.needsUpdate ? current.server : worker
       else {
         throw CLIFailure.invalid("No eligible remote installation remains.")
+      }
+      if let recovery {
+        try require(
+          !current.server.needsUpdate && !current.founder.needsUpdate
+            && remaining.count == 1 && target.id == recovery.proof.targetID
+            && target.mode == "manual",
+          "Only the original worker is eligible for recovery.")
       }
       let op = "op_" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
       let folder = try store.create(op)
@@ -550,22 +745,34 @@
 
       // Revalidate before the single write. The CLI then verifies the private key,
       // published bundle, policy, current authority and admission constraints.
-      let active = try await roster().workers
+      let active = try await roster(recovering: recovery?.proof).workers
       try require(
         active.map(\.id) == current.workers.map(\.id)
           && zip(active, current.workers).allSatisfy { $0.mode == $1.mode },
         "An agent or its mode changed during planning.")
       try await requireQuiet(target)
+      if let recovery {
+        try validateReplacement(plan, recovery.plan)
+        try await requirePausedHeartbeat(recovery.proof)
+        let latest = try await inspect(recovery.request, store).snapshot
+        try require(
+          latest.mayRecover && latest.recovery == recovery.proof,
+          "The original failure or the recovery requirements changed.")
+        try require(try privateJSON(recovery.url) == recovery.plan, "The original plan changed.")
+        try store.preserve(recovery.request)
+      }
       _ = try await authority(forWrite: true)
       try require(try privateJSON(url) == plan, "Native plan changed before approval.")
       let pending = UpdateJournal.Intent(
         operation: op, planID: planID, target: target.id,
-        profile: store.profile, snapshot: current, digest: try fingerprint(plan))
+        profile: store.profile, snapshot: recovery?.request.snapshot ?? current,
+        digest: try fingerprint(plan), recoveryRolloutID: recovery?.request.planID)
       try Task.checkCancellation()
       try store.record(pending)
       do {
         var args = ["upgrade", "apply", "--input", url.path, "--rollout-window", "4h"]
         if current.followServer == true { args.append("--follow-server") }
+        if let recovery { args += ["--recover-from", recovery.url.path] }
         _ = try await command(args)
       } catch {
         // A lost process or transport response cannot authorize another apply.
@@ -603,7 +810,8 @@
       guard let state = plan["state"]?.string,
         ["rollout-submitting", "rollout-accepted"].contains(state),
         plan["rollout_window_seconds"]?.integer == 14400,
-        plan["follow_server"] == (combined ? .bool(true) : nil)
+        plan["follow_server"] == (combined ? .bool(true) : nil),
+        plan["recovery_rollout_id"] == request.recoveryRolloutID.map(JSONValue.string)
       else {
         result.state = .blocked
         result.mark(request.target, "blocked")
@@ -692,6 +900,9 @@
       }
       switch state {
       case "blocked":
+        if let offer = try await recoveryOffer(request, record: record) {
+          return try retain(offer)
+        }
         result.state = .blocked
         result.message =
           result.message ?? record["reason"]?.string
@@ -795,6 +1006,7 @@
       let profile: Profile
       let snapshot: FoundationUpdateSnapshot
       let digest: Data
+      var recoveryRolloutID: String?
     }
 
     let directory: URL
@@ -843,6 +1055,18 @@
       let path = directory.appendingPathComponent(request.operation)
       try privateDirectory(path)
       return path.appendingPathComponent("plan.json")
+    }
+
+    func preserve(_ request: Intent) throws {
+      try require(try pending() == request, "The original approval changed during recovery.")
+      let retained = try plan(request).deletingLastPathComponent().appendingPathComponent(
+        "original-intent.json")
+      let bytes = try privateRead(marker)
+      if FileManager.default.fileExists(atPath: retained.path) {
+        try require(try privateRead(retained) == bytes, "The retained original approval changed.")
+      } else {
+        try privateWrite(bytes, retained)
+      }
     }
 
     func record(_ request: Intent) throws {
@@ -917,6 +1141,7 @@
     fields.removeValue(forKey: "rollout_window_seconds")
     // Checked independently against the immutable approval scope.
     fields.removeValue(forKey: "follow_server")
+    fields.removeValue(forKey: "recovery_rollout_id")
     return Data(SHA256.hash(data: try JSONValue.object(fields).encoded()))
   }
 

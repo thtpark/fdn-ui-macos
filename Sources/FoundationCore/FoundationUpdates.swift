@@ -8,6 +8,7 @@
     func status() async throws -> FoundationUpdateSnapshot?
     func start(_ approved: FoundationUpdateSnapshot) async throws -> FoundationUpdateSnapshot
     func advance() async throws -> FoundationUpdateSnapshot?
+    func recover(_ approved: FoundationUpdateSnapshot) async throws -> FoundationUpdateSnapshot
     func confirmFounder(_ receipt: FounderInstallation.Report) async throws
   }
   extension FoundationRollout: UpdateSource {}
@@ -80,8 +81,9 @@
     public var canStart: Bool {
       guard !preview, !checking, !updating, !monitoring, failure == nil, !needsLocalHelper,
         let s = snapshot, s.inventoryComplete, s.server.id == binding.instanceID,
-        s.founder.id == binding.agentID, s.state != .blocked, s.state != .running
+        s.founder.id == binding.agentID, s.state != .running
       else { return false }
+      if s.state == .blocked { return s.mayRecover && s.founder.mode == "manual" }
       return s.canStart
         || ((s.founder.needsUpdate || s.founder.phase == "verify-local")
           && matches(s.server, s) && s.founder.mode == "manual")
@@ -272,6 +274,22 @@
         stage = nil
       }
       do {
+        if approved.mayRecover {
+          stage = "Checking the original pause and available storage…"
+          var value = try await source.recover(approved)
+          while true {
+            try requireSameScope(approved, value)
+            present(value)
+            stage = nil
+            guard value.state == .running else { return }
+            try await Task.sleep(for: delay)
+            guard let next = try await source.status() else {
+              throw CLIFailure.protocolError(
+                "The original recovery could not be located. Check its receipt.")
+            }
+            value = next
+          }
+        }
         stage = "Checking the selected release…"
         var value = try await source.check()
         try requireSameApproval(approved, value)

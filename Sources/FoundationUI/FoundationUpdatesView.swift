@@ -158,11 +158,16 @@ struct FoundationUpdatesSheet: View {
         Spacer()
         Button(updates.busy ? "Hide" : "Close") { dismiss() }.keyboardShortcut(.cancelAction)
         if !updates.upToDate && !updates.busy {
-          Button(updates.continuing ? "Continue Update" : "Update Foundation") {
+          Button(
+            updates.snapshot?.hasCapacityFailure == true
+              ? "Recover Update" : (updates.continuing ? "Continue Update" : "Update Foundation")
+          ) {
             Task { await model.updateFoundation() }
           }.buttonStyle(.borderedProminent).tint(.foundationAccent)
             .disabled(!model.mayUpdateFoundation)
-            .accessibilityIdentifier("start-foundation-update")
+            .accessibilityIdentifier(
+              updates.snapshot?.hasCapacityFailure == true
+                ? "recover-foundation-update" : "start-foundation-update")
         }
       }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 16)
     }
@@ -186,6 +191,9 @@ struct FoundationUpdatesSheet: View {
   private var subtitle: String {
     if let step = updates.stage { return step }
     if updates.busy { return "Updating through Foundation…" }
+    if updates.snapshot?.mayRecover == true, updates.canStart {
+      return "Ready to recover one worker"
+    }
     if isWarning { return "Update needs attention" }
     if updates.upToDate { return "Foundation, Founder and AI workers are up to date" }
     if updates.continuing { return "Ready to continue" }
@@ -287,6 +295,7 @@ struct FoundationUpdatesSheet: View {
       return ("Needs attention", "exclamationmark.circle", .orange, false)
     case "executing", "installing": return ("Installing", "", .foundationAccent, true)
     case "preparing", "preflight", "checking": return ("Checking", "", .foundationAccent, true)
+    case "recoverable": return ("Recovery ready", "arrow.clockwise", .foundationAccent, false)
     case "verify-local": return ("Check receipt", "doc.text.magnifyingglass", .secondary, false)
     case "verifying", "installed": return ("Verifying", "", .foundationAccent, true)
     case "queued", "waiting", "accepted": return ("Waiting", "clock", .secondary, false)

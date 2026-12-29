@@ -176,6 +176,29 @@
       XCTAssertEqual(scopes.count, 1)
     }
 
+    func testRecoveryRequiresExplicitActionAndNeverStartsAnotherTarget() async throws {
+      let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        .appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(
+        at: dir, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+      for id in ["founder", "server", "two"] { await cli.makeCurrent(id) }
+      let binding = try IdentityBinding(RolloutFixture.identity)
+      let previous = FoundationRollout(settings: settings, binding: binding, root: dir, runner: cli)
+      _ = try await previous.start(previous.check())
+      await cli.diskFailure(free: 17000)
+      let center = try await setup(nil, existing: dir)
+      let before = await cli.scopes
+      XCTAssertEqual(before, [["one"]])
+      let approved = try XCTUnwrap(center.snapshot)
+      XCTAssertTrue(approved.mayRecover)
+      XCTAssertTrue(center.canStart)
+      await center.install(approved)
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let after = await cli.scopes
+      XCTAssertEqual(after, [["one"], ["one"]])
+    }
+
     func testBadLocalReceiptLeavesWorkersUntouched() async throws {
       let center = try await setup(SimulatedFounder(cli, invalidReceipt: true))
       await center.install(try XCTUnwrap(center.snapshot))

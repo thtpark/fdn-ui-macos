@@ -283,6 +283,101 @@
       XCTAssertEqual(applied.count, 1)
     }
 
+    private func capacityFailure(_ free: Int64 = 16000) async throws -> FoundationUpdateSnapshot {
+      for id in ["server", "founder", "two"] { await cli.makeCurrent(id) }
+      let manager = try make()
+      _ = try await manager.start(manager.check())
+      await cli.diskFailure(free: free)
+      let blocked = try await manager.status()
+      return try XCTUnwrap(blocked)
+    }
+
+    func testSingleWorkerCapacityRecoveryPreservesOldPlanAndRestoresAI() async throws {
+      let blocked = try await capacityFailure(14800)
+      XCTAssertTrue(blocked.hasCapacityFailure)
+      XCTAssertFalse(blocked.mayRecover)
+      let manager = try make()
+      do {
+        _ = try await manager.recover(blocked)
+        XCTFail("Missing recovery headroom")
+      } catch is CLIFailure {}
+      await cli.diskFailure(free: 14801)
+      let checked = try await manager.status()
+      let offered = try XCTUnwrap(checked)
+      XCTAssertTrue(offered.mayRecover)
+      XCTAssertFalse(offered.canStart)
+      let old = await cli.originalPlan
+      let oldURL = URL(fileURLWithPath: try XCTUnwrap(old))
+      let original = try Data(contentsOf: oldURL)
+      let result = try await manager.recover(offered)
+      XCTAssertEqual(result.state, .running)
+      XCTAssertEqual(result.workers.first?.phase, "executing")
+      XCTAssertEqual(try Data(contentsOf: oldURL), original)
+      let retained = oldURL.deletingLastPathComponent().appendingPathComponent(
+        "original-intent.json")
+      XCTAssertTrue(FileManager.default.fileExists(atPath: retained.path))
+      let attached = try await make().status()
+      XCTAssertEqual(attached?.state, .running)
+      do {
+        _ = try await make().recover(offered)
+        XCTFail("Recovery was repeated")
+      } catch is CLIFailure {}
+      await cli.finish()
+      let done = try await manager.status()
+      XCTAssertEqual(done?.state, .completed)
+      XCTAssertEqual(done?.workers.first?.mode, "ai")
+      XCTAssertEqual(done?.workers.first?.officialRollbacks, 1)
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["one"], ["one"]])
+    }
+
+    func testNoRecoveryFromAmbiguousFailureOrChangedPause() async throws {
+      let blocked = try await capacityFailure()
+      XCTAssertTrue(blocked.mayRecover)
+      let manager = try make()
+      for condition in [RolloutFixture.Condition.noLeaseProof, .hasResult, .badFailureText] {
+        await cli.inject(condition)
+        let check = try await manager.status()
+        XCTAssertFalse(check?.hasCapacityFailure ?? true)
+      }
+      for condition in [
+        RolloutFixture.Condition.changedPause, .peerManual, .stale,
+        .generationChanged, .oldReading, .staleHeartbeat, .busy, .activeRun, .assistance,
+        .changedPolicy, .reusedKey, .duplicateNonce, .capacityRace,
+      ] {
+        await cli.inject(condition)
+        do {
+          _ = try await manager.recover(blocked)
+          XCTFail("Unexpected recovery authority for \(condition)")
+        } catch is CLIFailure {}
+      }
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["one"]])
+    }
+
+    func testRecoveryBindsObservedPauseAcrossTransactionClockBoundary() async throws {
+      await cli.inject(.changedPause)
+      await cli.capability(false)
+      let blocked = try await capacityFailure()
+      XCTAssertTrue(blocked.mayRecover)
+      XCTAssertEqual(blocked.recovery?.pausedAt, 961)
+      let state = try await make().recover(blocked)
+      XCTAssertEqual(state.state, .running)
+      let requests = await cli.scopes
+      XCTAssertEqual(requests, [["one"], ["one"]])
+    }
+
+    func testNoRecoveryAfterPauseChangesDuringPlanning() async throws {
+      let blocked = try await capacityFailure()
+      await cli.inject(.changedPauseAfterPlan)
+      do {
+        _ = try await make().recover(blocked)
+        XCTFail("Accepted a superseded pause")
+      } catch is CLIFailure {}
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["one"]])
+    }
+
     func testAlreadyCurrentServerAndProtectedRollback() async throws {
       await cli.finishFounder()
       await cli.makeCurrent("server")
@@ -308,6 +403,10 @@
 
   actor RolloutFixture: ProcessRunning {
     enum Condition {
+      case changedPause, oldReading, staleHeartbeat, noLeaseProof, changedPolicy, reusedKey,
+        duplicateNonce,
+        capacityRace,
+        badFailureText, hasResult, peerManual, changedPauseAfterPlan
       case none, modeChanged, generationChanged, wrongSource, wrongRoute, stale, busy,
         wrongIdentity, lostReply, blocked, extraRollback, assistance, activeRun,
         offlineManual, offlineAI, promotedDuringPlan, blockedWorker, changedProposal,
@@ -328,26 +427,47 @@
     var calls = 0
     var planPath: String?
     var condition: Condition = .none
+    var capacityMiB: Int64?
+    var originalPlan: String?
+    let originalID = "upgrade_" + String(repeating: "1", count: 32)
+    func diskFailure(free: Int64) {
+      capacityMiB = free
+      if originalPlan == nil { originalPlan = planPath }
+    }
     var installed: Set<String> = []
 
     func inject(_ value: Condition) { condition = value }
     func finish() {
+      if originalPlan != nil && scopes.count == 1 { return }
       if let id = scopes.last?.first(where: { !installed.contains($0) }) { installed.insert(id) }
     }
     func finishFounder() { installed.insert("founder") }
     func makeCurrent(_ id: String) { installed.insert(id) }
 
     private func agent(_ id: String) -> JSONValue {
+      let paused = id == "one" && originalPlan != nil && !installed.contains(id)
       let manual =
-        id == "founder" || (condition == .modeChanged && id == "one")
+        paused || (id == "two" && condition == .peerManual) || id == "founder"
+        || (condition == .modeChanged && id == "one")
         || (id == "offline"
           && (condition == .offlineManual
             || (condition == .promotedDuringPlan && planPath == nil)))
-      return .object([
+      var fields: [String: JSONValue] = [
         "id": .string(id), "name": .string(id), "active": .bool(true),
         "mode": .string(manual ? "manual" : "ai"),
         "founder": .bool(id == "founder"), "revision": .integer(9),
-      ])
+      ]
+      if paused {
+        let changed =
+          condition == .changedPause
+          || (condition == .changedPauseAfterPlan && planPath != originalPlan)
+        fields["mode_changed_at"] = .integer(changed ? 961 : 960)
+        fields["mode_requested_by"] = .string("founder")
+        fields["mode_reason"] = .string(
+          "Temporary Founder-authorized upgrade " + originalID
+            + "; prior AI intent will resume only after exact verified maintenance")
+      }
+      return .object(fields)
     }
 
     private func version(_ id: String) -> JSONValue {
@@ -401,8 +521,23 @@
             ids.append("offline")
           }
           data = .array(ids.map(agent))
+        } else if a[1] == "diagnose" {
+          data = .object([
+            "agent_id": .string(a[2]), "mode": .string("manual"),
+            "stale": .bool(condition == .staleHeartbeat),
+            "state": .string("paused"), "reason": .string("founder-paused"),
+            "received_at": .integer(990),
+            "health": .object([
+              "mode": .string("manual"), "phase": .string("paused"),
+              "pending_reports": .integer(0),
+            ]),
+          ])
         } else if a[1] == "environment" {
-          let capacity: Int64 = a[2] == "one" ? 8_000_000_000 : 50_000_000_000
+          var capacity: Int64 = a[2] == "one" ? 8_000_000_000 : 50_000_000_000
+          if a[2] == "one", let capacityMiB {
+            capacity = capacityMiB * 1_048_576
+            if condition == .capacityRace, planPath != originalPlan { capacity = 0 }
+          }
           let observation: JSONValue = .object([
             "system": .object(["os": .string("linux"), "architecture": .string("amd64")]),
             "disk": .object(["available_bytes": .integer(capacity)]),
@@ -410,7 +545,7 @@
           let computer: JSONValue = .object([
             "binding_id": .string(a[2]), "stale": .bool(condition == .stale),
             "generation": .integer(condition == .generationChanged ? 4 : 1),
-            "received_at": .integer(980),
+            "received_at": .integer(condition == .oldReading ? 959 : 980),
             "observation": observation,
           ])
           data = .object([
@@ -476,7 +611,11 @@
         guard !targets.isEmpty, a[4] == "--output" else { throw CLIFailure.invalid("Plan") }
         let path = a[5]
         planPath = path
-        let planID = "upgrade_" + String(repeating: "1", count: 32)
+        let replacing = originalPlan != nil
+        let planID = replacing ? "upgrade_" + String(repeating: "2", count: 32) : originalID
+        let nonce = String(
+          repeating: replacing && condition != .duplicateNonce ? "b" : "a", count: 43)
+        let recipient = replacing && condition != .reusedKey ? "new-recipient" : "recipient"
         let items = targets.enumerated().map { index, target -> JSONValue in
           var route = target.object!
           route["via_foundation"] = .bool(true)
@@ -487,17 +626,20 @@
           let challenge: JSONValue = .object([
             "id": .string(planID + "." + String(index)), "target_id": .string(id),
             "role": route["role"]!, "instance_id": .string("server"),
+            "nonce": .string(nonce), "expires_at": .integer(1860),
+            "policy_sha256": .string(
+              condition == .changedPolicy ? String(repeating: "2", count: 64) : hash),
             "current_version": version(id),
             "current_commit": condition == .wrongSource ? .string(new) : commit(id),
             "generation": .integer(1),
           ])
           let proposal: JSONValue = .object([
             "challenge": challenge, "release": release(route["platform"]!),
-            "backup_recipient": .string("recipient"),
+            "backup_recipient": .string(recipient),
           ])
           return .object([
             "target": .object(route), "proposal": proposal,
-            "preflight_id": .string("preflight_" + String(index)),
+            "preflight_id": .string("preflight_" + String(index) + nonce),
           ])
         }
         let fields: [String: JSONValue] = [
@@ -506,7 +648,7 @@
           "recovery_key": .string(path + ".agekey"),
           "instance_id": .string("server"), "founder_id": .string("founder"),
           "version": .integer(2),
-          "backup_recipient": .string("recipient"),
+          "backup_recipient": .string(recipient),
         ]
         try write(fields, path)
         return .object(["plan": .object(fields), "applied": .bool(false)])
@@ -516,8 +658,15 @@
       let ids = proposals.map { $0["challenge"]!["target_id"]!.string! }
       let id = ids[0]
       if a[1] == "apply" {
-        let flags = ["--rollout-window", "4h"] + (ids.count > 1 ? ["--follow-server"] : [])
-        guard Array(a.dropFirst(4)) == flags, !applied.contains(id) else {
+        var flags = ["--rollout-window", "4h"] + (ids.count > 1 ? ["--follow-server"] : [])
+        if let originalPlan {
+          guard ids == ["one"], scopes == [["one"]], a[3] != originalPlan else {
+            throw CLIFailure.invalid("Recovery outside the original scope")
+          }
+          flags += ["--recover-from", originalPlan]
+          plan["recovery_rollout_id"] = .string(originalID)
+        }
+        guard Array(a.dropFirst(4)) == flags, originalPlan != nil || !applied.contains(id) else {
           throw CLIFailure.invalid("Unexpected repeat submission")
         }
         applied.append(id)
@@ -532,6 +681,30 @@
       if condition == .lostReply {
         condition = .none
         throw CLIFailure(code: "not-found", message: "Waiting for receipt")
+      }
+      if a[3] == originalPlan {
+        let reason =
+          "Insufficient backup space before service shutdown (10808 MiB available, 13776 MiB budgeted). Free space and request a fresh upgrade."
+        var failure: [String: JSONValue] = [
+          "proposal": proposals[0], "state": .string("failed"),
+          "reason": .string(condition == .badFailureText ? reason + " modified" : reason),
+          "challenge_id": .string(originalID + ".0"), "permit_sha256": .string(hash),
+          "message_id": .string("msg_original"),
+        ]
+        if condition == .hasResult { failure["result"] = .object([:]) }
+        return .object([
+          "rollout": .object([
+            "id": plan["id"]!, "founder_id": .string("founder"),
+            "window_seconds": .integer(14400), "created_at": .integer(960),
+            "state": .string("blocked"),
+            "reason": .string(
+              condition == .noLeaseProof
+                ? "Failed."
+                : "The first worker failed before Foundation issued a start lease. The original pauses remain in place."
+            ),
+            "steps": .array([.object(failure)]),
+          ])
+        ])
       }
       let serverConfirmed = installed.contains("server") && condition != .waitingServer
       let steps = proposals.enumerated().map { index, proposal -> JSONValue in
