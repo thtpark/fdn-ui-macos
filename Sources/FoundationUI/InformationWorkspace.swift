@@ -34,6 +34,19 @@ struct InformationWorkspace: View {
           LocalProviderManagementCard(model: model)
         }
         if section == .diagnostics {
+          if let updates = model.updates, model.actor?.founder == true {
+            WorkspaceCard {
+              HStack {
+                Label("Foundation updates", systemImage: "arrow.triangle.2.circlepath")
+                  .font(.headline)
+                if let version = updates.runningVersion { Text(version).foregroundStyle(.secondary) }
+                Spacer()
+                Button(updates.busy ? "View progress" : "Check for updates…") {
+                  model.showingFoundationUpdates = true
+                }
+              }
+            }
+          }
           AgentDiagnosticsBrowser(model: model)
         }
         if section == .devices && model.actor?.founder != true {

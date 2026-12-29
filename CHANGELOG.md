@@ -1,5 +1,51 @@
 # Unreleased
 
+## Foundation for macOS 0.4.39 (development)
+
+- Show the Foundation server and the Founder on this Mac separately from
+  automatic agent updates. Open **Show progress** to load agent counts.
+  Hiding progress or closing Updates stops polling.
+- Identify the one-time agent checks needed to install automatic updates.
+  Preserve existing approvals and recovery requests. If both installations
+  support automatic updates by version but the capability is missing, stop
+  before requesting any agent inventory.
+
+## Foundation for macOS 0.4.38 (development)
+
+- Approve a single Foundation server update on supported installations.
+  AI workers check for the verified release independently. Offline agents
+  can catch up later without keeping the Mac open.
+- Show aggregate worker progress in Updates, including when Foundation is
+  current. Unavailable worker reports do not delay server or Founder updates.
+- Keep existing update plans and recovery receipts on their original protocol.
+
+## Foundation for macOS 0.4.37 (development)
+
+- Recover one worker that ran out of space in a combined update after all
+  other installations verify. Show expired requests and blocked verification
+  alongside workers that are still running.
+
+## Foundation for macOS 0.4.36 (development)
+
+- Offer **Recover Update** for an unchanged single-worker pause after a
+  verified pre-start storage failure. Preserve the original receipts.
+- Use a single server and worker approval when the connection supports it.
+  Show each worker's progress as it updates independently.
+
+## Foundation for macOS 0.4.35 (development)
+
+- Show other manual accounts separately in Updates. Only the server, the
+  signed-in Founder and active AI workers participate in automatic updates.
+  A missing AI report or a change to the selected workers still stops submission.
+
+## Foundation for macOS 0.4.34 (development)
+
+- Add **Updates** for the Founder. Compare the running server with locally
+  hosted releases and the official stable GitHub release. Follow individual
+  installations and verify rollback counts from the same window.
+- Use the enrolled local Founder and signed, Foundation-routed requests for
+  the server and workers. Reopening the window only checks existing requests.
+
 - Group repeated server health observations in Messages. Keep every notice
   accessible and distinguish a status change from a settled reply request.
 - Group private deliveries and 1:1 rooms by agent in Messages. Add Needs you

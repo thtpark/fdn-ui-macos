@@ -52,6 +52,11 @@ struct FoundationDesktopApp: App {
     }
     .defaultSize(width: 1440, height: 940)
     .commands {
+      CommandGroup(after: .appInfo) {
+        if model.actor?.founder == true, model.updates != nil, model.connected {
+          Button("Foundation Updates…") { model.showingFoundationUpdates = true }
+        }
+      }
       CommandMenu("Go") {
         Button("Back") { model.goBack() }.keyboardShortcut("[").disabled(!model.canGoBack)
         Divider()

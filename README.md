@@ -9,8 +9,9 @@ access to either, requires separate written permission. Earlier versions
 retain the licenses under which they were released.
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Current development version `0.4.33` pairs with Foundation `0.3.86` (pinned in
-[foundation-source.json](foundation-source.json)) and includes a Founder-only
+Development version `0.4.39` supports Foundation's automatic agent updates
+from `0.3.94` and keeps the `0.3.93` helper SDK pinned in
+[foundation-source.json](foundation-source.json). It includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
 rooms), a Finder-style **Files** explorer, idle-generated recurring task
 schedules and occurrences, per-agent credit usage and Founder date-range
@@ -255,14 +256,73 @@ publishing the old editor. Chunk-client download receipts pass a private local
 acknowledgement while keeping the path in private local journals. Logical
 deletion is not backup, free-page, or recipient-copy erasure.
 
+## Update Foundation
+
+Sign in as the Founder and choose **Updates** in the sidebar or
+**Foundation → Foundation Updates…**. **Running** shows the connected server.
+**Hosted here** shows the latest unrevoked stable release of the local
+Foundation product, when the catalog identifies one unambiguously.
+**GitHub · stable** shows the official release selected by the installed CLI.
+The server version can still be checked when GitHub is unavailable.
+
+Review the release and click **Update Foundation** in manual mode.
+The server architecture defaults to Linux x86-64. For an ARM64 server,
+choose its architecture from the options menu before updating.
+
+With Foundation and the CLI at 0.3.94 or later advertising
+`autonomous_workers_supported`, the Founder approves one server update.
+The Mac pins the release and submits a Foundation-only plan. It does not
+enumerate workers or wait for their computers or tasks. After the server
+verifies, compatible AI workers discover that release independently. Offline
+workers can catch up on reconnect. The approval also covers AI workers
+enrolled later while the same release and Founder authorization remain valid.
+Manual and disabled accounts are excluded.
+The local Founder uses its own installer and recovery key. Keep the Mac
+connected until the Founder verifies. Workers can continue after you quit.
+
+Opening Updates and approving Foundation do not fetch the agent list or
+progress on these installations. Choose **Show progress** to see counts for
+the running server version, including when no new update is available.
+**Hide progress** or close the sheet to stop polling. The current total
+includes verified upgrades. Waiting means Foundation has not seen a matching
+release verification. Manual accounts appear separately and disabled accounts
+are excluded. A blocked agent or unavailable report cannot prevent the
+server or local Founder from updating. If the server and Founder are both
+at least 0.3.94 but automatic support is unconfirmed, the app stops before
+requesting an agent inventory.
+
+### Earlier approvals
+
+The one-time transition from 0.3.93 to 0.3.94 still checks each AI agent
+to install its automatic updater. Keep the Mac awake until all installations
+verify. Existing plans retain their original scope. Installations with only
+`follow_server_supported` use one combined server and worker plan. Older
+installations use separate plans and need the Mac until the sequence
+finishes. These flows check the enrolled AI workers before submission, so
+an offline worker or a changed roster can prevent an update.
+
+If a single worker runs out of space before its start lease, refresh after
+freeing space. **Recover Update** requires the original pause and a fresh
+capacity report. It requests a new plan for that worker alone. Foundation
+restores prior AI mode only after verifying the installation.
+For a combined rollout, recovery becomes available after the server,
+Founder and every other selected worker verify. The app checks the other
+workers' rollback counts again when recovery finishes. It keeps the original
+plan and its key alongside the new recovery request.
+
+If a request stops, keep the original approvals and keys. The app checks
+an uncertain request by ID and does not repeat an installation. After
+relaunch, **Continue Update** authorizes the remaining verified scope.
+The app keeps remote plans under its private Application Support directory.
+The [local Founder updater](scripts/founder-update/README.md) requires the
+existing supervised installation on the primary Mac and its verified receipt.
+
 ## CLI/server compatibility
 
-[foundation-source.json](foundation-source.json) pins Foundation 0.3.86, API and
-native protocol 2, server SQL16 and local SQL1. The native payload fingerprint
-changes in this release. To upgrade from 0.3.85, follow the coordinated cutover
-in the pinned core repository's DEPLOYMENT.md. Prepare every receiver with a
-verified backup and authorization while the old server is available. Activate
-the server and matching workers together. Older servers cannot open SQL16.
+[foundation-source.json](foundation-source.json) pins Foundation 0.3.93, API and
+native protocol 2, server SQL16 and local SQL1. The delegated update flow
+requires compatible receivers and supports the 0.3.92 to 0.3.93 transition.
+Follow the core deployment guide for earlier protocol migrations.
 
 Missing CLI capabilities fail explicitly; connecting or updating this app never
 installs or upgrades Foundation, falls back to a shell, adopts old state, or
@@ -271,13 +331,16 @@ neither a server nor an enrolled identity.
 
 ## Build and run
 
-Requires Apple Silicon, macOS 14+, npm and Xcode with Swift 6. The current development
+Requires Apple Silicon, macOS 14+, npm, Go 1.27+ and Xcode with Swift 6. The current development
 build was validated with Xcode 27.1 / Swift 6.4 on an arm64 Mac; the deployment
 target is not a claim of runtime qualification on every older macOS version.
 
 ### Build on the Founder's Mac
 
 From the reviewed checkout, build the optimized app and open it locally.
+The script can fetch the pinned Foundation SDK or accept its clean checkout
+via `--core PATH`. Populate the SDK's Go module cache with `go mod download`
+before building the helper offline.
 
 ```sh
 bash scripts/build-app.sh --development-release
@@ -296,7 +359,8 @@ instead. Run `swift test` for additional coverage. For a debug build use
 
 SwiftPM resolves the pinned SwiftTerm dependency. The script uses
 `npm ci --ignore-scripts` to bundle pinned noVNC assets and notices. The
-terminal uses CoreGraphics. No Foundation binaries are bundled.
+terminal uses CoreGraphics. The app bundles the signed local updater.
+The connected CLI and running services remain separately installed.
 
 ### Optional distribution to other Macs
 
