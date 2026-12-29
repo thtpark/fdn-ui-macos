@@ -9,7 +9,7 @@ access to either, requires separate written permission. Earlier versions
 retain the licenses under which they were released.
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Current development version `0.4.33` pairs with Foundation `0.3.86` (pinned in
+Current development version `0.4.34` pairs with Foundation `0.3.93` (pinned in
 [foundation-source.json](foundation-source.json)) and includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
 rooms), a Finder-style **Files** explorer, idle-generated recurring task
@@ -255,14 +255,38 @@ publishing the old editor. Chunk-client download receipts pass a private local
 acknowledgement while keeping the path in private local journals. Logical
 deletion is not backup, free-page, or recipient-copy erasure.
 
+## Update Foundation
+
+Sign in as the Founder and choose **Updates** in the sidebar or
+**Foundation → Foundation Updates…**. **Running** shows the connected server.
+**Hosted here** shows the latest unrevoked stable release of the local
+Foundation product, when the catalog identifies one unambiguously.
+**GitHub · stable** shows the official release selected by the installed CLI.
+The server version can still be checked when GitHub is unavailable.
+
+Review the targets and click **Update Foundation** in manual mode.
+The server architecture defaults to Linux x86-64. For an ARM64 server,
+choose its architecture from the options menu before updating.
+The app pins the official release, submits the server first, checks the
+signed local Founder installation, then updates enrolled agents one at a time
+through Foundation. Each remote installation has a separate recovery key
+and request. Foundation restores unchanged temporary pauses after verification.
+Keep this Mac connected until the sequence finishes. Hiding the window
+continues the update. Opening it again checks the existing request.
+
+If a request stops, keep the original approvals and keys. The app checks
+an uncertain request by ID and does not repeat an installation. After
+relaunch, **Continue Update** authorizes the remaining verified scope.
+The app keeps remote plans under its private Application Support directory.
+The [local Founder updater](scripts/founder-update/README.md) requires the
+existing supervised installation on the primary Mac and its verified receipt.
+
 ## CLI/server compatibility
 
-[foundation-source.json](foundation-source.json) pins Foundation 0.3.86, API and
-native protocol 2, server SQL16 and local SQL1. The native payload fingerprint
-changes in this release. To upgrade from 0.3.85, follow the coordinated cutover
-in the pinned core repository's DEPLOYMENT.md. Prepare every receiver with a
-verified backup and authorization while the old server is available. Activate
-the server and matching workers together. Older servers cannot open SQL16.
+[foundation-source.json](foundation-source.json) pins Foundation 0.3.93, API and
+native protocol 2, server SQL16 and local SQL1. The delegated update flow
+requires compatible receivers and supports the 0.3.92 to 0.3.93 transition.
+Follow the core deployment guide for earlier protocol migrations.
 
 Missing CLI capabilities fail explicitly; connecting or updating this app never
 installs or upgrades Foundation, falls back to a shell, adopts old state, or
@@ -271,13 +295,16 @@ neither a server nor an enrolled identity.
 
 ## Build and run
 
-Requires Apple Silicon, macOS 14+, npm and Xcode with Swift 6. The current development
+Requires Apple Silicon, macOS 14+, npm, Go 1.27+ and Xcode with Swift 6. The current development
 build was validated with Xcode 27.1 / Swift 6.4 on an arm64 Mac; the deployment
 target is not a claim of runtime qualification on every older macOS version.
 
 ### Build on the Founder's Mac
 
 From the reviewed checkout, build the optimized app and open it locally.
+The script can fetch the pinned Foundation SDK or accept its clean checkout
+via `--core PATH`. Populate the SDK's Go module cache with `go mod download`
+before building the helper offline.
 
 ```sh
 bash scripts/build-app.sh --development-release
@@ -296,7 +323,8 @@ instead. Run `swift test` for additional coverage. For a debug build use
 
 SwiftPM resolves the pinned SwiftTerm dependency. The script uses
 `npm ci --ignore-scripts` to bundle pinned noVNC assets and notices. The
-terminal uses CoreGraphics. No Foundation binaries are bundled.
+terminal uses CoreGraphics. The app bundles the signed local updater.
+The connected CLI and running services remain separately installed.
 
 ### Optional distribution to other Macs
 

@@ -81,6 +81,38 @@ public final class AppModel {
   }
   public var settings: ConnectionSettings
   public private(set) var connected = false
+  #if os(macOS)
+    public private(set) var updates: FoundationUpdates?
+    public var showingFoundationUpdates = false
+    public var mayUpdateFoundation: Bool {
+      guard let updates else { return false }
+      return founderAdministrationAvailable && !preview && !chatBusy && updates.canStart
+        && updates.binding == binding && settings == connectedSettings && settings == updates.settings
+    }
+
+    public func updateFoundation() async {
+      guard mayUpdateFoundation, let updates, let approved = updates.snapshot,
+        let original = binding, let client else { return }
+      writing = true
+      defer { writing = false }
+      do {
+        await receiptTask?.value
+        guard await flushDrafts() else { return }
+        let fresh = try await revalidate(client: client, original: original)
+        guard fresh.founder, fresh.mode == "manual", self.updates === updates,
+              settings == connectedSettings, !chatBusy else {
+          throw CLIFailure.invalid("Reconnect as the manual Founder before updating.")
+        }
+        await updates.install(approved)
+        if updates.upToDate {
+          await load(ReadQuery(.version), fresh: true)
+          await load(ReadQuery(.status), fresh: true)
+        }
+      } catch {
+        updates.authorizationFailed()
+      }
+    }
+  #endif
   public private(set) var connecting = false
   public private(set) var actor: AgentSnapshot?
   public private(set) var binding: IdentityBinding?
@@ -496,6 +528,12 @@ public final class AppModel {
       }
       connected = true
       availableCommands = Set(commands)
+      #if os(macOS)
+        if newActor.founder && (suppliedClient == nil || preview) {
+          updates = FoundationUpdates(settings: settings, binding: newBinding, preview: preview)
+          updates?.resumeObservation()
+        }
+      #endif
       observingReady = true
       currentRoute = route()
       connecting = false
@@ -533,6 +571,11 @@ public final class AppModel {
 
   public func disconnect() {
     guard !writing else { return }
+    #if os(macOS)
+      updates?.detach()
+      updates = nil
+      showingFoundationUpdates = false
+    #endif
     restoringRoute = true
     session = UUID()
     let draining = receiptTask
@@ -1242,6 +1285,13 @@ public final class AppModel {
   }
 
   @discardableResult public func shutdown() async -> Bool {
+    #if os(macOS)
+      if updates?.updating == true {
+        showingFoundationUpdates = true
+        notice = "Keep Foundation open until the active update finishes."
+        return false
+      }
+    #endif
     do { try await draftFlusher?() } catch {
       notice =
         "Quit was stopped because the current draft could not be saved: \(error.localizedDescription)"

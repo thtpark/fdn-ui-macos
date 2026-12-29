@@ -1,0 +1,138 @@
+#if os(macOS)
+  import XCTest
+  @testable import FoundationCore
+
+  private actor SimulatedFounder: FounderUpdating {
+    let cli: RolloutFixture
+    var calls: [String] = []
+    let invalidReceipt: Bool
+    init(_ cli: RolloutFixture, invalidReceipt: Bool = false) {
+      self.cli = cli
+      self.invalidReceipt = invalidReceipt
+    }
+    func run(
+      _ mode: FounderInstallation.Mode, approved: FoundationUpdateSnapshot,
+      onPhase: @escaping @MainActor @Sendable (String) -> Void
+    ) async throws -> FounderInstallation.Report {
+      calls.append(mode.rawValue)
+      if mode == .precheck {
+        await onPhase("checking")
+        return .init(
+          phase: "ready", message: "", version: nil, commit: nil,
+          official_rollbacks: nil, protected_archives: nil, current_rollback: nil)
+      }
+      guard approved.server.commit == approved.latestCommit,
+        approved.server.version == approved.latestVersion
+      else { throw CLIFailure.invalid("Server has not verified") }
+      if mode == .apply {
+        await onPhase("installing")
+        await cli.finishFounder()
+      }
+      return .init(
+        phase: "verified", message: "", version: approved.latestVersion,
+        commit: approved.latestCommit,
+        official_rollbacks: invalidReceipt ? 2 : 1, protected_archives: 0, current_rollback: true)
+    }
+  }
+
+  private struct AutoFinish: ProcessRunning {
+    let cli: RolloutFixture
+    func run(_ invocation: Invocation, onLine: (@Sendable (Data) -> Void)?) async throws
+      -> ProcessOutput
+    {
+      if invocation.arguments.contains("upgrade"), invocation.arguments.contains("status") {
+        await cli.finish()
+      }
+      return try await cli.run(invocation, onLine: onLine)
+    }
+  }
+
+  @MainActor
+  final class FoundationUpdatesTests: XCTestCase {
+    let cli = RolloutFixture()
+    let settings = ConnectionSettings(executable: "/fixture/cli")
+    private func setup(_ found: (any FounderUpdating)?, preview: Bool = false) async throws
+      -> FoundationUpdates
+    {
+      let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        .appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(
+        at: dir, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+      addTeardownBlock { try FileManager.default.removeItem(at: dir) }
+      let binding = try IdentityBinding(RolloutFixture.identity)
+      let remote = FoundationRollout(
+        settings: settings, binding: binding, root: dir, runner: AutoFinish(cli: cli))
+      let center = FoundationUpdates(
+        settings: settings, binding: binding, preview: preview,
+        source: remote, founder: found, delay: .milliseconds(1))
+      center.refresh()
+      for _ in 0..<500 where center.checking { try await Task.sleep(for: .milliseconds(2)) }
+      XCTAssertFalse(center.checking)
+      XCTAssertNil(center.failure)
+      return center
+    }
+
+    func testOneClickVerifiesEachInstallationAndOnlyOnce() async throws {
+      let helper = SimulatedFounder(cli)
+      let center = try await setup(helper)
+      let selected = try XCTUnwrap(center.snapshot)
+      XCTAssertTrue(center.canStart)
+      let first = Task { await center.install(selected) }
+      let second = Task { await center.install(selected) }
+      await first.value
+      await second.value
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      XCTAssertFalse(center.canStart)
+      let targets = await cli.applied
+      let local = await helper.calls
+      XCTAssertEqual(targets, ["server", "two", "one"])
+      XCTAssertEqual(local, ["precheck", "apply"])
+      XCTAssertEqual(center.targets[1].officialRollbacks, 1)
+    }
+
+    func testBadLocalReceiptLeavesWorkersUntouched() async throws {
+      let center = try await setup(SimulatedFounder(cli, invalidReceipt: true))
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertNotNil(center.failure)
+      let applied = await cli.applied
+      XCTAssertEqual(applied, ["server"])
+      XCTAssertFalse(center.upToDate)
+    }
+
+    func testMissingHelperAndPreviewNeverSend() async throws {
+      let center = try await setup(nil)
+      XCTAssertTrue(center.needsLocalHelper)
+      await center.install(try XCTUnwrap(center.snapshot))
+      let before = await cli.calls
+      let sample = try await setup(nil, preview: true)
+      XCTAssertFalse(sample.canStart)
+      await sample.install(try XCTUnwrap(sample.snapshot))
+      let after = await cli.calls
+      let targets = await cli.applied
+      XCTAssertEqual(before, after)
+      XCTAssertTrue(targets.isEmpty)
+    }
+
+    func testServerAndWorkersCurrentOnlyInstallsLocalFounder() async throws {
+      for id in ["server", "one", "two"] { await cli.makeCurrent(id) }
+      let helper = SimulatedFounder(cli)
+      let center = try await setup(helper)
+      XCTAssertTrue(center.canStart)
+      await center.install(try XCTUnwrap(center.snapshot))
+      let remote = await cli.applied
+      XCTAssertEqual(remote, [])
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+    }
+
+    func testModeChangedAfterReviewStopsBeforePrecheck() async throws {
+      let helper = SimulatedFounder(cli)
+      let center = try await setup(helper)
+      await cli.inject(.modeChanged)
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertNotNil(center.failure)
+      let actions = await helper.calls
+      XCTAssertTrue(actions.isEmpty)
+    }
+  }
+#endif

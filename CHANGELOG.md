@@ -1,5 +1,13 @@
 # Unreleased
 
+## Foundation for macOS 0.4.34 (development)
+
+- Add **Updates** for the Founder. Compare the running server with locally
+  hosted releases and the official stable GitHub release. Follow individual
+  installations and verify rollback counts from the same window.
+- Use the enrolled local Founder and signed, Foundation-routed requests for
+  the server and workers. Reopening the window only checks existing requests.
+
 - Group repeated server health observations in Messages. Keep every notice
   accessible and distinguish a status change from a settled reply request.
 - Group private deliveries and 1:1 rooms by agent in Messages. Add Needs you

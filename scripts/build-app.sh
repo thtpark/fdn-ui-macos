@@ -7,10 +7,12 @@ CONFIGURATION=debug
 IDENTITY=-
 APP="$ROOT/.build/Foundation.app"
 DISTRIBUTION=false
+CORE="${FOUNDATION_CORE_SOURCE:-}"
 while test "$#" -gt 0; do
   case "$1" in
     --release) CONFIGURATION=release; DISTRIBUTION=true; shift ;;
     --development-release) CONFIGURATION=release; shift ;;
+    --core) CORE="${2:?Missing Foundation core checkout}"; shift 2 ;;
     --sign-identity) IDENTITY="${2:?Missing signing identity}"; shift 2 ;;
     --output) APP="${2:?Missing output app path}"; shift 2 ;;
     *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
@@ -37,6 +39,28 @@ if test "$DISTRIBUTION" = true && test "$DIRTY" = true; then
   echo 'Distribution requires a clean source checkout.' >&2
   exit 1
 fi
+# Build the local, unprivileged Founder component against the reviewed SDK.
+# SwiftPM alone remains sufficient for previews and read-only development.
+PIN="$(python3 -c 'import json;print(json.load(open("foundation-source.json"))["commit"])')"
+if [[ -z "$CORE" ]]; then
+  CORE="$ROOT/.build/foundation-core-$PIN"
+  if [[ ! -e "$CORE" ]]; then
+    mkdir -p "$ROOT/.build"
+    git clone --depth 1 --branch "v$(python3 -c 'import json;print(json.load(open("foundation-source.json"))["version"])')" \
+      https://github.com/thtpark/fdn.git "$CORE"
+  fi
+fi
+[[ "$(git -C "$CORE" --no-replace-objects rev-parse HEAD)" == "$PIN" ]] ||
+  { echo "Foundation SDK differs from foundation-source.json" >&2; exit 1; }
+HELPER="$APP/Contents/Helpers/FoundationFounderUpdate"
+mkdir -p "$APP/Contents/Helpers"
+bash scripts/founder-update/build.sh "$CORE" "$HELPER"
+if test "$DISTRIBUTION" = true; then
+  /usr/bin/codesign --force --options runtime --timestamp --sign "$IDENTITY" "$HELPER"
+else
+  /usr/bin/codesign --force --sign "$IDENTITY" "$HELPER"
+fi
+/usr/bin/codesign --verify --strict "$HELPER"
 npm ci --ignore-scripts --no-audit --no-fund
 swift build --configuration "$CONFIGURATION" --arch arm64 --product FoundationDesktop
 BIN_DIR="$(swift build --configuration "$CONFIGURATION" --arch arm64 --show-bin-path)"

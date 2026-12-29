@@ -66,6 +66,11 @@ public struct WorkspaceView: View {
     .navigationSplitViewStyle(.balanced)
     .frame(minWidth: 1000, minHeight: 700)
     .tint(.foundationAccent)
+    .sheet(isPresented: $model.showingFoundationUpdates) {
+      if let updates = model.updates, model.actor?.founder == true {
+        FoundationUpdatesSheet(model: model, updates: updates)
+      }
+    }
     .sheet(item: $model.editor) { request in EditorView(model: model, request: request) }
     .sheet(item: $model.humanHelp) { help in MessageHelpSheet(model: model, help: help) }
     .onChange(of: model.sharingHelp, initial: true) { _, request in
@@ -163,6 +168,10 @@ public struct WorkspaceView: View {
         }.padding(.horizontal, 12).padding(.vertical, 4)
       }
 
+      if let updates = model.updates, model.connected, model.actor?.founder == true {
+        FoundationUpdatesShortcut(model: model, updates: updates)
+          .padding(.horizontal, 12).padding(.bottom, 8)
+      }
       Divider()
 
       Button {
