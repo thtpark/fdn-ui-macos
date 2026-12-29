@@ -110,7 +110,11 @@ struct FoundationUpdatesSheet: View {
       HStack {
         Text(installationTitle).font(.headline)
         Spacer()
-        if updates.busy {
+        if let deadline = serverStartDeadline {
+          Text("Start by \(deadline, format: .dateTime.hour().minute().second())")
+            .font(.callout.weight(.medium)).monospacedDigit()
+            .accessibilityIdentifier("foundation-server-start-deadline")
+        } else if updates.busy {
           let done = updates.targets.filter { !$0.needsUpdate }.count
           Text("\(done) of \(updates.targets.count) current").font(.callout).foregroundStyle(
             .secondary)
@@ -161,13 +165,15 @@ struct FoundationUpdatesSheet: View {
         Spacer()
         Button(updates.busy ? "Hide" : "Close") { dismiss() }.keyboardShortcut(.cancelAction)
         if !updates.upToDate && !updates.busy {
+          let offered = updates.snapshot
           Button(actionTitle) {
-            Task { await model.updateFoundation() }
+            Task {
+              guard updates.snapshot == offered else { return }
+              await model.updateFoundation()
+            }
           }.buttonStyle(.borderedProminent).tint(.foundationAccent)
             .disabled(!model.mayUpdateFoundation)
-            .accessibilityIdentifier(
-              updates.snapshot?.hasCapacityFailure == true
-                ? "recover-foundation-update" : "start-foundation-update")
+            .accessibilityIdentifier(actionID)
         }
       }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 16)
     }
@@ -190,11 +196,25 @@ struct FoundationUpdatesSheet: View {
   }
 
   var actionTitle: String {
+    if updates.snapshot?.canRetryServerWait == true { return "Retry Update" }
     if updates.snapshot?.hasCapacityFailure == true { return "Recover Update" }
     if updates.automaticWorkers, updates.snapshot?.server.needsUpdate == false {
       return "Finish on This Mac"
     }
     return updates.continuing ? "Continue Update" : "Update Foundation"
+  }
+
+  private var actionID: String {
+    if updates.snapshot?.canRetryServerWait == true { return "retry-foundation-update" }
+    if updates.snapshot?.hasCapacityFailure == true { return "recover-foundation-update" }
+    return "start-foundation-update"
+  }
+
+  private var serverStartDeadline: Date? {
+    guard updates.failure == nil, let snapshot = updates.snapshot, snapshot.state == .running,
+      snapshot.server.phase == "waiting", let deadline = snapshot.serverStartDeadline
+    else { return nil }
+    return Date(timeIntervalSince1970: TimeInterval(deadline))
   }
 
   private var releaseURL: URL {
@@ -212,7 +232,11 @@ struct FoundationUpdatesSheet: View {
   }
   var subtitle: String {
     if let step = updates.stage { return step }
+    if serverStartDeadline != nil { return "Waiting for active work or assistance to finish" }
     if updates.busy { return "Updating through Foundation…" }
+    if updates.snapshot?.canRetryServerWait == true, updates.canStart {
+      return "The server update timed out before installation"
+    }
     if updates.snapshot?.mayRecover == true, updates.canStart {
       return "Ready to recover one worker"
     }
@@ -234,6 +258,13 @@ struct FoundationUpdatesSheet: View {
   private var note: String? {
     if updates.preview { return "Preview only. No installations will change." }
     if let failure = updates.failure { return failure }
+    if serverStartDeadline != nil {
+      return
+        "Installation hasn’t started. New tasks are on hold. If the deadline passes, Foundation releases the hold."
+    }
+    if updates.snapshot?.canRetryServerWait == true, updates.canStart {
+      return "New tasks can start again. Retry when active work and assistance finish."
+    }
     if let reason = updates.snapshot?.message, !reason.isEmpty { return reason }
     if updates.needsLocalHelper { return "This Mac build is missing the signed Founder updater." }
     if updates.busy, updates.automaticWorkers, updates.remoteOnly {

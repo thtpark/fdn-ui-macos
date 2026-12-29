@@ -117,6 +117,15 @@
       return freeMiB >= recovery.minimumMiB
     }
     public var hasCapacityFailure: Bool { recovery != nil && state == .blocked }
+    // Display hints only. Neither the Mac clock nor a saved observation can
+    // establish that a server request expired before dispatch.
+    public internal(set) var serverStartDeadline: Int64?
+    var expiredServerPlanID: String?
+    public var canRetryServerWait: Bool {
+      state == .blocked && server.phase == "blocked" && automaticWorkers == true
+        && server.needsUpdate && workers.isEmpty && founder.mode == "manual"
+        && inventoryComplete && expiredServerPlanID != nil
+    }
     public var latestVersion: String
     public var latestCommit: String
     public var state: FoundationUpdateState
@@ -808,8 +817,32 @@
       return try await submit(fresh, store, recovery: recovery)
     }
 
-    private func validateReplacement(_ new: JSONValue, _ recovery: Recovery) throws {
-      let old = recovery.plan
+    // An expired wait never authorizes a replacement. Only an explicit new
+    // approval can enter here, and it must still refer to this exact wait.
+    public func retryServerWait(_ approved: FoundationUpdateSnapshot) async throws
+      -> FoundationUpdateSnapshot
+    {
+      let store = try journal()
+      defer { store.unlock() }
+      guard approved.canRetryServerWait, let request = try store.pending(),
+        approved.expiredServerPlanID == request.planID
+      else { throw CLIFailure.invalid("Refresh the expired Foundation update.") }
+      let live = try await inspect(request, store).snapshot
+      try require(
+        live.canRetryServerWait && live.expiredServerPlanID == request.planID,
+        "The original update has changed. Refresh its status.")
+      try match(approved, live)
+      let fresh = try await inventory(scope: .server)
+      try match(live, fresh.snapshot)
+      try require(
+        fresh.snapshot.founder.needsUpdate == live.founder.needsUpdate,
+        "The local Founder installation changed. Check versions again.")
+      return try await submit(fresh, store, expiredWait: request)
+    }
+
+    private func validateReplacement(
+      _ new: JSONValue, replacing old: JSONValue, challengeID: String?
+    ) throws {
       guard let item = new["items"]?.array?.first, let priorItems = old["items"]?.array,
         let prior = priorItems.first(where: { $0["target"] == item["target"] }),
         new["id"] != old["id"], new["operation_id"] != old["operation_id"],
@@ -819,7 +852,7 @@
         item["proposal"]?["release"] == prior["proposal"]?["release"],
         var fresh = item["proposal"]?["challenge"]?.object,
         let previous = prior["proposal"]?["challenge"]?.object,
-        fresh["id"]?.string != recovery.proof.challengeID,
+        fresh["id"]?.string != challengeID,
         let nonce = fresh["nonce"]?.string, nonce.utf8.count == 43,
         !priorItems.contains(where: { $0["proposal"]?["challenge"]?["nonce"] == fresh["nonce"] }),
         fresh["expires_at"]?.integer != nil
@@ -828,14 +861,18 @@
           "Recovery requires a fresh challenge and key for the same release.")
       }
       for key in ["id", "nonce", "expires_at"] { fresh[key] = previous[key] }
-      try require(fresh == previous, "The worker source, identity or native policy changed.")
+      try require(fresh == previous, "The target source, identity or native policy changed.")
     }
 
-    private func submit(_ fresh: Inventory, _ store: UpdateJournal, recovery: Recovery? = nil)
+    private func submit(
+      _ fresh: Inventory, _ store: UpdateJournal, recovery: Recovery? = nil,
+      expiredWait: UpdateJournal.Intent? = nil
+    )
       async throws -> Snapshot
     {
       let current = fresh.snapshot
       let automatic = current.automaticWorkers == true
+      try require(expiredWait == nil || automatic, "Automatic server updates are unavailable.")
       if automatic {
         try require(
           current.server.needsUpdate && current.workers.isEmpty && current.followServer == nil
@@ -928,8 +965,21 @@
           "An agent or its mode changed during planning.")
         try await requireQuiet(target)
       }
+      if let expiredWait {
+        let original = try privateJSON(store.plan(expiredWait))
+        try validateReplacement(
+          plan, replacing: original, challengeID: expiredWait.planID + ".0")
+        let latest = try await inspect(expiredWait, store).snapshot
+        try require(
+          latest.canRetryServerWait && latest.expiredServerPlanID == expiredWait.planID,
+          "The server no longer confirms the previous wait expired before installation.")
+        try match(current, latest)
+        try require(try privateJSON(store.plan(expiredWait)) == original, "The prior plan changed.")
+        try store.preserve(expiredWait)
+      }
       if let recovery {
-        try validateReplacement(plan, recovery)
+        try validateReplacement(
+          plan, replacing: recovery.plan, challengeID: recovery.proof.challengeID)
         try await requirePausedHeartbeat(recovery.proof)
         let latest = try await inspect(recovery.request, store).snapshot
         try require(
@@ -990,12 +1040,20 @@
       return zip(packages, platforms).allSatisfy { validPackage($0, $1, snapshot) }
     }
 
+    private func undispatched(_ step: JSONValue) -> Bool {
+      ["challenge_id", "message_id", "permit_sha256"].allSatisfy {
+        step[$0] == nil || step[$0] == .string("")
+      } && (step["result"] == nil || step["result"] == .null)
+    }
+
     private func inspect(_ request: UpdateJournal.Intent, _ store: UpdateJournal) async throws
       -> Inspection
     {
       let url = try store.plan(request)
       let plan = try privateJSON(url)
       var result = request.snapshot
+      result.expiredServerPlanID = nil
+      result.serverStartDeadline = nil
       result.state = .running
       let combined = request.snapshot.followServer == true
       let automatic = request.snapshot.automaticWorkers == true
@@ -1083,11 +1141,16 @@
             // The original server approval can wait for active work before
             // any installation permit exists. This is observation only.
             try require(
-              (step["permit_sha256"] == nil || step["permit_sha256"] == .string(""))
-                && (step["result"] == nil || step["result"] == .null),
+              undispatched(step),
               "Unexpected installation evidence while waiting for active work.")
             if state == "running" {
               result.message = "Waiting for active work and assistance to finish."
+              if let expires = step["proposal"]?["challenge"]?["expires_at"]?.integer,
+                expires > 30, (record["expires_at"]?.integer ?? expires) > 30
+              {
+                result.serverStartDeadline =
+                  min(expires, record["expires_at"]?.integer ?? expires) - 30
+              }
             } else if state == "blocked" {
               display = "blocked"
             }
@@ -1128,6 +1191,17 @@
       }
       switch state {
       case "blocked":
+        // v0.3.94 returns this specific pair of reasons only when the server
+        // timed out before dispatch. Generic errors and partial receipts stay
+        // blocked, even when the challenge is past its local display deadline.
+        let expired =
+          "The server challenge expired while waiting for active work. No installation started or modes changed."
+        if automatic, steps.count == 1, let step = steps.first,
+          step["state"]?.string == "blocked", record["reason"]?.string == expired,
+          step["reason"]?.string == expired, undispatched(step)
+        {
+          result.expiredServerPlanID = request.planID
+        }
         if let offer = try await recoveryOffer(request, record: record, verified: verified) {
           return try retain(offer.snapshot, inventory: offer.inventory)
         }
