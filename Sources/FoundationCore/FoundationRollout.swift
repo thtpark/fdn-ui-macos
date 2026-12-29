@@ -95,6 +95,20 @@
     // Optional so existing single-target journals always retain their original semantics.
     public var followServer: Bool?
     public var automaticWorkers: Bool?
+    // An older receiver must first install the release that adds self-updates.
+    // This is only a presentation hint. Authority comes from discovery or the
+    // saved request, never from a prospective version number.
+    public var isAgentTransition: Bool {
+      guard automaticWorkers != true, followServer != true,
+        (try? versionLess(latestVersion, automaticWorkerVersion)) == false
+      else { return false }
+      return [server, founder].contains {
+        (try? versionLess($0.version, automaticWorkerVersion)) == true
+      }
+        || workers.contains {
+          (try? versionLess($0.version, automaticWorkerVersion)) == true
+        }
+    }
     var delegatesAfterServer: Bool { automaticWorkers == true || followServer == true }
     var recovery: WorkerRecovery?
     var freeMiB: Int64?
@@ -455,14 +469,21 @@
       let data = try await command(["upgrade", "check", "--platform", serverPlatform])
       var result = try summary(data, founder)
       var releases: [String: JSONValue] = [:]
+      let modern =
+        try !versionLess(result.server.version, automaticWorkerVersion)
+        && !versionLess(result.founder.version, automaticWorkerVersion)
       if data["autonomous_workers_supported"]?.boolean == true {
-        guard try !versionLess(result.server.version, "0.3.94"),
-          try !versionLess(result.founder.version, "0.3.94"),
+        guard modern,
           let latest = data["latest"], validPackage(latest, serverPlatform, result)
         else { throw CLIFailure.protocolError("The server update capability or package changed.") }
         result.automaticWorkers = true
         result.inventoryComplete = true
         releases[binding.instanceID] = latest
+      } else if modern {
+        // A missing capability must never turn a new server approval into an
+        // enumerated worker plan. Saved plans still use their original scope.
+        throw CLIFailure.protocolError(
+          "Foundation couldn’t confirm automatic agent updates. Check the connection and refresh.")
       }
       return Inventory(snapshot: result, releases: releases, freeBytes: [:])
     }
@@ -1365,6 +1386,8 @@
     value.utf8.count == count
       && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
   }
+
+  private let automaticWorkerVersion = "0.3.94"
 
   private func versionLess(_ first: String, _ second: String) throws -> Bool {
     func components(_ version: String) throws -> [UInt64] {

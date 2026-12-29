@@ -100,6 +100,24 @@
       XCTAssertEqual(center.targets[1].officialRollbacks, 1)
     }
 
+    func testDefaultUpdateDoesNotRequestAnyAgentOrProgressData() async throws {
+      await cli.autonomous()
+      await cli.inject(.offlineAI)
+      let helper = SimulatedFounder(cli)
+      let center = try await setup(helper)
+      XCTAssertFalse(center.showingAgentProgress)
+      XCTAssertNil(center.fleetObservationID)
+      await center.observeFleet()
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let scopes = await cli.scopes
+      let agents = await cli.workerReads
+      let reports = await cli.fleetReads
+      XCTAssertEqual(scopes, [["server"]])
+      XCTAssertEqual(agents, 0)
+      XCTAssertEqual(reports, 0)
+    }
+
     func testAutomaticWorkersNeverBlockServerOrLocalFounder() async throws {
       await cli.autonomous()
       await cli.inject(.unavailableFleet)
@@ -108,6 +126,8 @@
       let discoveries = await cli.discoveries
       XCTAssertEqual(discoveries, 1)
       XCTAssertTrue(center.automaticWorkers)
+      center.showAgentProgress(true)
+      XCTAssertNotNil(center.fleetObservationID)
       let task = Task { await center.observeFleet() }
       for _ in 0..<100 where !center.fleetUnavailable {
         try await Task.sleep(for: .milliseconds(2))
@@ -136,6 +156,7 @@
       let center = try await setup(nil)
       XCTAssertTrue(center.upToDate)
       XCTAssertFalse(center.canStart)
+      center.showAgentProgress(true)
       let task = Task { await center.observeFleet() }
       for _ in 0..<100 where center.fleetStatus == nil {
         try await Task.sleep(for: .milliseconds(2))
@@ -144,12 +165,43 @@
       await task.value
       XCTAssertEqual(center.fleetStatus?.waiting, 700)
       XCTAssertEqual(center.fleetStatus?.blocked, 50)
+      center.showAgentProgress(false)
+      XCTAssertNil(center.fleetObservationID)
+      XCTAssertNil(center.fleetStatus)
+      await center.observeFleet()
+      let reports = await cli.fleetReads
+      XCTAssertEqual(reports, 1)
       XCTAssertNil(center.failure)
       XCTAssertFalse(center.busy)
       let reads = await cli.workerReads
       let requests = await cli.scopes
       XCTAssertEqual(reads, 0)
       XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testTransitionKeepsLegacyChecksUntilReceiversSupportAutomaticUpdates() async throws {
+      await cli.inject(.transition)
+      let center = try await setup(SimulatedFounder(cli))
+      let review = try XCTUnwrap(center.snapshot)
+      XCTAssertTrue(review.isAgentTransition)
+      XCTAssertFalse(center.automaticWorkers)
+      center.showAgentProgress(true)
+      XCTAssertFalse(center.showingAgentProgress)
+      XCTAssertTrue(center.canStart)
+      XCTAssertEqual(review.workers.count, 2)
+      await center.install(review)
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let applied = await cli.applied
+      XCTAssertEqual(applied, ["server", "two", "one"])
+      let reads = await cli.workerReads
+      XCTAssertGreaterThan(reads, 0)
+      center.refresh()
+      for _ in 0..<500 where center.checking { try await Task.sleep(for: .milliseconds(2)) }
+      XCTAssertTrue(center.automaticWorkers)
+      XCTAssertTrue(center.upToDate)
+      XCTAssertEqual(center.targets.count, 2)
+      let finalReads = await cli.workerReads
+      XCTAssertEqual(reads, finalReads)
     }
 
     func testOneCombinedApprovalRunsFounderAsSoonAsServerVerifies() async throws {

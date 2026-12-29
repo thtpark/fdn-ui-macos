@@ -27,6 +27,7 @@
     public private(set) var snapshot: FoundationUpdateSnapshot?
     public private(set) var fleetStatus: FoundationFleetStatus?
     public private(set) var fleetUnavailable = false
+    public private(set) var showingAgentProgress = false
     public private(set) var runningVersion: String?
     public private(set) var hostedVersion: String?
     public private(set) var hostedUnavailable = false
@@ -94,10 +95,18 @@
     public var busy: Bool { updating || monitoring }
     public var automaticWorkers: Bool { snapshot?.automaticWorkers == true }
 
-    // The sheet owns this task. Closing it stops aggregate reads without
-    // affecting the original update or any worker's next check-in.
+    // The CLI computes totals from one row per agent. Only request them
+    // when the Founder explicitly opens progress, independently of approval.
+    public func showAgentProgress(_ visible: Bool) {
+      showingAgentProgress = visible && automaticWorkers
+      if !showingAgentProgress && !preview {
+        fleetStatus = nil
+        fleetUnavailable = false
+      }
+    }
+
     public var fleetObservationID: String? {
-      guard !preview, automaticWorkers, let runningVersion else { return nil }
+      guard showingAgentProgress, !preview, automaticWorkers, let runningVersion else { return nil }
       return token.uuidString + runningVersion
     }
 
@@ -163,6 +172,7 @@
     }
 
     func detach() {
+      showAgentProgress(false)
       token = UUID()
       readTask?.cancel()
       readTask = nil
@@ -246,7 +256,9 @@
             continuing = false
             return
           }
-          stage = "Checking enrolled agents…"
+          stage =
+            versions.isAgentTransition
+            ? "One-time check for automatic agent updates…" : "Checking earlier installations…"
           let list = try await source.check(requireAutomatic: false)
           guard id == token else { return }
           checking = false
@@ -453,7 +465,10 @@
         fresh.workers.count == approved.workers.count,
         Set(fresh.workers.map(\.id)) == Set(approved.workers.map(\.id))
       else {
-        throw CLIFailure.invalid("The release or the enrolled fleet changed. Check versions again.")
+        throw CLIFailure.invalid(
+          approved.automaticWorkers == true
+            ? "The Foundation release or server changed. Check versions again."
+            : "The release or the enrolled agents changed. Check versions again.")
       }
     }
 
@@ -494,6 +509,7 @@
         founder: item(binding.agentID, "Founder", "darwin-arm64"), workers: [],
         latestVersion: "0.3.95", latestCommit: String(repeating: "b", count: 40), state: .ready)
       example.automaticWorkers = true
+      example.founder.phase = "separate"
       present(example)
       fleetStatus = try? FoundationFleetStatus(
         .object([

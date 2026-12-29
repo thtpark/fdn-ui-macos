@@ -1,5 +1,15 @@
 # Unreleased
 
+## Foundation for macOS 0.4.39 (development)
+
+- Show the Foundation server and the Founder on this Mac separately from
+  automatic agent updates. Open **Show progress** to load agent counts.
+  Hiding progress or closing Updates stops polling.
+- Identify the one-time agent checks needed to install automatic updates.
+  Preserve existing approvals and recovery requests. If both installations
+  support automatic updates by version but the capability is missing, stop
+  before requesting any agent inventory.
+
 ## Foundation for macOS 0.4.38 (development)
 
 - Approve a single Foundation server update on supported installations.

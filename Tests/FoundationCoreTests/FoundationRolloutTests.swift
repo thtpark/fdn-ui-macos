@@ -54,6 +54,21 @@
       XCTAssertEqual(fleetReads, 0)
     }
 
+    func testCurrentInstallationsCannotSilentlySwitchToAnAgentList() async throws {
+      await cli.autonomous(false)
+      let manager = try make()
+      do {
+        _ = try await manager.check()
+        XCTFail("A missing automatic capability must not expand the approval")
+      } catch let failure as CLIFailure {
+        XCTAssertTrue(failure.message.contains("automatic agent updates"))
+      }
+      let reads = await cli.workerReads
+      let reports = await cli.fleetReads
+      XCTAssertEqual(reads, 0)
+      XCTAssertEqual(reports, 0)
+    }
+
     func testAutomaticApprovalCannotFallBackToRosterOrUnsupportedVersion() async throws {
       await cli.autonomous()
       let manager = try make()
@@ -620,7 +635,7 @@
   actor RolloutFixture: ProcessRunning {
     enum Condition {
       case draining, drainingWithPermit, drainExpired
-      case invalidFleet, unavailableFleet, unsupportedVersion
+      case invalidFleet, unavailableFleet, unsupportedVersion, transition
       case expiredPermit, blockedResume, duplicatePermit, secondFailure, replayedChallenge
       case changedPause, oldReading, staleHeartbeat, noLeaseProof, changedPolicy, reusedKey,
         duplicateNonce,
@@ -695,8 +710,12 @@
       return .object(fields)
     }
 
-    private var latest: String { supportsAutomatic == nil ? "0.3.93" : "0.3.95" }
+    private var latest: String {
+      if condition == .transition { return "0.3.94" }
+      return supportsAutomatic == nil ? "0.3.93" : "0.3.95"
+    }
     private func version(_ id: String) -> JSONValue {
+      if condition == .transition { return .string(installed.contains(id) ? latest : "0.3.93") }
       let old = supportsAutomatic == nil || condition == .unsupportedVersion ? "0.3.92" : "0.3.94"
       return .string(installed.contains(id) ? latest : old)
     }
@@ -858,7 +877,9 @@
           "latest": release(.string(targets.isEmpty ? a[3] : "darwin-arm64")),
         ]
         if let supportsFollow { fields["follow_server_supported"] = .bool(supportsFollow) }
-        if let supportsAutomatic {
+        if condition == .transition && installed.isSuperset(of: ["server", "founder"]) {
+          fields["autonomous_workers_supported"] = .bool(true)
+        } else if let supportsAutomatic {
           fields["autonomous_workers_supported"] = .bool(supportsAutomatic)
         }
         return .object(fields)

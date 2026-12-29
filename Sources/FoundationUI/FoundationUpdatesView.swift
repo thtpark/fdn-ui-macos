@@ -108,7 +108,7 @@ struct FoundationUpdatesSheet: View {
       .padding(.horizontal, 24)
 
       HStack {
-        Text(updates.automaticWorkers ? "Server and Founder" : "Installations").font(.headline)
+        Text(installationTitle).font(.headline)
         Spacer()
         if updates.busy {
           let done = updates.targets.filter { !$0.needsUpdate }.count
@@ -132,10 +132,6 @@ struct FoundationUpdatesSheet: View {
             if index != 0 { Divider().padding(.leading, 34) }
             installation(target, index: index)
           }
-          if updates.automaticWorkers {
-            Divider()
-            workers
-          }
           if let manual = updates.snapshot?.manualAccounts, !manual.isEmpty {
             Divider()
             Text("Manual accounts excluded · \(manual.joined(separator: ", "))")
@@ -147,7 +143,10 @@ struct FoundationUpdatesSheet: View {
           }
         }.padding(.horizontal, 24)
       }
-      .frame(minHeight: 175, maxHeight: .infinity)
+      .frame(minHeight: updates.automaticWorkers ? 96 : 175, maxHeight: .infinity)
+      if updates.automaticWorkers {
+        agentUpdates.padding(.horizontal, 24)
+      }
       if let note {
         Label(note, systemImage: isWarning ? "exclamationmark.triangle" : "info.circle")
           .font(.callout).foregroundStyle(isWarning ? Color.orange : Color.secondary)
@@ -162,10 +161,7 @@ struct FoundationUpdatesSheet: View {
         Spacer()
         Button(updates.busy ? "Hide" : "Close") { dismiss() }.keyboardShortcut(.cancelAction)
         if !updates.upToDate && !updates.busy {
-          Button(
-            updates.snapshot?.hasCapacityFailure == true
-              ? "Recover Update" : (updates.continuing ? "Continue Update" : "Update Foundation")
-          ) {
+          Button(actionTitle) {
             Task { await model.updateFoundation() }
           }.buttonStyle(.borderedProminent).tint(.foundationAccent)
             .disabled(!model.mayUpdateFoundation)
@@ -175,9 +171,30 @@ struct FoundationUpdatesSheet: View {
         }
       }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 16)
     }
-    .frame(width: 586, height: 596).background(Color.workspaceCanvas)
+    .frame(width: 586, height: sheetHeight).background(Color.workspaceCanvas)
     .onAppear { if !updates.busy && !updates.checking { updates.refresh() } }
-    .task(id: updates.fleetObservationID) { await updates.observeFleet() }
+    .onDisappear { updates.showAgentProgress(false) }
+  }
+
+  var sheetHeight: CGFloat {
+    if updates.automaticWorkers {
+      return (updates.showingAgentProgress ? 568 : 496) - (note == nil ? 38 : 0)
+    }
+    return updates.snapshot == nil ? 496 : 596
+  }
+
+  var installationTitle: String {
+    if updates.automaticWorkers { return "Installation" }
+    if updates.snapshot?.isAgentTransition == true { return "One-time transition" }
+    return "Installations"
+  }
+
+  var actionTitle: String {
+    if updates.snapshot?.hasCapacityFailure == true { return "Recover Update" }
+    if updates.automaticWorkers, updates.snapshot?.server.needsUpdate == false {
+      return "Finish on This Mac"
+    }
+    return updates.continuing ? "Continue Update" : "Update Foundation"
   }
 
   private var releaseURL: URL {
@@ -193,7 +210,7 @@ struct FoundationUpdatesSheet: View {
   private var isWarning: Bool {
     updates.failure != nil || updates.snapshot?.state == .blocked || updates.needsLocalHelper
   }
-  private var subtitle: String {
+  var subtitle: String {
     if let step = updates.stage { return step }
     if updates.busy { return "Updating through Foundation…" }
     if updates.snapshot?.mayRecover == true, updates.canStart {
@@ -205,11 +222,14 @@ struct FoundationUpdatesSheet: View {
         ? "Foundation and Founder are up to date"
         : "Foundation, Founder and AI workers are up to date"
     }
-    if updates.continuing { return "Ready to continue" }
-    if let version = updates.snapshot?.latestVersion, updates.canStart {
-      return "Foundation \(version) is available"
+    if updates.automaticWorkers, updates.snapshot?.server.needsUpdate == false {
+      return "Foundation is current. Finish on this Mac."
     }
-    return "Server, Founder and AI workers"
+    if updates.continuing { return "Ready to continue" }
+    if let snapshot = updates.snapshot, snapshot.server.needsUpdate {
+      return "Foundation \(snapshot.latestVersion) is available"
+    }
+    return "Foundation and this Mac"
   }
   private var note: String? {
     if updates.preview { return "Preview only. No installations will change." }
@@ -239,9 +259,16 @@ struct FoundationUpdatesSheet: View {
     if model.chatBusy { return "Wait for your current chat to finish." }
     if !model.observingReady { return "Waiting for the Founder connection." }
     if updates.automaticWorkers {
-      return updates.snapshot?.server.needsUpdate == true
-        ? "Update Foundation first, then the Founder on this Mac. Keep this Mac awake until both verify."
-        : "The server is current. Continue to finish updating the Founder on this Mac."
+      if updates.snapshot?.founder.needsUpdate == true {
+        return updates.snapshot?.server.needsUpdate == true
+          ? "Keep this Mac awake until the Founder finishes updating."
+          : "Only the Founder on this Mac needs to update."
+      }
+      return nil
+    }
+    if updates.snapshot?.isAgentTransition == true {
+      return
+        "Each AI agent needs this version to update itself. Keep this Mac awake until all installations finish."
     }
     if updates.snapshot?.followServer == true {
       return
@@ -251,45 +278,84 @@ struct FoundationUpdatesSheet: View {
       "Installs the official GitHub release. Foundation pauses work during maintenance and restores prior agent modes after verification."
   }
 
-  private var workers: some View {
-    VStack(alignment: .leading, spacing: 7) {
+  private var agentUpdates: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      Divider()
       HStack(spacing: 12) {
-        Image(systemName: "desktopcomputer").frame(width: 22).foregroundStyle(.secondary)
-        Text("AI workers").fontWeight(.medium)
+        Image(systemName: "arrow.triangle.2.circlepath").font(.title3)
+          .frame(width: 22).foregroundStyle(.secondary)
+        Text("AI agents update automatically").fontWeight(.medium)
         Spacer()
-        if let report = updates.fleetStatus {
-          let eligible = report.total - report.manual
-          if eligible > 0 {
-            Text("\(report.current + report.verified) of \(eligible) current").monospacedDigit()
-              .help("Includes workers already current and those that verified this release")
-          } else {
-            Text("No active AI workers").foregroundStyle(.secondary)
+        Button {
+          updates.showAgentProgress(!updates.showingAgentProgress)
+        } label: {
+          HStack(spacing: 5) {
+            Text(updates.showingAgentProgress ? "Hide progress" : "Show progress")
+            Image(systemName: updates.showingAgentProgress ? "chevron.up" : "chevron.down")
+              .font(.caption.weight(.medium))
           }
-        } else {
-          Text(updates.fleetUnavailable ? "Status unavailable" : "Checking…").foregroundStyle(
-            .secondary)
         }
+        .buttonStyle(.link).accessibilityIdentifier("toggle-foundation-agent-progress")
       }
-      if let report = updates.fleetStatus {
-        HStack(spacing: 12) {
-          Text("\(report.verified) verified")
-          Text("\(report.updating) updating")
-          Text("\(report.waiting) waiting").help("No matching release verification yet")
-          Text("\(report.blocked) blocked")
-            .foregroundStyle(report.blocked > 0 ? Color.orange : Color.secondary)
-          Text("\(report.manual) manual")
-        }
-        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        .padding(.leading, 34)
+      Text("Once Foundation verifies the release, idle agents update at their next check-in.")
+        .font(.callout).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
+      if updates.showingAgentProgress {
+        agentProgress.padding(.leading, 34)
+          .task(id: updates.fleetObservationID) { await updates.observeFleet() }
       }
-      Text(
-        "After Foundation verifies the release, eligible AI workers update at check-in, even if they join later. Manual and disabled accounts stay unchanged."
-      )
-      .font(.callout).foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
     }
-    .padding(.vertical, 12).accessibilityElement(children: .combine)
+    .padding(.bottom, 6)
+  }
+
+  @ViewBuilder private var agentProgress: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      if let report = updates.fleetStatus {
+        let eligible = report.total - report.manual
+        let current = report.current + report.verified
+        HStack {
+          if eligible > 0 {
+            Text("\(current) of \(eligible) current").fontWeight(.medium)
+              .help("\(report.verified) verified installations included")
+          } else {
+            Text("No active AI agents").foregroundStyle(.secondary)
+          }
+          Spacer()
+          if let version = updates.runningVersion {
+            Text("Foundation \(version)").foregroundStyle(.secondary)
+          }
+        }
+        if eligible > 0 {
+          ProgressView(value: Double(current), total: Double(eligible))
+            .tint(.foundationAccent).accessibilityHidden(true)
+        }
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 12) { counts(report) }
+          VStack(alignment: .leading, spacing: 3) { counts(report) }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+      } else if updates.fleetUnavailable {
+        Text("Agent progress is unavailable.")
+          .foregroundStyle(.secondary)
+      } else {
+        HStack {
+          ProgressView().controlSize(.mini)
+          Text("Loading agent progress…").foregroundStyle(.secondary)
+        }
+      }
+    }
+    .font(.callout).monospacedDigit()
+    .accessibilityElement(children: .combine)
     .accessibilityIdentifier("foundation-worker-status")
+  }
+
+  @ViewBuilder private func counts(_ report: FoundationFleetStatus) -> some View {
+    if report.updating > 0 { Text("\(report.updating) updating") }
+    if report.waiting > 0 {
+      Text("\(report.waiting) waiting").help("No matching release verification yet")
+    }
+    if report.blocked > 0 { Text("\(report.blocked) blocked").foregroundStyle(.orange) }
+    if report.manual > 0 { Text("\(report.manual) manual · excluded") }
   }
 
   private func version(
@@ -320,7 +386,8 @@ struct FoundationUpdatesSheet: View {
     return HStack(spacing: 12) {
       Image(systemName: symbol).font(.title3).frame(width: 22).foregroundStyle(.secondary)
       VStack(alignment: .leading, spacing: 2) {
-        Text(target.name).fontWeight(.medium).lineLimit(1).help(target.name)
+        Text(installationName(target, index: index)).fontWeight(.medium).lineLimit(1)
+          .help(target.name)
         if let count = target.officialRollbacks {
           let extra = target.protectedArchives ?? 0
           Text(
@@ -345,6 +412,11 @@ struct FoundationUpdatesSheet: View {
     .frame(minHeight: 46).padding(.vertical, 1).accessibilityElement(children: .combine)
   }
 
+  private func installationName(_ target: FoundationUpdateTarget, index: Int) -> String {
+    guard updates.automaticWorkers else { return target.name }
+    return index == 0 ? "Foundation server" : "Founder on this Mac"
+  }
+
   private func presentation(_ row: FoundationUpdateTarget) -> (
     label: String, icon: String, color: Color, spinning: Bool
   ) {
@@ -353,6 +425,8 @@ struct FoundationUpdatesSheet: View {
       return ("Needs attention", "exclamationmark.circle", .orange, false)
     case "executing", "installing": return ("Installing", "", .foundationAccent, true)
     case "preparing", "preflight", "checking": return ("Checking", "", .foundationAccent, true)
+    case "separate" where updates.automaticWorkers && updates.snapshot?.server.needsUpdate == true:
+      return ("After server", "arrow.turn.down.right", .secondary, false)
     case "recoverable": return ("Recovery ready", "arrow.clockwise", .foundationAccent, false)
     case "verify-local": return ("Check receipt", "doc.text.magnifyingglass", .secondary, false)
     case "verifying", "installed": return ("Verifying", "", .foundationAccent, true)

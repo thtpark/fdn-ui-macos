@@ -9,8 +9,9 @@ access to either, requires separate written permission. Earlier versions
 retain the licenses under which they were released.
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Current development version `0.4.34` pairs with Foundation `0.3.93` (pinned in
-[foundation-source.json](foundation-source.json)) and includes a Founder-only
+Development version `0.4.39` supports Foundation's automatic agent updates
+from `0.3.94` and keeps the `0.3.93` helper SDK pinned in
+[foundation-source.json](foundation-source.json). It includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
 rooms), a Finder-style **Files** explorer, idle-generated recurring task
 schedules and occurrences, per-agent credit usage and Founder date-range
@@ -279,16 +280,22 @@ Manual and disabled accounts are excluded.
 The local Founder uses its own installer and recovery key. Keep the Mac
 connected until the Founder verifies. Workers can continue after you quit.
 
-The **AI workers** summary tracks the running server release even when no
-new update is available. The current total includes verified upgrades.
-Waiting means Foundation has not seen a matching release verification.
-Manual accounts appear separately and disabled accounts are excluded from
-the counts. A blocked worker or unavailable report does not prevent the
-server or local Founder from updating.
+Opening Updates and approving Foundation do not fetch the agent list or
+progress on these installations. Choose **Show progress** to see counts for
+the running server version, including when no new update is available.
+**Hide progress** or close the sheet to stop polling. The current total
+includes verified upgrades. Waiting means Foundation has not seen a matching
+release verification. Manual accounts appear separately and disabled accounts
+are excluded. A blocked agent or unavailable report cannot prevent the
+server or local Founder from updating. If the server and Founder are both
+at least 0.3.94 but automatic support is unconfirmed, the app stops before
+requesting an agent inventory.
 
 ### Earlier approvals
 
-Existing plans retain their original scope. Installations with only
+The one-time transition from 0.3.93 to 0.3.94 still checks each AI agent
+to install its automatic updater. Keep the Mac awake until all installations
+verify. Existing plans retain their original scope. Installations with only
 `follow_server_supported` use one combined server and worker plan. Older
 installations use separate plans and need the Mac until the sequence
 finishes. These flows check the enrolled AI workers before submission, so
