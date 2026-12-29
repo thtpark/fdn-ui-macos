@@ -1058,7 +1058,19 @@
         guard phase == "completed", step["reason"]?.string == "Final verification passed." else {
           let reason = step["reason"]?.string ?? ""
           var display = phase
-          if phase == "completed" {
+          if automatic && index == 0 && phase == "waiting" {
+            // The original server approval can wait for active work before
+            // any installation permit exists. This is observation only.
+            try require(
+              (step["permit_sha256"] == nil || step["permit_sha256"] == .string(""))
+                && (step["result"] == nil || step["result"] == .null),
+              "Unexpected installation evidence while waiting for active work.")
+            if state == "running" {
+              result.message = "Waiting for active work and assistance to finish."
+            } else if state == "blocked" {
+              display = "blocked"
+            }
+          } else if phase == "completed" {
             let pending = reason.isEmpty || reason == "Final verification pending."
             display = state == "running" && pending ? "verifying" : "blocked"
           } else if ["queued", "accepted"].contains(phase) && reason.hasPrefix("Blocked. ") {

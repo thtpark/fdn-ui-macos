@@ -75,6 +75,50 @@
       XCTAssertTrue(scopes.isEmpty)
     }
 
+    func testAutomaticApprovalWaitsForActiveWorkWithoutRetryingOrAdvancingFounder() async throws {
+      await cli.autonomous()
+      await cli.inject(.draining)
+      let manager = try make()
+      let approved = try await manager.check()
+      let waiting = try await manager.start(approved)
+      XCTAssertEqual(waiting.state, .running)
+      XCTAssertEqual(waiting.server.phase, "waiting")
+      XCTAssertEqual(waiting.message, "Waiting for active work and assistance to finish.")
+      XCTAssertTrue(waiting.server.needsUpdate)
+      XCTAssertTrue(waiting.founder.needsUpdate)
+      let resumed = try await make().advance()
+      XCTAssertEqual(resumed?.message, waiting.message)
+      await cli.inject(.drainingWithPermit)
+      do {
+        _ = try await manager.status()
+        XCTFail("Unexpected permit on an undispatched server step")
+      } catch is CLIFailure {}
+      await cli.inject(.none)
+      let active = try await make().status()
+      XCTAssertEqual(active?.server.phase, "executing")
+      XCTAssertNil(active?.message)
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["server"]])
+    }
+
+    func testExpiredAutomaticApprovalStaysBlockedWithoutEvidenceOrRetry() async throws {
+      await cli.autonomous()
+      await cli.inject(.draining)
+      let manager = try make()
+      let approved = try await manager.check()
+      _ = try await manager.start(approved)
+      await cli.inject(.drainExpired)
+      let stopped = try await make().status()
+      XCTAssertEqual(stopped?.state, .blocked)
+      XCTAssertEqual(stopped?.server.phase, "blocked")
+      XCTAssertEqual(stopped?.message, "The server challenge expired.")
+      XCTAssertFalse(stopped?.mayRecover ?? true)
+      let again = try await manager.start(approved)
+      XCTAssertEqual(again, stopped)
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["server"]])
+    }
+
     func testAutomaticStatusRequiresExactManifestAndDoesNotResubmit() async throws {
       await cli.autonomous()
       let manager = try make()
@@ -575,6 +619,7 @@
 
   actor RolloutFixture: ProcessRunning {
     enum Condition {
+      case draining, drainingWithPermit, drainExpired
       case invalidFleet, unavailableFleet, unsupportedVersion
       case expiredPermit, blockedResume, duplicatePermit, secondFailure, replayedChallenge
       case changedPause, oldReading, staleHeartbeat, noLeaseProof, changedPolicy, reusedKey,
@@ -904,6 +949,22 @@
       if condition == .lostReply {
         condition = .none
         throw CLIFailure(code: "not-found", message: "Waiting for receipt")
+      }
+      if [.draining, .drainingWithPermit, .drainExpired].contains(condition) {
+        let blocked = condition == .drainExpired
+        var step: [String: JSONValue] = [
+          "proposal": proposals[0], "state": .string(blocked ? "blocked" : "waiting"),
+        ]
+        if condition == .drainingWithPermit { step["permit_sha256"] = .string(hash) }
+        return .object([
+          "rollout": .object([
+            "id": plan["id"]!, "founder_id": .string("founder"),
+            "window_seconds": .integer(14400), "created_at": .integer(960),
+            "state": .string(blocked ? "blocked" : "running"),
+            "reason": .string(blocked ? "The server challenge expired." : ""),
+            "steps": .array([.object(step)]),
+          ])
+        ])
       }
       let serverConfirmed = installed.contains("server") && condition != .waitingServer
       let steps = proposals.enumerated().map { index, proposal -> JSONValue in
