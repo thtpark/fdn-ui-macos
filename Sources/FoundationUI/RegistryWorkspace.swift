@@ -30,6 +30,7 @@ struct RegistryWorkspace: View {
     let detailQuery = self.detailQuery
     let responsibilityQuery = self.responsibilityQuery
     let observed = [detailQuery, responsibilityQuery, list].compactMap { $0 }
+      + (agentRegistry ? [] : [ReadQuery(.agents)])
     HStack(spacing: 0) {
       VStack(alignment: .leading, spacing: 16) {
         HStack {
@@ -126,7 +127,10 @@ struct RegistryWorkspace: View {
     .task(id: responsibilityQuery) {
       if let responsibilityQuery { await model.load(responsibilityQuery, reset: true) }
     }
-    .task(id: list) { await model.load(list) }
+    .task(id: list) {
+      await model.load(list)
+      if !agentRegistry { await model.load(ReadQuery(.agents)) }
+    }
   }
   @ViewBuilder private func detail(_ value: JSONValue) -> some View {
     PageHeading(title: value["name"]?.string ?? "Name not supplied") {
@@ -318,6 +322,9 @@ struct RegistryWorkspace: View {
         }.padding(.top, 8)
       }
     }
+    if !agentRegistry, let id = value.id {
+      ProjectDelegatesCard(model: model, project: value).id(id)
+    }
     if let responsibilityQuery {
       ResponsibilitiesCard(model: model, query: responsibilityQuery)
     }
@@ -335,6 +342,107 @@ struct RegistryWorkspace: View {
         AgentEnvironmentView(model: model, agentID: id)
           .padding(.top, 8)
       }
+    }
+  }
+}
+
+private struct ProjectDelegatesCard: View {
+  let model: AppModel
+  let project: JSONValue
+  @State private var confirmation: Change?
+
+  private struct Change: Identifiable {
+    let id = UUID()
+    let mutation: Mutation
+    let name: String
+    var revoke: Bool { mutation.body["revoke"]?.boolean == true }
+    var role: ProjectDelegation.Role { .init(input: mutation.body) }
+  }
+
+  private var canManage: Bool {
+    model.actor?.founder == true && project["archived"]?.boolean == false
+      && model.availableCommands.contains("project delegate")
+  }
+
+  var body: some View {
+    WorkspaceCard {
+      section(.delegate)
+      if model.supportsVerificationFeatures {
+        Divider()
+        section(.verifier)
+      }
+    }
+    .alert(item: $confirmation) { change in
+      let role = change.role == .delegate ? "delegate" : "backup verifier"
+      let title = change.revoke
+        ? "Remove \(change.name) as \(role)?" : "Add \(change.name) as \(role)?"
+      let action: () -> Void = {
+        Task {
+          do { _ = try await model.perform(change.mutation) }
+          catch { model.notice = error.localizedDescription }
+        }
+      }
+      return Alert(
+        title: Text(title), message: Text(change.role.warning(revoke: change.revoke)),
+        primaryButton: change.revoke
+          ? .destructive(Text("Remove")) { action() } : .default(Text("Add")) { action() },
+        secondaryButton: .cancel())
+    }
+  }
+
+  @ViewBuilder private func section(_ role: ProjectDelegation.Role) -> some View {
+    let agents = model.agents
+    let name = role == .delegate ? "delegate" : "backup verifier"
+    let members = role.members(project).filter { id in
+      !agents.contains { $0.id == id && $0["founder"]?.boolean == true }
+    }
+    let candidates = agents.filter {
+      ProjectDelegation.eligible($0) && role.permits($0.id ?? "", on: project, revoke: false)
+    }
+    HStack {
+      Text(role == .delegate ? "Project delegates" : "Backup verifiers").font(.headline)
+      Spacer()
+      if canManage {
+        Menu("Add \(name)", systemImage: "person.badge.plus") {
+          ForEach(candidates, id: \.id) { agent in
+            Button(model.name(for: agent.id)) { propose(agent, role: role, revoke: false) }
+          }
+        }
+        .fixedSize()
+        .disabled(candidates.isEmpty || !model.founderAdministrationAvailable)
+        .accessibilityIdentifier(role == .delegate ? "project-add-delegate" : "project-add-verifier")
+      }
+    }
+    if canManage {
+      Text(role.explanation).font(.callout).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    if members.isEmpty {
+      Text(role == .delegate ? "No agents delegated" : "No backup verifiers")
+        .foregroundStyle(.secondary)
+    }
+    ForEach(members, id: \.self) { id in
+      HStack {
+        Label(model.name(for: id), systemImage: role == .delegate ? "person.crop.circle" : "checkmark.shield")
+        Spacer()
+        if canManage, let agent = agents.first(where: { $0.id == id }),
+          ProjectDelegation.eligible(agent, role: role, revoke: true)
+        {
+          Button("Remove", role: .destructive) { propose(agent, role: role, revoke: true) }
+            .disabled(!model.founderAdministrationAvailable)
+            .accessibilityLabel("Remove \(model.name(for: id)) as \(name)")
+        }
+      }
+    }
+  }
+
+  private func propose(_ agent: JSONValue, role: ProjectDelegation.Role, revoke: Bool) {
+    do {
+      let mutation = try ProjectDelegation.mutation(
+        project: project, agent: agent, revoke: revoke, role: role)
+      confirmation = Change(mutation: mutation, name: model.name(for: agent.id))
+    } catch {
+      model.notice = error.localizedDescription
     }
   }
 }

@@ -468,7 +468,7 @@ public struct Mutation: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
     case taskCreate, taskChange, commentAdd, commentEdit, worklog, messageSend, messageRead,
       messageReceipt, roomCreate, roomChange, roomSend, roomRead, roomMessageRead
-    case projectCreate, projectChange, responsibilitySet, noteSet, knowledgePut, status, mode,
+    case projectCreate, projectChange, projectDelegate, responsibilitySet, noteSet, knowledgePut, status, mode,
       preferences,
       agentPreferences, usageReset, usageReport,
       mentionAcknowledge, requestReport
@@ -710,6 +710,9 @@ public struct Mutation: Codable, Hashable, Sendable {
     case .projectChange:
       prefix = ["project", "change"]
       needsTarget = true
+    case .projectDelegate:
+      prefix = ["project", "delegate"]
+      needsTarget = true
     case .responsibilitySet: prefix = ["responsibility", "set"]
     case .noteSet: prefix = ["note", "set"]
     case .knowledgePut: prefix = ["knowledge", "put"]
@@ -919,7 +922,7 @@ public struct Mutation: Codable, Hashable, Sendable {
       }
     }
     let needsRevision: [Kind] = [
-      .taskChange, .commentEdit, .messageReceipt, .projectChange, .noteSet, .mode, .requestReport,
+      .taskChange, .commentEdit, .messageReceipt, .projectChange, .projectDelegate, .noteSet, .mode, .requestReport,
       .sessionClose, .assistanceRevoke, .agentPreferences,
       .sharingSelect, .sharingRevoke, .sharingInput, .sharingReleaseInput,
     ]
@@ -928,6 +931,17 @@ public struct Mutation: Codable, Hashable, Sendable {
     }
     if kind == .sessionClose && body != .object(["action": .string("close")]) {
       throw CLIFailure.invalid("Only explicit session closure is supported by this action.")
+    }
+    if kind == .projectDelegate {
+      guard EntityReference(id: target)?.kind == .project,
+        (revision ?? 0) > 0, body.object?.count == (body["verification_only"] == nil ? 2 : 3),
+        body["verification_only"] == nil || body["verification_only"] == .bool(true),
+        EntityReference(id: body["agent_id"]?.string ?? "")?.kind == .agent,
+        body["revoke"]?.boolean != nil
+      else { throw CLIFailure.invalid("Choose a project, agent and delegation action.") }
+    }
+    if kind == .taskCreate, let skip = body["skip_verification"], skip.boolean == nil {
+      throw CLIFailure.invalid("Choose whether to skip verification.")
     }
     if kind == .responsibilitySet { try ResponsibilitySettings.validateMutation(self) }
     if kind == .noteSet {
@@ -1014,11 +1028,18 @@ public struct Mutation: Codable, Hashable, Sendable {
       guard let change = body["kind"]?.string,
         [
           "edit", "recurrence", "recurrence-reconcile", "assign", "provider", "workspace", "status",
-          "approve", "verify", "stop",
+          "approve", "verify", "verification-policy", "stop",
           "withdraw", "archive",
         ].contains(change)
       else {
         throw CLIFailure.invalid("Unsupported task action.")
+      }
+      if change == "verification-policy" {
+        guard EntityReference(id: target)?.kind == .task, (revision ?? 0) > 0,
+          body.object?.count == 3, body["skip_verification"]?.boolean != nil
+        else { throw CLIFailure.invalid("Choose a task and a verification policy.") }
+      } else if body["skip_verification"] != nil {
+        throw CLIFailure.invalid("Change verification separately from other task edits.")
       }
       if change == "status",
         ["in-progress", "completed", "done"].contains(body["status"]?.string ?? "")

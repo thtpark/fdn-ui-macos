@@ -148,6 +148,11 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var relatedTaskID: String?
   public var responsibility: ResponsibilitySettings?
   public var repetitive = false
+  public var skipVerification: Bool?
+  public var effectiveSkipVerification: Bool {
+    TaskVerificationPolicy.canSkip(.object(["project_id": .string(project)]))
+      && (skipVerification ?? repetitive)
+  }
   public var configureRecurrence = false
   public var recurrenceCadence = "weekly"
   public var recurrenceInterval = 1
@@ -379,6 +384,9 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         if !provider.isEmpty || !model.isEmpty {
           fields["provider"] = .string(provider)
           fields["model"] = .string(model)
+        }
+        if let skipVerification {
+          fields["skip_verification"] = .bool(skipVerification)
         }
         if repetitive {
           fields["repetitive"] = .bool(true)

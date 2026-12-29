@@ -272,11 +272,10 @@ public struct TaskStatusSummaryStrip: View {
   }
 
   private var columns: [TaskBoardColumn] {
-    var base: [TaskBoardColumn] = [.backlog, .todo, .inProgress, .awaitingVerification, .done]
-    if summary.closed > 0 || summary.includeArchived {
-      base.append(.closed)
+    TaskBoardColumn.allCases.filter { column in
+      column != .other
+        && (column.alwaysVisible || selectedColumn == column || summary.count(for: column) > 0)
     }
-    return base
   }
 
   public var body: some View {
@@ -292,10 +291,13 @@ public struct TaskStatusSummaryStrip: View {
         }
       } else {
         HStack(spacing: 8) {
-          ForEach(columns) { column in
-            summaryPill(column)
-          }
-          Spacer(minLength: 0)
+          ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+              ForEach(columns) { column in
+                summaryPill(column)
+              }
+            }
+          }.scrollIndicators(.hidden)
           Text(summary.isAuthoritative ? "\(summary.total) total" : "\(summary.total) loaded")
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -388,7 +390,7 @@ public struct TaskBoardView<Content: View>: View {
       TaskBoardColumn(status: $0["status"]?.string ?? "")
     }
     let columns = TaskBoardColumn.allCases.filter { column in
-      if ![.closed, .other].contains(column) { return true }
+      if column.alwaysVisible { return true }
       return grouped[column] != nil || (summary?.count(for: column) ?? 0) > 0
     }
     GeometryReader { geo in

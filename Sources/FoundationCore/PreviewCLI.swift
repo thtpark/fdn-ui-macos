@@ -706,7 +706,7 @@ public actor PreviewCLI: AgentCLI {
       data = .object([
         "commands": .array(
           [
-            "status", "agent identity", "agent list", "task list", "message inbox", "message list",
+            "status", "agent identity", "agent list", "project delegate", "task list", "message inbox", "message list",
             "message thread-page", "room list", "room show", "room create", "room change",
             "room messages", "room message", "room send", "room read", "room message-read",
             "note show", "responsibility list", "responsibility show", "responsibility set",
@@ -1371,6 +1371,14 @@ public actor PreviewCLI: AgentCLI {
         task[key == "agent_id" ? "assignee_id" : key] = value
       }
       task["revision"] = .integer((task["revision"]?.integer ?? 0) + 1)
+      if object["kind"]?.string == "verification-policy" {
+        guard mutation.revision == tasks[index]["revision"]?.integer,
+          TaskVerificationPolicy.editable(tasks[index])
+        else { throw CLIFailure(code: "conflict", message: "Task changed. Review it again.") }
+        task["spec_generation"] = .integer((task["spec_generation"]?.integer ?? 0) + 1)
+        task["readiness"] = nil
+        task["clarity"] = nil
+      }
       if object["kind"]?.string == "verify" {
         task["status"] = .string(object["decision"]?.string == "accept" ? "done" : "todo")
       }
@@ -1603,11 +1611,34 @@ public actor PreviewCLI: AgentCLI {
       knowledge.removeAll { $0.id == id }
       knowledge.append(.object(object))
       result = .object(object)
+    case .projectDelegate:
+      let index = try index(projects, mutation.target)
+      let agent = try find(agents, object["agent_id"]?.string ?? "")
+      let revoke = object["revoke"]?.boolean == true
+      let role = ProjectDelegation.Role(input: mutation.body)
+      guard agents[0]["founder"]?.boolean == true,
+        try ProjectDelegation.mutation(project: projects[index], agent: agent, revoke: revoke, role: role)
+          == mutation
+      else { throw CLIFailure(code: "conflict", message: "Project changed. Review it again.") }
+      var project = projects[index].object!
+      var ids = role.members(projects[index])
+      if revoke { ids.removeAll { $0 == agent.id } } else if let id = agent.id { ids.append(id) }
+      project[role.rawValue] = .array(ids.sorted().map(JSONValue.string))
+      project["revision"] = .integer((project["revision"]?.integer ?? 0) + 1)
+      if role == .delegate {
+        project["epoch"] = .integer((project["epoch"]?.integer ?? 0) + 1)
+      }
+      projects[index] = .object(project)
+      result = projects[index]
     case .projectCreate, .projectChange:
       if mutation.kind == .projectCreate {
         object["id"] = .string(
           "project_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
         object["revision"] = .integer(1)
+        object["epoch"] = .integer(1)
+        object["archived"] = .bool(false)
+        object["delegates"] = .array([.string(PreviewIDs.mira)])
+        object["owner_id"] = .string(PreviewIDs.mira)
         projects.append(.object(object))
         result = .object(object)
       } else {

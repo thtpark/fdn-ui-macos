@@ -104,11 +104,6 @@ private struct TaskDetailHeading: View {
 
   private var status: String { task["status"]?.string ?? "" }
 
-  private func independentAllowed(verification: Bool) -> Bool {
-    let key = verification ? "independent_verification" : "independent_readiness"
-    return task["policy"]?[key]?.boolean != true || task["assignee_id"]?.string != model.actor?.id
-  }
-
   var body: some View {
     HStack(alignment: .top, spacing: 12) {
       VStack(alignment: .leading, spacing: 6) {
@@ -122,7 +117,7 @@ private struct TaskDetailHeading: View {
             model.editor = .init(.taskVerify, target: id, basis: task)
           }
           .buttonStyle(.borderedProminent)
-          .disabled(!actionsEnabled || !independentAllowed(verification: true))
+          .disabled(!actionsEnabled || !model.canDecide(task, verification: true))
           .accessibilityIdentifier("task-primary-verify")
         }
         TaskOptionsMenu(model: model, task: task, id: id, enabled: actionsEnabled)
@@ -153,10 +148,10 @@ private struct TaskOptionsMenu: View {
         "Change status…", .taskStatus,
         allowed: !EditorDraft.ordinaryStatuses(from: task["status"]?.string ?? "").isEmpty)
       action(
-        "Approve specification…", .taskApprove, allowed: independentAllowed(verification: false))
+        "Approve specification…", .taskApprove, allowed: model.canDecide(task, verification: false))
       if task["status"]?.string == "completed" {
         action(
-          "Verify result…", .taskVerify, allowed: independentAllowed(verification: true))
+          "Verify result…", .taskVerify, allowed: model.canDecide(task, verification: true))
       }
       if task["repetitive"]?.boolean == true {
         Divider()
@@ -181,11 +176,6 @@ private struct TaskOptionsMenu: View {
 
   private func action(_ title: String, _ kind: EditorKind, allowed: Bool = true) -> some View {
     Button(title) { model.editor = .init(kind, target: id, basis: task) }.disabled(!allowed)
-  }
-
-  private func independentAllowed(verification: Bool) -> Bool {
-    let key = verification ? "independent_verification" : "independent_readiness"
-    return task["policy"]?[key]?.boolean != true || task["assignee_id"]?.string != model.actor?.id
   }
 }
 
@@ -261,6 +251,9 @@ private struct TaskMetadataInspector: View {
       HStack(alignment: .top, spacing: 24) {
         TaskMetadataField(title: "Priority", value: "P\(task["priority"]?.display ?? "?")")
         TaskMetadataField(title: "Importance", value: task["importance"]?.display ?? "?")
+      }
+      if model.supportsVerificationFeatures {
+        TaskVerificationField(model: model, task: task, actionsEnabled: actionsEnabled)
       }
       TaskMetadataField(title: "Provider", value: task["provider"]?.string ?? "Not selected")
       TaskMetadataField(title: "Model", value: task["model"]?.string ?? "Provider default")
@@ -557,6 +550,51 @@ private struct TaskRecurrenceSection: View {
     .onDisappear {
       model.releaseObservation(statusQuery)
       model.releaseObservation(occurrencesQuery)
+    }
+  }
+}
+
+private struct TaskVerificationField: View {
+  let model: AppModel
+  let task: JSONValue
+  let actionsEnabled: Bool
+  @State private var pending: Mutation?
+
+  var body: some View {
+    let skips = TaskVerificationPolicy.skips(task)
+    if TaskVerificationPolicy.editable(task),
+      model.managesProject(task["project_id"]?.string ?? "")
+    {
+      Toggle("Skip verification", isOn: Binding(
+        get: { skips },
+        set: { value in
+          do { pending = try TaskVerificationPolicy.mutation(task: task, skip: value) }
+          catch { model.notice = error.localizedDescription }
+        }
+      ))
+      .disabled(!actionsEnabled || !model.manualAvailable)
+      .accessibilityIdentifier("task-skip-verification")
+      .alert(
+        "Change verification?",
+        isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+        presenting: pending
+      ) { mutation in
+        Button("Cancel", role: .cancel) {}
+        Button(mutation.body["skip_verification"]?.boolean == true ? "Skip" : "Require") {
+          Task {
+            do { _ = try await model.perform(mutation) }
+            catch { model.notice = error.localizedDescription }
+          }
+        }
+      } message: { _ in
+        if task["repetitive"]?.boolean == true {
+          Text("This affects future runs only. The schedule will need fresh approval.")
+        } else {
+          Text("The task will need fresh approval before work starts.")
+        }
+      }
+    } else {
+      TaskMetadataField(title: "Verification", value: skips ? "Skipped" : "Required")
     }
   }
 }

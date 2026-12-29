@@ -42,48 +42,67 @@ public enum TaskViewMode: String, CaseIterable, Sendable {
 }
 
 public enum TaskBoardColumn: String, CaseIterable, Identifiable, Sendable {
+  case draft = "Draft"
   case backlog = "Backlog"
   case todo = "To Do"
   case inProgress = "In Progress"
+  case paused = "Paused"
   case awaitingVerification = "Awaiting Verification"
   case done = "Done"
-  case closed = "Closed"
+  case closed = "Cancelled"
+  case wontDo = "Won’t Do"
   case other = "Other"
 
   public var id: String { rawValue }
 
+  public var alwaysVisible: Bool {
+    switch self {
+    case .backlog, .todo, .inProgress, .awaitingVerification, .done: true
+    default: false
+    }
+  }
+
   public var primaryStatus: String {
     switch self {
+    case .draft: "draft"
     case .backlog: "backlogged"
     case .todo: "todo"
     case .inProgress: "in-progress"
+    case .paused: "paused"
     case .awaitingVerification: "completed"
     case .done: "done"
     case .closed: "cancelled"
+    case .wontDo: "wont-do"
     case .other: ""
     }
   }
 
   public var symbol: String {
     switch self {
+    case .draft: "pencil"
     case .backlog: "tray"
     case .todo: "circle"
     case .inProgress: "clock"
+    case .paused: "pause.circle"
     case .awaitingVerification: "checkmark.shield"
     case .done: "checkmark.circle.fill"
     case .closed: "xmark.circle"
+    case .wontDo: "minus.circle"
     case .other: "questionmark.circle"
     }
   }
 
   public init(status: String) {
     switch status {
-    case "draft", "backlogged": self = .backlog
+    case "draft": self = .draft
+    case "backlogged": self = .backlog
     case "todo": self = .todo
-    case "in-progress", "paused": self = .inProgress
+    case "in-progress": self = .inProgress
+    case "paused": self = .paused
     case "completed": self = .awaitingVerification
     case "done": self = .done
-    case "cancelled", "wont-do": self = .closed
+    case "cancelled": self = .closed
+    case "wont-do": self = .wontDo
     default: self = .other
     }
   }
@@ -139,12 +158,12 @@ public struct TaskSummaryRecord: Hashable, Sendable {
       let status = task["status"]?.string ?? ""
       byStatus[status, default: 0] += 1
       switch TaskBoardColumn(status: status) {
-      case .backlog: backlog += 1
+      case .draft, .backlog: backlog += 1
       case .todo: todo += 1
-      case .inProgress: inProgress += 1
+      case .paused, .inProgress: inProgress += 1
       case .awaitingVerification: awaiting += 1
       case .done: done += 1
-      case .closed: closed += 1
+      case .closed, .wontDo: closed += 1
       case .other: break
       }
     }
@@ -175,14 +194,17 @@ public struct TaskSummaryRecord: Hashable, Sendable {
     self.isAuthoritative = isAuthoritative
   }
 
+  // Server aggregates include drafts, paused work and declined tasks. Each
+  // selectable lane instead matches one exact task-list status.
   public func count(for column: TaskBoardColumn) -> Int {
     switch column {
-    case .backlog: backlog
+    case .draft, .paused, .wontDo: byStatus[column.primaryStatus] ?? 0
+    case .backlog: max(0, backlog - (byStatus["draft"] ?? 0))
     case .todo: todo
-    case .inProgress: inProgress
+    case .inProgress: max(0, inProgress - (byStatus["paused"] ?? 0))
     case .awaitingVerification: awaitingVerification
     case .done: done
-    case .closed: closed
+    case .closed: max(0, closed - (byStatus["wont-do"] ?? 0))
     case .other:
       max(0, total - (backlog + todo + inProgress + awaitingVerification + done + closed))
     }

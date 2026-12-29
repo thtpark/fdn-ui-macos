@@ -61,15 +61,15 @@ final class ContractTests: XCTestCase {
   }
 
   func testTaskBoardKeepsBacklogVerificationAndDoneSeparate() {
-    XCTAssertEqual(TaskBoardColumn(status: "draft"), .backlog)
+    XCTAssertEqual(TaskBoardColumn(status: "draft"), .draft)
     XCTAssertEqual(TaskBoardColumn(status: "backlogged"), .backlog)
     XCTAssertEqual(TaskBoardColumn(status: "todo"), .todo)
     XCTAssertEqual(TaskBoardColumn(status: "in-progress"), .inProgress)
-    XCTAssertEqual(TaskBoardColumn(status: "paused"), .inProgress)
+    XCTAssertEqual(TaskBoardColumn(status: "paused"), .paused)
     XCTAssertEqual(TaskBoardColumn(status: "completed"), .awaitingVerification)
     XCTAssertEqual(TaskBoardColumn(status: "done"), .done)
     XCTAssertEqual(TaskBoardColumn(status: "cancelled"), .closed)
-    XCTAssertEqual(TaskBoardColumn(status: "wont-do"), .closed)
+    XCTAssertEqual(TaskBoardColumn(status: "wont-do"), .wontDo)
     XCTAssertEqual(TaskBoardColumn(status: "future-state"), .other)
     XCTAssertEqual(TaskPresentation.statusLabel("completed"), "Awaiting Verification")
     XCTAssertNotEqual(TaskPresentation.statusLabel("completed"), "Done")
@@ -152,6 +152,25 @@ final class ContractTests: XCTestCase {
     XCTAssertEqual(filters.matching(tasks).map(\.id), ["task_b"])
     filters.search = "new"
     XCTAssertEqual(filters.matching(tasks).map(\.id), ["task_a"])
+  }
+
+  func testBoardDrilldownCountsMatchEveryExactStatus() {
+    let statuses = TaskPresentation.statuses + ["draft", "paused", "paused", "wont-do"]
+    let tasks = statuses.map { JSONValue.object(["status": .string($0)]) }
+    let loaded = TaskSummaryRecord.fromLoadedTasks(tasks)
+    let remote = TaskSummaryRecord(.object([
+      "total": .integer(Int64(tasks.count)), "backlog": .integer(3), "in_progress": .integer(4),
+      "closed": .integer(3), "todo": .integer(1), "awaiting_verification": .integer(1),
+      "done": .integer(1), "by_status": .object(loaded.byStatus.mapValues { .integer(Int64($0)) }),
+    ]))
+    for summary in [remote, loaded] {
+      for status in TaskPresentation.statuses {
+        let column = TaskBoardColumn(status: status)
+        XCTAssertEqual(column.primaryStatus, status)
+        XCTAssertEqual(summary.count(for: column), statuses.filter { $0 == status }.count)
+      }
+      XCTAssertEqual(TaskBoardColumn.allCases.map { summary.count(for: $0) }.reduce(0, +), tasks.count)
+    }
   }
 
   func testTaskSummaryQueryArgumentsAndLaneCounts() throws {
