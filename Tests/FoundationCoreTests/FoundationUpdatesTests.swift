@@ -100,6 +100,58 @@
       XCTAssertEqual(center.targets[1].officialRollbacks, 1)
     }
 
+    func testAutomaticWorkersNeverBlockServerOrLocalFounder() async throws {
+      await cli.autonomous()
+      await cli.inject(.unavailableFleet)
+      let helper = SimulatedFounder(cli)
+      let center = try await setup(helper)
+      let discoveries = await cli.discoveries
+      XCTAssertEqual(discoveries, 1)
+      XCTAssertTrue(center.automaticWorkers)
+      let task = Task { await center.observeFleet() }
+      for _ in 0..<100 where !center.fleetUnavailable {
+        try await Task.sleep(for: .milliseconds(2))
+      }
+      task.cancel()
+      await task.value
+      XCTAssertTrue(center.fleetUnavailable)
+      XCTAssertTrue(center.canStart)
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let scopes = await cli.scopes
+      let calls = await helper.calls
+      let installedAtApply = await helper.installedAtApply
+      let reads = await cli.workerReads
+      XCTAssertEqual(scopes, [["server"]])
+      XCTAssertEqual(calls, ["precheck", "apply"])
+      XCTAssertEqual(installedAtApply, ["server"])
+      XCTAssertEqual(reads, 0)
+      XCTAssertEqual(center.targets.count, 2)
+    }
+
+    func testCurrentServerReportsPendingWorkersWithoutNewApproval() async throws {
+      await cli.autonomous()
+      await cli.makeCurrent("server")
+      await cli.finishFounder()
+      let center = try await setup(nil)
+      XCTAssertTrue(center.upToDate)
+      XCTAssertFalse(center.canStart)
+      let task = Task { await center.observeFleet() }
+      for _ in 0..<100 where center.fleetStatus == nil {
+        try await Task.sleep(for: .milliseconds(2))
+      }
+      task.cancel()
+      await task.value
+      XCTAssertEqual(center.fleetStatus?.waiting, 700)
+      XCTAssertEqual(center.fleetStatus?.blocked, 50)
+      XCTAssertNil(center.failure)
+      XCTAssertFalse(center.busy)
+      let reads = await cli.workerReads
+      let requests = await cli.scopes
+      XCTAssertEqual(reads, 0)
+      XCTAssertTrue(requests.isEmpty)
+    }
+
     func testOneCombinedApprovalRunsFounderAsSoonAsServerVerifies() async throws {
       await cli.capability(true)
       let helper = SimulatedFounder(cli)
@@ -115,7 +167,8 @@
     }
 
     private func reopened(
-      _ helper: SimulatedFounder, alreadyCurrent: Bool, failedFollower: Bool = false
+      _ helper: SimulatedFounder, alreadyCurrent: Bool, failedFollower: Bool = false,
+      automatic: Bool = false
     ) async throws
       -> FoundationUpdates
     {
@@ -125,6 +178,7 @@
         at: dir, withIntermediateDirectories: false,
         attributes: [.posixPermissions: 0o700])
       await cli.capability(true)
+      if automatic { await cli.autonomous() }
       let binding = try IdentityBinding(RolloutFixture.identity)
       let previous = FoundationRollout(settings: settings, binding: binding, root: dir, runner: cli)
       _ = try await previous.start(previous.check())
@@ -149,6 +203,21 @@
       XCTAssertEqual(calls, ["precheck", "apply"])
       let scopes = await cli.scopes
       XCTAssertEqual(scopes.count, 1)
+    }
+
+    func testReopenedAutomaticApprovalVerifiesFounderWithoutRepeatingTheServer() async throws {
+      let helper = SimulatedFounder(cli)
+      let center = try await reopened(helper, alreadyCurrent: true, automatic: true)
+      XCTAssertTrue(center.automaticWorkers)
+      XCTAssertEqual(center.snapshot?.founder.phase, "verify-local")
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let calls = await helper.calls
+      let scopes = await cli.scopes
+      let reads = await cli.workerReads
+      XCTAssertEqual(calls, ["status"])
+      XCTAssertEqual(scopes, [["server"]])
+      XCTAssertEqual(reads, 0)
     }
 
     func testReopenedCombinedApprovalRechecksExistingFounderReceiptInsteadOfReapplying()

@@ -7,6 +7,30 @@
     case ready, current, running, blocked, completed
   }
 
+  /// Independent of the Founder's approval. A report is a partition of enrolled
+  /// workers, never a list of installation targets or a condition for submission.
+  public struct FoundationFleetStatus: Sendable, Equatable {
+    public let total, current, verified, waiting, updating, blocked, manual: Int64
+
+    init(_ data: JSONValue) throws {
+      func count(_ name: String) throws -> Int64 {
+        let value = try data.requiredInteger(name)
+        try require((0...Int64(Int32.max)).contains(value), "Invalid worker count.")
+        return value
+      }
+      total = try count("total")
+      current = try count("current")
+      verified = try count("verified")
+      waiting = try count("waiting")
+      updating = try count("updating")
+      blocked = try count("blocked")
+      manual = try count("manual")
+      try require(
+        total == current + verified + waiting + updating + blocked + manual,
+        "Incomplete worker counts.")
+    }
+  }
+
   public struct FoundationUpdateTarget: Identifiable, Sendable, Codable, Equatable {
     public let id: String
     public var name: String
@@ -70,6 +94,8 @@
     public var manualAccounts: [String]?
     // Optional so existing single-target journals always retain their original semantics.
     public var followServer: Bool?
+    public var automaticWorkers: Bool?
+    var delegatesAfterServer: Bool { automaticWorkers == true || followServer == true }
     var recovery: WorkerRecovery?
     var freeMiB: Int64?
     public var mayRecover: Bool {
@@ -127,8 +153,8 @@
   }
 
   /// The CLI owns release discovery, private recovery keys and all maintenance authority.
-  /// Capable servers receive one explicit server-first approval. Older servers still
-  /// receive isolated single-target plans. The Founder only installs locally.
+  /// New servers receive one server-only approval. Older approvals keep their
+  /// exact scope and protocol across upgrades. The Founder only installs locally.
   public actor FoundationRollout {
     private let settings: ConnectionSettings
     private let binding: IdentityBinding
@@ -175,7 +201,7 @@
     func confirmFounder(_ receipt: FounderInstallation.Report) throws {
       let store = try journal()
       defer { store.unlock() }
-      guard let request = try store.pending(), request.snapshot.followServer == true,
+      guard let request = try store.pending(), request.snapshot.delegatesAfterServer,
         request.snapshot.founder.needsUpdate
       else {
         throw CLIFailure.invalid("The original Foundation request is unavailable.")
@@ -204,13 +230,18 @@
       defer { try? saveCheckStage(stage) }
       let founder = try await authority()
       stage = .release
-      let result = try await command(["upgrade", "check"])
-      return try summary(result, founder)
+      let snapshot = try await discover(founder).snapshot
+      if snapshot.inventoryComplete { stage = .ready }
+      return snapshot
     }
 
-    public func check() async throws -> FoundationUpdateSnapshot {
+    public func fleet() async throws -> FoundationFleetStatus {
+      try await FoundationFleetStatus(command(["upgrade", "fleet"]))
+    }
+
+    public func check(requireAutomatic: Bool = false) async throws -> FoundationUpdateSnapshot {
       if let pending = try await status() { return pending }
-      return try await inventory().snapshot
+      return try await inventory(scope: requireAutomatic ? .server : .discover).snapshot
     }
 
     /// Does not create, apply or resume an installation. A missing journal requires
@@ -235,11 +266,12 @@
         }
         fresh = inventory
       } else {
-        fresh = try await inventory()
+        fresh = try await inventory(scope: approved.automaticWorkers == true ? .server : .discover)
       }
       try match(approved, fresh.snapshot)
       try require(
-        approved.followServer == fresh.snapshot.followServer,
+        approved.followServer == fresh.snapshot.followServer
+          && approved.automaticWorkers == fresh.snapshot.automaticWorkers,
         "The server update capability changed. Check versions again.")
       return try await submit(fresh, store)
     }
@@ -263,7 +295,8 @@
       try Task.checkCancellation()
       let invocation = try Invocation(
         settings: settings, command: args,
-        timeout: args.first == "upgrade" ? 300 : 30, operationID: operation)
+        timeout: args.first == "upgrade" && args != ["upgrade", "fleet"] ? 300 : 30,
+        operationID: operation)
       let output = try await runner.run(invocation, onLine: nil)
       return try CLIResponse.decode(output.stdout, exitStatus: output.exitStatus).data
     }
@@ -416,12 +449,57 @@
       return (platform, gen, computer["observation"]?["disk"]?["available_bytes"]?.integer)
     }
 
-    private func inventory(recovering pause: WorkerRecovery? = nil) async throws -> Inventory {
+    // No target file for capability discovery. On an automatic server this one
+    // response supplies the exact server package and both installed versions.
+    private func discover(_ founder: AgentSnapshot) async throws -> Inventory {
+      let data = try await command(["upgrade", "check", "--platform", serverPlatform])
+      var result = try summary(data, founder)
+      var releases: [String: JSONValue] = [:]
+      if data["autonomous_workers_supported"]?.boolean == true {
+        guard try !versionLess(result.server.version, "0.3.94"),
+          try !versionLess(result.founder.version, "0.3.94"),
+          let latest = data["latest"], validPackage(latest, serverPlatform, result)
+        else { throw CLIFailure.protocolError("The server update capability or package changed.") }
+        result.automaticWorkers = true
+        result.inventoryComplete = true
+        releases[binding.instanceID] = latest
+      }
+      return Inventory(snapshot: result, releases: releases, freeBytes: [:])
+    }
+
+    private func validPackage(_ package: JSONValue, _ platform: String, _ snapshot: Snapshot)
+      -> Bool
+    {
+      let version = snapshot.latestVersion
+      let url =
+        "https://github.com/thtpark/fdn/releases/download/v\(version)/fdn-\(version)-\(platform).zip"
+      return package["version"]?.string == version
+        && package["commit"]?.string == snapshot.latestCommit
+        && package["platform"]?.string == platform && package["bundle_url"]?.string == url
+        && hex(package["bundle_sha256"]?.string ?? "", 64)
+        && (1...268_435_456).contains(package["bundle_bytes"]?.integer ?? 0)
+    }
+
+    private enum InventoryScope { case discover, server, legacy }
+
+    private func inventory(scope: InventoryScope = .legacy, recovering pause: WorkerRecovery? = nil)
+      async throws -> Inventory
+    {
       var stage = CheckStage.founder
       defer { try? saveCheckStage(stage) }
       let founder = try await authority()
       try require(
         ["linux-amd64", "linux-arm64"].contains(serverPlatform), "Unsupported server platform.")
+      if scope != .legacy {
+        stage = .release
+        let summary = try await discover(founder)
+        if summary.snapshot.automaticWorkers == true {
+          stage = .ready
+          return summary
+        }
+        try require(
+          scope != .server, "Automatic worker support changed. Refresh the server status.")
+      }
       stage = .roster
       let (agents, manual) = try await roster(recovering: pause)
       stage = .computers
@@ -736,6 +814,12 @@
       async throws -> Snapshot
     {
       let current = fresh.snapshot
+      let automatic = current.automaticWorkers == true
+      if automatic {
+        try require(
+          current.server.needsUpdate && current.workers.isEmpty && current.followServer == nil
+            && recovery == nil, "Only Foundation can be selected for this approval.")
+      }
       let remaining = current.workers.filter(\.needsUpdate)
       let worker = remaining.max { (fresh.freeBytes[$0.id] ?? -1) < (fresh.freeBytes[$1.id] ?? -1) }
       guard current.canStart, let target = current.server.needsUpdate ? current.server : worker
@@ -756,7 +840,7 @@
       let selected = current.followServer == true ? [current.server] + remaining : [target]
       try writeTargets(selected.map { route($0.id, $0.platform) }, to: targets)
       _ = try await authority(forWrite: true)
-      try await requireQuiet(target)
+      if !automatic { try await requireQuiet(target) }
       let response = try await command(
         ["upgrade", "plan", "--input", targets.path, "--output", url.path, "--via-foundation"],
         operation: op)
@@ -774,7 +858,8 @@
           && planID.hasPrefix("upgrade_") && hex(String(planID.dropFirst(8)), 32)
           && plan["recovery_key"]?.string == url.path + ".agekey"
           && plan["rollout_window_seconds"] == nil && plan["recovery_rollout_id"] == nil
-          && plan["follow_server"] == nil,
+          && plan["follow_server"] == nil && plan["automatic_workers"] == nil
+          && plan["worker_releases"] == nil,
         "The plan identity, approval or recovery key location changed.")
       var preflights = Set<String>()
       for (index, target) in selected.enumerated() {
@@ -814,12 +899,14 @@
 
       // Revalidate before the single write. The CLI then verifies the private key,
       // published bundle, policy, current authority and admission constraints.
-      let active = try await roster(recovering: recovery?.proof).workers
-      try require(
-        active.map(\.id) == current.workers.map(\.id)
-          && zip(active, current.workers).allSatisfy { $0.mode == $1.mode },
-        "An agent or its mode changed during planning.")
-      try await requireQuiet(target)
+      if !automatic {
+        let active = try await roster(recovering: recovery?.proof).workers
+        try require(
+          active.map(\.id) == current.workers.map(\.id)
+            && zip(active, current.workers).allSatisfy { $0.mode == $1.mode },
+          "An agent or its mode changed during planning.")
+        try await requireQuiet(target)
+      }
       if let recovery {
         try validateReplacement(plan, recovery)
         try await requirePausedHeartbeat(recovery.proof)
@@ -856,6 +943,7 @@
       try store.record(pending)
       do {
         var args = ["upgrade", "apply", "--input", url.path, "--rollout-window", "4h"]
+        if automatic { args.append("--automatic-workers") }
         if current.followServer == true { args.append("--follow-server") }
         if let recovery { args += ["--recover-from", recovery.url.path] }
         _ = try await command(args)
@@ -866,6 +954,21 @@
       return try await inspect(pending, store).snapshot
     }
 
+    // Apply records the platform releases separately from the single server
+    // proposal. The CLI verifies their catalog hashes and the server record.
+    private func validWorkerReleases(_ plan: JSONValue, _ snapshot: Snapshot) -> Bool {
+      guard snapshot.automaticWorkers == true else {
+        return plan["automatic_workers"] == nil && plan["worker_releases"] == nil
+      }
+      let platforms = ["linux-amd64", "linux-arm64", "darwin-arm64"]
+      guard plan["automatic_workers"]?.boolean == true,
+        let packages = plan["worker_releases"]?.array, packages.count == platforms.count,
+        let primary = plan["items"]?.array?.first?["proposal"]?["release"],
+        packages.contains(primary)
+      else { return false }
+      return zip(packages, platforms).allSatisfy { validPackage($0, $1, snapshot) }
+    }
+
     private func inspect(_ request: UpdateJournal.Intent, _ store: UpdateJournal) async throws
       -> Inspection
     {
@@ -874,12 +977,16 @@
       var result = request.snapshot
       result.state = .running
       let combined = request.snapshot.followServer == true
+      let automatic = request.snapshot.automaticWorkers == true
       let selected = request.snapshot.remote.filter {
         combined ? $0.needsUpdate : $0.id == request.target
       }
       guard let items = plan["items"]?.array, selected.first?.id == request.target,
         items.count == selected.count,
         !combined || (selected.count > 1 && request.target == binding.instanceID),
+        !automatic
+          || (!combined && request.target == binding.instanceID
+            && request.recoveryRolloutID == nil && request.snapshot.workers.isEmpty),
         zip(selected, items).allSatisfy({ $0.id == $1["target"]?["target_id"]?.string })
       else { throw CLIFailure.invalid("The retained update scope changed.") }
       for target in selected {
@@ -896,6 +1003,7 @@
         ["rollout-submitting", "rollout-accepted"].contains(state),
         plan["rollout_window_seconds"]?.integer == 14400,
         plan["follow_server"] == (combined ? .bool(true) : nil),
+        validWorkerReleases(plan, request.snapshot),
         plan["recovery_rollout_id"] == request.recoveryRolloutID.map(JSONValue.string)
       else {
         result.state = .blocked
@@ -1006,7 +1114,8 @@
       // Temporary manual pauses are expected during the rollout. Check the fleet
       // only after all selected receivers have finished and modes are restored.
       let fresh: Inventory
-      do { fresh = try await inventory() } catch let fault as CLIFailure
+      do { fresh = try await inventory(scope: automatic ? .server : .legacy) } catch let fault
+        as CLIFailure
         where ["internal", "transport", "unavailable"].contains(fault.code)
       {
         for id in verified { result.mark(id, "verifying") }
@@ -1015,8 +1124,8 @@
       }
       var observed = fresh.snapshot
       try match(request.snapshot, observed, verified: verified)
-      if combined {
-        observed.followServer = true
+      if combined { observed.followServer = true }
+      if combined || automatic {
         try require(
           confirmedFounderOperation != request.operation || !observed.founder.needsUpdate,
           "The Founder no longer matches its verified receipt. Inspect the local installation.")
@@ -1043,13 +1152,12 @@
         return try retain(observed)
       }
       retentionChecks[request.operation] = nil
-      if combined && request.snapshot.founder.needsUpdate {
+      if (combined || automatic) && request.snapshot.founder.needsUpdate {
         if observed.founder.needsUpdate || confirmedFounderOperation != request.operation {
           observed.state = .ready
-          observed.message =
-            observed.founder.needsUpdate
-            ? "The remote updates finished. Continue to update the Founder on this Mac."
-            : "The remote updates finished. Continue to verify the Founder on this Mac."
+          let verified = automatic ? "Foundation verified." : "The remote updates finished."
+          let action = observed.founder.needsUpdate ? "update" : "verify"
+          observed.message = "\(verified) Continue to \(action) the Founder on this Mac."
           return try retain(observed)
         }
         observed.founder.phase = "verified"
@@ -1231,6 +1339,8 @@
     fields.removeValue(forKey: "rollout_window_seconds")
     // Checked independently against the immutable approval scope.
     fields.removeValue(forKey: "follow_server")
+    fields.removeValue(forKey: "automatic_workers")
+    fields.removeValue(forKey: "worker_releases")
     fields.removeValue(forKey: "recovery_rollout_id")
     return Data(SHA256.hash(data: try JSONValue.object(fields).encoded()))
   }

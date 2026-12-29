@@ -1,5 +1,14 @@
 # Unreleased
 
+## Foundation for macOS 0.4.38 (development)
+
+- Approve a single Foundation server update on supported installations.
+  AI workers check for the verified release independently. Offline agents
+  can catch up later without keeping the Mac open.
+- Show aggregate worker progress in Updates, including when Foundation is
+  current. Unavailable worker reports do not delay server or Founder updates.
+- Keep existing update plans and recovery receipts on their original protocol.
+
 ## Foundation for macOS 0.4.37 (development)
 
 - Recover one worker that ran out of space in a combined update after all

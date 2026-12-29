@@ -264,20 +264,35 @@ Foundation product, when the catalog identifies one unambiguously.
 **GitHub · stable** shows the official release selected by the installed CLI.
 The server version can still be checked when GitHub is unavailable.
 
-Review the targets and click **Update Foundation** in manual mode.
+Review the release and click **Update Foundation** in manual mode.
 The server architecture defaults to Linux x86-64. For an ARM64 server,
 choose its architecture from the options menu before updating.
-The app pins the official release and lists active AI workers. Other manual
-accounts appear separately and receive no update. An offline AI worker blocks
-the initial check. A change in AI workers during planning cancels submission.
 
-With a compatible CLI and server that advertise `follow_server_supported`,
-one plan covers the server and workers that need the release. After the
-activated server verifies its installation and rollback, each worker handles
-its own request independently. The approved plan has one off-host recovery
-key. The local Founder uses a separate key and installer. Keep the Mac
-connected through Founder verification. Older installations use individual
-plans and keys and need the Mac until the sequence finishes.
+With Foundation and the CLI at 0.3.94 or later advertising
+`autonomous_workers_supported`, the Founder approves one server update.
+The Mac pins the release and submits a Foundation-only plan. It does not
+enumerate workers or wait for their computers or tasks. After the server
+verifies, compatible AI workers discover that release independently. Offline
+workers can catch up on reconnect. The approval also covers AI workers
+enrolled later while the same release and Founder authorization remain valid.
+Manual and disabled accounts are excluded.
+The local Founder uses its own installer and recovery key. Keep the Mac
+connected until the Founder verifies. Workers can continue after you quit.
+
+The **AI workers** summary tracks the running server release even when no
+new update is available. The current total includes verified upgrades.
+Waiting means Foundation has not seen a matching release verification.
+Manual accounts appear separately and disabled accounts are excluded from
+the counts. A blocked worker or unavailable report does not prevent the
+server or local Founder from updating.
+
+### Earlier approvals
+
+Existing plans retain their original scope. Installations with only
+`follow_server_supported` use one combined server and worker plan. Older
+installations use separate plans and need the Mac until the sequence
+finishes. These flows check the enrolled AI workers before submission, so
+an offline worker or a changed roster can prevent an update.
 
 If a single worker runs out of space before its start lease, refresh after
 freeing space. **Recover Update** requires the original pause and a fresh

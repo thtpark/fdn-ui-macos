@@ -25,6 +25,102 @@
         root: root, runner: cli)
     }
 
+    func testAutomaticSupportUsesOneServerPlanWithoutWorkerChecksEvenAfterReopen() async throws {
+      await cli.autonomous()
+      await cli.capability(true)
+      await cli.inject(.offlineAI)
+      await cli.finishFounder()
+      let manager = try make()
+      let approved = try await manager.check()
+      XCTAssertTrue(approved.canStart)
+      XCTAssertEqual(approved.automaticWorkers, true)
+      XCTAssertNil(approved.followServer)
+      XCTAssertTrue(approved.workers.isEmpty)
+      let running = try await manager.start(approved)
+      XCTAssertEqual(running.state, .running)
+      XCTAssertEqual(running.server.phase, "executing")
+      await cli.inject(.activeRun)
+      let resumed = try await make().start(approved)
+      XCTAssertEqual(resumed.state, .running)
+      await cli.finish()
+      let done = try await make().status()
+      XCTAssertEqual(done?.state, .completed)
+      XCTAssertEqual(done?.server.phase, "verified")
+      let scopes = await cli.scopes
+      let workerReads = await cli.workerReads
+      let fleetReads = await cli.fleetReads
+      XCTAssertEqual(scopes, [["server"]])
+      XCTAssertEqual(workerReads, 0)
+      XCTAssertEqual(fleetReads, 0)
+    }
+
+    func testAutomaticApprovalCannotFallBackToRosterOrUnsupportedVersion() async throws {
+      await cli.autonomous()
+      let manager = try make()
+      let approved = try await manager.check()
+      await cli.autonomous(false)
+      do {
+        _ = try await manager.start(approved)
+        XCTFail("Lost automatic support")
+      } catch is CLIFailure {}
+      await cli.autonomous()
+      await cli.inject(.unsupportedVersion)
+      do {
+        _ = try await manager.check()
+        XCTFail("Invalid capability on an older installation")
+      } catch is CLIFailure {}
+      let reads = await cli.workerReads
+      let scopes = await cli.scopes
+      XCTAssertEqual(reads, 0)
+      XCTAssertTrue(scopes.isEmpty)
+    }
+
+    func testAutomaticStatusRequiresExactManifestAndDoesNotResubmit() async throws {
+      await cli.autonomous()
+      let manager = try make()
+      let approved = try await manager.check()
+      _ = try await manager.start(approved)
+      let file = await cli.planPath
+      let url = URL(fileURLWithPath: try XCTUnwrap(file))
+      let data = try Data(contentsOf: url)
+      let plan = try JSONDecoder().decode(JSONValue.self, from: data)
+      let original = try XCTUnwrap(plan.object)
+      let packages = try XCTUnwrap(original["worker_releases"]?.array)
+      var invalid = packages
+      var first = try XCTUnwrap(invalid[1].object)
+      first["bundle_url"] = .string("https://example.invalid/other.zip")
+      invalid[1] = .object(first)
+      for field in [JSONValue.array(Array(packages.dropLast())), .array(invalid), .null] {
+        var altered = original
+        if field == .null {
+          altered["automatic_workers"] = nil
+        } else {
+          altered["worker_releases"] = field
+        }
+        try JSONValue.object(altered).encoded().write(to: url)
+        let result = try await make().start(approved)
+        XCTAssertEqual(result.state, .blocked)
+      }
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["server"]])
+    }
+
+    func testFleetStatusRejectsInconsistentCounts() async throws {
+      await cli.autonomous()
+      let manager = try make()
+      let report = try await manager.fleet()
+      XCTAssertEqual(report.total, 10000)
+      XCTAssertEqual(report.verified + report.current, 8900)
+      XCTAssertEqual(report.manual, 150)
+      await cli.inject(.invalidFleet)
+      do {
+        _ = try await manager.fleet()
+        XCTFail("Inconsistent counts")
+      } catch is CLIFailure {}
+      let reads = await cli.workerReads
+      XCTAssertEqual(reads, 0)
+    }
+
     func testSeparatePlansVerifyEachInstallationAndLocalFounder() async throws {
       let manager = try make()
       let empty = try await manager.status()
@@ -479,6 +575,7 @@
 
   actor RolloutFixture: ProcessRunning {
     enum Condition {
+      case invalidFleet, unavailableFleet, unsupportedVersion
       case expiredPermit, blockedResume, duplicatePermit, secondFailure, replayedChallenge
       case changedPause, oldReading, staleHeartbeat, noLeaseProof, changedPolicy, reusedKey,
         duplicateNonce,
@@ -500,7 +597,12 @@
     var scopes: [[String]] = []
     var inventories = 0
     var supportsFollow: Bool?
+    var supportsAutomatic: Bool?
+    var workerReads = 0
+    var fleetReads = 0
+    var discoveries = 0
     func capability(_ supported: Bool?) { supportsFollow = supported }
+    func autonomous(_ enabled: Bool = true) { supportsAutomatic = enabled }
     var calls = 0
     var planPath: String?
     var condition: Condition = .none
@@ -548,14 +650,19 @@
       return .object(fields)
     }
 
+    private var latest: String { supportsAutomatic == nil ? "0.3.93" : "0.3.95" }
     private func version(_ id: String) -> JSONValue {
-      .string(installed.contains(id) ? "0.3.93" : "0.3.92")
+      let old = supportsAutomatic == nil || condition == .unsupportedVersion ? "0.3.92" : "0.3.94"
+      return .string(installed.contains(id) ? latest : old)
     }
     private func commit(_ id: String) -> JSONValue { .string(installed.contains(id) ? new : old) }
 
     private func release(_ platform: JSONValue) -> JSONValue {
       .object([
-        "version": .string("0.3.93"), "commit": .string(new), "platform": platform,
+        "version": .string(latest), "commit": .string(new), "platform": platform,
+        "bundle_url": .string(
+          "https://github.com/thtpark/fdn/releases/download/v\(latest)/fdn-\(latest)-\(platform.string!).zip"
+        ),
         "bundle_sha256": .string(hash), "bundle_bytes": .integer(100),
       ])
     }
@@ -569,6 +676,11 @@
         throw CLIFailure.invalid("CLI")
       }
       let a = Array(argv.dropFirst(argv.contains("--operation-id") ? 6 : 4))
+      if a[0] == "task" || a[0] == "session" || (a[0] == "agent" && a[1] != "identity")
+        || (a[0] == "upgrade" && a[1] == "check" && a.contains("--input"))
+      {
+        workerReads += 1
+      }
       let data: JSONValue
       switch a.first {
       case "session":
@@ -634,7 +746,9 @@
           throw CLIFailure.invalid("Unexpected agent action")
         }
       case "upgrade":
-        guard invocation.timeout == 300 else { throw CLIFailure.invalid("Timeout") }
+        guard invocation.timeout == (a[1] == "fleet" ? 30 : 300) else {
+          throw CLIFailure.invalid("Timeout")
+        }
         data = try upgrade(a, operation: argv.contains("--operation-id") ? argv[5] : "")
       default: throw CLIFailure.invalid("Unexpected command")
       }
@@ -651,14 +765,30 @@
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
       }
       var targets: [JSONValue] = []
-      if (a[1] == "plan" || a[1] == "check") && a.count > 2 {
+      if a[1] == "fleet" {
+        fleetReads += 1
+        guard a == ["upgrade", "fleet"], condition != .unavailableFleet else {
+          throw CLIFailure.invalid("Fleet unavailable")
+        }
+        return .object([
+          "total": .integer(condition == .invalidFleet ? 1 : 10000),
+          "current": .integer(8000), "verified": .integer(900), "waiting": .integer(700),
+          "updating": .integer(200), "blocked": .integer(50), "manual": .integer(150),
+        ])
+      }
+      if (a[1] == "plan" || a[1] == "check") && a.contains("--input") {
         guard a.last == "--via-foundation", a[2] == "--input" else {
           throw CLIFailure.invalid("Route")
         }
         targets = try load(a[3])["targets"]!.array!
       }
       if a[1] == "check" {
-        if !targets.isEmpty { inventories += 1 }
+        if !targets.isEmpty {
+          inventories += 1
+        } else {
+          guard a.count == 4, a[2] == "--platform" else { throw CLIFailure.invalid("Discovery") }
+          discoveries += 1
+        }
         let rows = targets.map { target -> JSONValue in
           var row = target.object!
           let id = row["target_id"]!.string!
@@ -680,9 +810,12 @@
           "foundation_upgrade_available": .bool(!installed.contains("server")),
           "targets": .array(rows),
           "local_version": version("founder"), "local_commit": commit("founder"),
-          "latest": release(.string("darwin-arm64")),
+          "latest": release(.string(targets.isEmpty ? a[3] : "darwin-arm64")),
         ]
         if let supportsFollow { fields["follow_server_supported"] = .bool(supportsFollow) }
+        if let supportsAutomatic {
+          fields["autonomous_workers_supported"] = .bool(supportsAutomatic)
+        }
         return .object(fields)
       }
       if a[1] == "plan" {
@@ -740,6 +873,13 @@
       let id = ids[0]
       if a[1] == "apply" {
         var flags = ["--rollout-window", "4h"] + (ids.count > 1 ? ["--follow-server"] : [])
+        if supportsAutomatic == true {
+          guard ids == ["server"] else { throw CLIFailure.invalid("Only the server is eligible") }
+          flags.append("--automatic-workers")
+          if condition != .missingFlag { plan["automatic_workers"] = .bool(true) }
+          let packages = ["linux-amd64", "linux-arm64", "darwin-arm64"].map { release(.string($0)) }
+          plan["worker_releases"] = .array(packages)
+        }
         if let originalPlan {
           guard ids == ["one"], scopes == [["one"]] || scopes == [["server", "one", "two"]],
             a[3] != originalPlan

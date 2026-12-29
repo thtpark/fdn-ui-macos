@@ -58,13 +58,14 @@
           "Check the enrolled Founder installation and the signed Mac updater.")
       }
       try settings.validate()
-      let args = [
-        "--mode", mode.rawValue, "--config", settings.configuration,
-        "--instance", binding.instanceID, "--founder", binding.agentID,
-        "--generation", String(binding.generation), "--from-version", approved.founder.version,
-        "--from-commit", approved.founder.commit, "--version", approved.latestVersion,
-        "--commit", approved.latestCommit,
-      ]
+      let args =
+        [
+          "--mode", mode.rawValue, "--config", settings.configuration,
+          "--instance", binding.instanceID, "--founder", binding.agentID,
+          "--generation", String(binding.generation), "--from-version", approved.founder.version,
+          "--from-commit", approved.founder.commit, "--version", approved.latestVersion,
+          "--commit", approved.latestCommit,
+        ] + (approved.automaticWorkers == true ? ["--server-only"] : [])
       // A service restart may outlive the sheet or CLI observer. Never time out
       // or terminate a native installation in response to view cancellation.
       return try await Task.detached(priority: .userInitiated) {

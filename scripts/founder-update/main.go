@@ -19,6 +19,7 @@ import (
 	"github.com/thtpark/fdn/internal/api"
 	"github.com/thtpark/fdn/internal/backup"
 	"github.com/thtpark/fdn/internal/domain"
+	"github.com/thtpark/fdn/internal/message"
 	"github.com/thtpark/fdn/internal/secure"
 	"github.com/thtpark/fdn/internal/upgrade"
 )
@@ -26,6 +27,7 @@ import (
 type options struct {
 	mode, config, instance, founder, fromVersion, fromCommit, version, commit string
 	generation                                                                int64
+	serverOnly                                                                bool
 }
 
 func (o options) validate() {
@@ -61,8 +63,34 @@ func emit(phase, message string) {
 }
 
 func (o options) acceptsServer(v domain.UpgradeContext) bool {
+	if o.serverOnly {
+		if len(v.Agents) != 1 {
+			return false
+		}
+		me := v.Agents[0]
+		if me.ID != o.founder || !me.Founder || !me.Active || me.Banned || me.Mode != "manual" {
+			return false
+		}
+	}
 	return v.InstanceID == o.instance && ((v.Version == o.version && v.Commit == o.commit) || (o.mode == "precheck" && v.Version == o.fromVersion && v.Commit == o.fromCommit))
 }
+
+// The pinned 0.3.93 SDK knows UpgradeContext but predates the compact
+// selector. Send only its fixed, read-only operation over the same local
+// identity connection. An older identity must reject it without fallback.
+func (o options) serverContext(ctx context.Context, cl *api.Client) (domain.UpgradeContext, error) {
+	if !o.serverOnly {
+		return api.Call[domain.UpgradeContext](ctx, cl, "GET", "/v1/upgrades/context", nil)
+	}
+	var out domain.UpgradeContext
+	raw, err := cl.Message(ctx, message.Request{Operation: "query.upgrades.server"})
+	if err != nil {
+		return out, err
+	}
+	err = message.UnmarshalPayload(raw, &out)
+	return out, err
+}
+
 func (m *profile) authority(cl *api.Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -73,7 +101,7 @@ func (m *profile) authority(cl *api.Client) {
 	me, err := api.Call[domain.Agent](ctx, cl, "GET", "/v1/me", nil)
 	must(err, "Cannot verify the authenticated Founder.")
 	require(me.ID == m.founder && me.Founder && me.Active && !me.Banned && me.Mode == "manual", "An active, manual Founder is required.")
-	inv, err := api.Call[domain.UpgradeContext](ctx, cl, "GET", "/v1/upgrades/context", nil)
+	inv, err := m.serverContext(ctx, cl)
 	must(err, "Cannot verify the Foundation server.")
 	require(m.acceptsServer(inv), "The server is not running the expected Foundation release.")
 	var inbox domain.SoftwareMailboxReply
@@ -252,6 +280,7 @@ func main() {
 	flags.StringVar(&o.fromCommit, "from-commit", "", "local commit")
 	flags.StringVar(&o.version, "version", "", "selected release")
 	flags.StringVar(&o.commit, "commit", "", "selected commit")
+	flags.BoolVar(&o.serverOnly, "server-only", false, "verify only Foundation and the authenticated Founder")
 	must(flags.Parse(os.Args[1:]), "Unexpected Founder update arguments.")
 	require(flags.NArg() == 0, "Unexpected Founder update arguments.")
 	o.validate()

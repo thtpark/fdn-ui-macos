@@ -5,13 +5,17 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/thtpark/fdn/internal/api"
 	"github.com/thtpark/fdn/internal/domain"
+	"github.com/thtpark/fdn/internal/message"
 	"github.com/thtpark/fdn/internal/upgrade"
 )
 
@@ -72,6 +76,31 @@ func TestPrecheckAndApplyUseDifferentServerGates(t *testing.T) {
 		}
 	}
 }
+func TestServerOnlyContextBindsOnlyTheManualFounder(t *testing.T) {
+	o := sample()
+	v := domain.UpgradeContext{InstanceID: o.instance, Version: o.version, Commit: o.commit}
+	if !o.acceptsServer(v) {
+		t.Fatal("older approvals lost their original context")
+	}
+	o.serverOnly = true
+	if o.acceptsServer(v) {
+		t.Fatal("server-only verification must identify the Founder")
+	}
+	me := domain.Agent{ID: o.founder, Founder: true, Active: true, Mode: "manual"}
+	v.Agents = []domain.Agent{me}
+	if !o.acceptsServer(v) {
+		t.Fatal("wrong compact context")
+	}
+	v.Agents[0].Mode = "ai"
+	if o.acceptsServer(v) {
+		t.Fatal("accepted changed Founder authority")
+	}
+	v.Agents = []domain.Agent{me, {ID: "agent_other"}}
+	if o.acceptsServer(v) {
+		t.Fatal("accepted a roster instead of the authenticated Founder")
+	}
+}
+
 func TestHistoryCannotBecomeAnInstallation(t *testing.T) {
 	for _, mode := range []string{"precheck", "status"} {
 		m := profile{options: sample()}
@@ -198,4 +227,39 @@ func TestCompareSignedZipToInstalledBinaries(t *testing.T) {
 	refuse(t, func() { payloadHashes(makeZip(names[:3]), "1.4.9") })
 	refuse(t, func() { payloadHashes(makeZip(append(names, names[0])), "1.4.9") })
 	refuse(t, func() { payloadHashes(data, "1.4.8") })
+}
+
+func TestPinnedClientSelectsServerOnlyThroughIdentity(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		o := sample()
+		o.serverOnly = compact
+		want := "query.upgrades.context"
+		if compact {
+			want = "query.upgrades.server"
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		cl := api.NewMessageClient("fixture://identity", func(context.Context) (net.Conn, error) {
+			one, two := net.Pipe()
+			go func() {
+				defer one.Close()
+				session, err := message.NewSession(ctx, one, func(_ context.Context, r message.Request) ([]byte, error) {
+					if r.Operation != want || r.Target != "" || len(r.Query) != 0 || len(r.Payload) != 0 {
+						return nil, domain.Fail(domain.Invalid, "unexpected server operation")
+					}
+					return message.MarshalPayload(domain.UpgradeContext{InstanceID: o.instance, Version: o.version, Commit: o.commit, Agents: []domain.Agent{{ID: o.founder, Active: true, Founder: true, Mode: "manual"}}})
+				})
+				if err == nil {
+					<-session.Done()
+				}
+			}()
+			return two, nil
+		})
+		cl.Local = true
+		v, err := o.serverContext(ctx, cl)
+		cl.Close()
+		cancel()
+		if err != nil || !o.acceptsServer(v) {
+			t.Fatal(want, err)
+		}
+	}
 }

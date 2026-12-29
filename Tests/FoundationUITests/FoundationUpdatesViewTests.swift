@@ -5,13 +5,15 @@ import XCTest
 @testable import FoundationUI
 
 @MainActor final class FoundationUpdatesViewTests: XCTestCase {
-  func testFounderViewShowsAllTargetsButPreviewCannotInstall() async throws {
+  func testFounderViewShowsServerAndAggregateWorkersButPreviewCannotInstall() async throws {
     let model = AppModel(preview: true)
     await model.connect()
     let updates = try XCTUnwrap(model.updates)
     updates.refresh()
-    XCTAssertEqual(
-      updates.targets.map(\.name), ["Foundation", "Founder", "Agent1", "Agent2", "MacAgent"])
+    XCTAssertEqual(updates.targets.map(\.name), ["Foundation", "Founder"])
+    XCTAssertEqual(updates.fleetStatus?.total, 4)
+    XCTAssertEqual(updates.fleetStatus?.manual, 1)
+    XCTAssertNil(updates.fleetObservationID)
     XCTAssertFalse(model.mayUpdateFoundation)
     let view = FoundationUpdatesSheet(model: model, updates: updates)
     _ = NSApplication.shared

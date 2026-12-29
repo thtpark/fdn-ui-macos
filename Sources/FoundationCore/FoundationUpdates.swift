@@ -4,7 +4,8 @@
 
   protocol UpdateSource: Sendable {
     func versions() async throws -> FoundationUpdateSnapshot
-    func check() async throws -> FoundationUpdateSnapshot
+    func check(requireAutomatic: Bool) async throws -> FoundationUpdateSnapshot
+    func fleet() async throws -> FoundationFleetStatus
     func status() async throws -> FoundationUpdateSnapshot?
     func start(_ approved: FoundationUpdateSnapshot) async throws -> FoundationUpdateSnapshot
     func advance() async throws -> FoundationUpdateSnapshot?
@@ -24,6 +25,8 @@
   @MainActor @Observable
   public final class FoundationUpdates {
     public private(set) var snapshot: FoundationUpdateSnapshot?
+    public private(set) var fleetStatus: FoundationFleetStatus?
+    public private(set) var fleetUnavailable = false
     public private(set) var runningVersion: String?
     public private(set) var hostedVersion: String?
     public private(set) var hostedUnavailable = false
@@ -89,7 +92,30 @@
           && matches(s.server, s) && s.founder.mode == "manual")
     }
     public var busy: Bool { updating || monitoring }
+    public var automaticWorkers: Bool { snapshot?.automaticWorkers == true }
+
+    // The sheet owns this task. Closing it stops aggregate reads without
+    // affecting the original update or any worker's next check-in.
+    public var fleetObservationID: String? {
+      guard !preview, automaticWorkers, let runningVersion else { return nil }
+      return token.uuidString + runningVersion
+    }
+
+    public func observeFleet() async {
+      guard let id = fleetObservationID else { return }
+      while !Task.isCancelled && fleetObservationID == id {
+        let report = try? await source.fleet()
+        guard !Task.isCancelled, fleetObservationID == id else { return }
+        fleetStatus = report
+        fleetUnavailable = report == nil
+        let active = (report?.waiting ?? 0) > 0 || (report?.updating ?? 0) > 0
+        do { try await Task.sleep(for: active ? .seconds(12) : .seconds(60)) } catch { return }
+      }
+    }
     public var remoteOnly: Bool {
+      if automaticWorkers, snapshot?.state == .running, snapshot?.founder.needsUpdate == false {
+        return true
+      }
       guard let snapshot, snapshot.followServer == true, snapshot.state == .running,
         snapshot.server.phase == "verified"
       else { return false }
@@ -175,6 +201,8 @@
       hostedChecked = false
       hostedUnavailable = false
       hostedVersion = nil
+      fleetStatus = nil
+      fleetUnavailable = false
       runningVersion = nil
       snapshot = nil
       readTask = Task { [weak self] in
@@ -212,8 +240,14 @@
           let versions = try await source.versions()
           guard id == token else { return }
           present(versions)
+          if versions.automaticWorkers == true {
+            checking = false
+            stage = nil
+            continuing = false
+            return
+          }
           stage = "Checking enrolled agents…"
-          let list = try await source.check()
+          let list = try await source.check(requireAutomatic: false)
           guard id == token else { return }
           checking = false
           stage = nil
@@ -225,6 +259,10 @@
     }
 
     private func present(_ next: FoundationUpdateSnapshot) {
+      if runningVersion != next.server.version {
+        fleetStatus = nil
+        fleetUnavailable = false
+      }
       snapshot = next
       runningVersion = next.server.version
       checkedAt = Date()
@@ -291,7 +329,7 @@
           }
         }
         stage = "Checking the selected release…"
-        var value = try await source.check()
+        var value = try await source.check(requireAutomatic: approved.automaticWorkers == true)
         try requireSameApproval(approved, value)
         guard value.state != .running, value.state != .blocked else {
           present(value)
@@ -326,7 +364,10 @@
           if value.state == .blocked { return }
           // On a follow-server rollout, workers proceed independently as soon as
           // the server verifies. This click also authorizes the local Founder then.
-          let delegated = value.followServer == true && value.server.phase == "verified"
+          let delegated =
+            value.server.phase == "verified"
+            && (value.followServer == true
+              || (value.automaticWorkers == true && value.state == .ready))
           if matches(value.server, approved) && approved.founder.needsUpdate && localReceipt == nil
             && failure == nil && (value.state != .running || delegated)
           {
@@ -423,6 +464,7 @@
       let original = [approved.server, approved.founder] + approved.workers
       let observed = [fresh.server, fresh.founder] + fresh.workers
       guard approved.followServer == fresh.followServer,
+        approved.automaticWorkers == fresh.automaticWorkers,
         original.allSatisfy({ a in
           observed.contains(where: { b in
             a.id == b.id && a.version == b.version && a.commit == b.commit
@@ -444,19 +486,22 @@
       let commit = String(repeating: "a", count: 40)
       func item(_ id: String, _ name: String, _ platform: String) -> FoundationUpdateTarget {
         .init(
-          id: id, name: name, platform: platform, version: "0.3.92", commit: commit,
+          id: id, name: name, platform: platform, version: "0.3.94", commit: commit,
           phase: "available", needsUpdate: true)
       }
-      present(
-        .init(
-          server: item(binding.instanceID, "Foundation", "linux-amd64"),
-          founder: item(binding.agentID, "Founder", "darwin-arm64"),
-          workers: [
-            item("one", "Agent1", "linux-amd64"), item("two", "Agent2", "linux-amd64"),
-            item("three", "MacAgent", "darwin-arm64"),
-          ],
-          latestVersion: "0.3.93", latestCommit: String(repeating: "b", count: 40), state: .ready))
-      hostedVersion = "0.3.92"
+      var example = FoundationUpdateSnapshot(
+        server: item(binding.instanceID, "Foundation", "linux-amd64"),
+        founder: item(binding.agentID, "Founder", "darwin-arm64"), workers: [],
+        latestVersion: "0.3.95", latestCommit: String(repeating: "b", count: 40), state: .ready)
+      example.automaticWorkers = true
+      present(example)
+      fleetStatus = try? FoundationFleetStatus(
+        .object([
+          "total": .integer(4), "current": .integer(1), "verified": .integer(1),
+          "updating": .integer(1), "waiting": .integer(0), "blocked": .integer(0),
+          "manual": .integer(1),
+        ]))
+      hostedVersion = "0.3.94"
       hostedChecked = true
     }
   }

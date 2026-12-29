@@ -108,7 +108,7 @@ struct FoundationUpdatesSheet: View {
       .padding(.horizontal, 24)
 
       HStack {
-        Text("Installations").font(.headline)
+        Text(updates.automaticWorkers ? "Server and Founder" : "Installations").font(.headline)
         Spacer()
         if updates.busy {
           let done = updates.targets.filter { !$0.needsUpdate }.count
@@ -131,6 +131,10 @@ struct FoundationUpdatesSheet: View {
           ForEach(Array(updates.targets.enumerated()), id: \.element.id) { index, target in
             if index != 0 { Divider().padding(.leading, 34) }
             installation(target, index: index)
+          }
+          if updates.automaticWorkers {
+            Divider()
+            workers
           }
           if let manual = updates.snapshot?.manualAccounts, !manual.isEmpty {
             Divider()
@@ -173,6 +177,7 @@ struct FoundationUpdatesSheet: View {
     }
     .frame(width: 586, height: 596).background(Color.workspaceCanvas)
     .onAppear { if !updates.busy && !updates.checking { updates.refresh() } }
+    .task(id: updates.fleetObservationID) { await updates.observeFleet() }
   }
 
   private var releaseURL: URL {
@@ -195,7 +200,11 @@ struct FoundationUpdatesSheet: View {
       return "Ready to recover one worker"
     }
     if isWarning { return "Update needs attention" }
-    if updates.upToDate { return "Foundation, Founder and AI workers are up to date" }
+    if updates.upToDate {
+      return updates.automaticWorkers
+        ? "Foundation and Founder are up to date"
+        : "Foundation, Founder and AI workers are up to date"
+    }
     if updates.continuing { return "Ready to continue" }
     if let version = updates.snapshot?.latestVersion, updates.canStart {
       return "Foundation \(version) is available"
@@ -207,6 +216,9 @@ struct FoundationUpdatesSheet: View {
     if let failure = updates.failure { return failure }
     if let reason = updates.snapshot?.message, !reason.isEmpty { return reason }
     if updates.needsLocalHelper { return "This Mac build is missing the signed Founder updater." }
+    if updates.busy, updates.automaticWorkers, updates.remoteOnly {
+      return "Foundation is updating on the server. You can quit and check back later."
+    }
     if updates.busy, updates.snapshot?.followServer == true,
       updates.snapshot?.state == .running
     {
@@ -226,12 +238,58 @@ struct FoundationUpdatesSheet: View {
     if updates.upToDate { return nil }
     if model.chatBusy { return "Wait for your current chat to finish." }
     if !model.observingReady { return "Waiting for the Founder connection." }
+    if updates.automaticWorkers {
+      return updates.snapshot?.server.needsUpdate == true
+        ? "Update Foundation first, then the Founder on this Mac. Keep this Mac awake until both verify."
+        : "The server is current. Continue to finish updating the Founder on this Mac."
+    }
     if updates.snapshot?.followServer == true {
       return
         "Installs the official GitHub release. After server verification, each AI worker updates independently and returns to AI mode."
     }
     return
       "Installs the official GitHub release. Foundation pauses work during maintenance and restores prior agent modes after verification."
+  }
+
+  private var workers: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      HStack(spacing: 12) {
+        Image(systemName: "desktopcomputer").frame(width: 22).foregroundStyle(.secondary)
+        Text("AI workers").fontWeight(.medium)
+        Spacer()
+        if let report = updates.fleetStatus {
+          let eligible = report.total - report.manual
+          if eligible > 0 {
+            Text("\(report.current + report.verified) of \(eligible) current").monospacedDigit()
+              .help("Includes workers already current and those that verified this release")
+          } else {
+            Text("No active AI workers").foregroundStyle(.secondary)
+          }
+        } else {
+          Text(updates.fleetUnavailable ? "Status unavailable" : "Checking…").foregroundStyle(
+            .secondary)
+        }
+      }
+      if let report = updates.fleetStatus {
+        HStack(spacing: 12) {
+          Text("\(report.verified) verified")
+          Text("\(report.updating) updating")
+          Text("\(report.waiting) waiting").help("No matching release verification yet")
+          Text("\(report.blocked) blocked")
+            .foregroundStyle(report.blocked > 0 ? Color.orange : Color.secondary)
+          Text("\(report.manual) manual")
+        }
+        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        .padding(.leading, 34)
+      }
+      Text(
+        "After Foundation verifies the release, eligible AI workers update at check-in, even if they join later. Manual and disabled accounts stay unchanged."
+      )
+      .font(.callout).foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
+    }
+    .padding(.vertical, 12).accessibilityElement(children: .combine)
+    .accessibilityIdentifier("foundation-worker-status")
   }
 
   private func version(
