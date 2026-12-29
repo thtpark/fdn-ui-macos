@@ -1,5 +1,15 @@
 # Unreleased
 
+## Foundation for macOS 0.4.42 (development)
+
+- Finish reading the local installer receipt when the installer exits, even if a separate process still holds the progress pipe open.
+- Show when the app is verifying the local Founder. Confirm the installation against the saved server request without an extra release lookup.
+
+## Foundation for macOS 0.4.41 (development)
+
+- Show when the server must start installing while Foundation waits for active work or assistance to finish.
+- Offer **Retry Update** when the server confirms that the wait expired before installation. Keep the original plan and use a fresh approval for the same release.
+
 ## Foundation for macOS 0.4.40 (development)
 
 - Manage each project's delegates and backup verifiers from Tasks. Preview the effect on existing approvals before confirming a role change.

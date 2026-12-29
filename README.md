@@ -9,7 +9,7 @@ access to either, requires separate written permission. Earlier versions
 retain the licenses under which they were released.
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Development version `0.4.40` supports Foundation's automatic agent updates
+Development version `0.4.42` supports Foundation's automatic agent updates
 from `0.3.94` and keeps the `0.3.93` helper SDK pinned in
 [foundation-source.json](foundation-source.json). It includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
@@ -295,6 +295,25 @@ enrolled later while the same release and Founder authorization remain valid.
 Manual and disabled accounts are excluded.
 The local Founder uses its own installer and recovery key. Keep the Mac
 connected until the Founder verifies. Workers can continue after you quit.
+
+A server running 0.3.96 or later can start the update while agents work.
+The running version decides when an update can start. A server on 0.3.94
+or 0.3.95 still waits for running tasks and assistance to finish, and
+holds new task starts during the wait. **Start by** shows the deadline for starting the server
+installation. If the wait expires, new tasks can start again. Check active
+work in **Agent diagnostics** and close any control sessions you have finished.
+
+When Foundation confirms the wait expired before installation, **Retry Update**
+requests a fresh approval for the same release. The app keeps the previous
+plan and recovery key. Refreshing or reopening the app only checks progress.
+If the server cannot confirm what happened, the app leaves the request in
+place for inspection.
+
+After the local installer exits, the app checks its receipt and verifies the
+server and Founder against the original request. If the app was interrupted,
+reopen Updates. When both versions match and the app asks you to verify the
+Founder, **Finish on This Mac** checks the existing receipt without installing
+again.
 
 Opening Updates and approving Foundation do not fetch the agent list or
 progress on these installations. Choose **Show progress** to see counts for

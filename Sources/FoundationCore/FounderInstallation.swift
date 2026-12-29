@@ -81,27 +81,63 @@
         child.standardInput = FileHandle.nullDevice
         child.standardError = FileHandle.nullDevice
         child.standardOutput = pipe
+        let reader = try ProgressReader(pipe.fileHandleForReading)
         try child.run()
+        return try await reader.report(
+          from: child, approved: approved, mode: mode, onPhase: onPhase)
+      }.value
+    }
+
+    // The launched helper owns the result. A copy of the pipe's write end can
+    // outlive it, so EOF cannot be the signal to start checking for exit.
+    struct ProgressReader {
+      private let input: FileHandle
+
+      init(_ input: FileHandle) throws {
+        let fd = input.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+          throw CLIFailure.invalid("Could not open the Founder updater progress channel.")
+        }
+        self.input = input
+      }
+
+      func report(
+        from child: Process, approved: FoundationUpdateSnapshot, mode: Mode,
+        onPhase: @escaping @MainActor @Sendable (String) -> Void
+      ) async throws -> Report {
+        var chunk = [UInt8](repeating: 0, count: 8192)
         var buffer = Data()
         var size = 0
         var malformed = false
         var last: Report?
         while true {
-          let chunk = pipe.fileHandleForReading.availableData
-          if chunk.isEmpty { break }
-          size += chunk.count
-          if size > 65536 {
-            malformed = true
+          // Sample exit first. Even a helper that exits between two reads gets
+          // a final drain, including any receipt queued just before it exited.
+          let exited = !child.isRunning
+          let count = Darwin.read(input.fileDescriptor, &chunk, chunk.count)
+          if count <= 0 {
+            if count < 0 && errno == EINTR { continue }
+            if count < 0 && errno != EAGAIN { malformed = true }
+            if exited { break }
+            // A quiet or closed progress channel does not end an installation.
+            try await Task.sleep(for: .milliseconds(150))
             continue
           }
-          buffer.append(chunk)
+          if count > 65_536 - size {
+            malformed = true
+            if exited { break }
+            continue
+          }
+          size += count
+          buffer.append(contentsOf: chunk.prefix(count))
           while let line = buffer.firstIndex(of: 10) {
             let bytes = Data(buffer[..<line])
             buffer.removeSubrange(...line)
             guard let item = try? JSONDecoder().decode(Report.self, from: bytes),
               ["checking", "ready", "preparing", "installing", "verifying", "verified", "failed"]
                 .contains(item.phase),
-              last?.phase != "failed", last?.phase != "verified"
+              last?.phase != "failed", last?.phase != "verified", last?.phase != "ready"
             else {
               malformed = true
               continue
@@ -110,17 +146,16 @@
             await onPhase(item.phase)
           }
         }
-        child.waitUntilExit()
         guard let last, buffer.isEmpty, !malformed else {
           throw CLIFailure.protocolError(
             "No confirmed Founder result. Check the original receipt before continuing.")
         }
         try last.validate(for: approved, mode: mode)
-        guard child.terminationStatus == 0 else {
+        guard child.terminationReason == .exit, child.terminationStatus == 0 else {
           throw CLIFailure.protocolError("The Founder updater stopped without a confirmed result.")
         }
         return last
-      }.value
+      }
     }
   }
 #endif
