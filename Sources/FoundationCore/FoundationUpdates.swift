@@ -410,7 +410,28 @@
                 self?.localPhase = $0
               }
               try receipt.validate(for: value, mode: .apply)
-              let fresh = try await source.versions()
+              stage = "Verifying the Founder on this Mac…"
+              localPhase = "verifying"
+              let verifyRequest =
+                delegated && approved.automaticWorkers == true && value.automaticWorkers == true
+                && value.state == .ready && value.workers.isEmpty
+              let fresh: FoundationUpdateSnapshot
+              if verifyRequest {
+                // The original automatic request checks live versions and its exact scope
+                // after recording this receipt. Do not run a second discovery first.
+                try await source.confirmFounder(receipt)
+                guard let completed = try await source.status(), completed.state == .completed,
+                  completed.automaticWorkers == true, completed.server.phase == "verified",
+                  completed.founder.phase == "verified"
+                else {
+                  throw CLIFailure.protocolError(
+                    "The original update is unconfirmed. Refresh to check its receipt.")
+                }
+                try requireSameScope(approved, completed)
+                fresh = completed
+              } else {
+                fresh = try await source.versions()
+              }
               guard matches(fresh.founder, approved), matches(fresh.server, approved),
                 fresh.latestCommit == approved.latestCommit,
                 fresh.latestVersion == approved.latestVersion
@@ -420,6 +441,10 @@
               }
               localReceipt = receipt
               localPhase = nil
+              if verifyRequest {
+                present(fresh)
+                return
+              }
               value.founder = fresh.founder
               present(value)
             } catch {

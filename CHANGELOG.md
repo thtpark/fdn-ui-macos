@@ -1,5 +1,10 @@
 # Unreleased
 
+## Foundation for macOS 0.4.42 (development)
+
+- Finish reading the local installer receipt when the installer exits, even if a separate process still holds the progress pipe open.
+- Show when the app is verifying the local Founder. Confirm the installation against the saved server request without an extra release lookup.
+
 ## Foundation for macOS 0.4.41 (development)
 
 - Show when the server must start installing while Foundation waits for active work or assistance to finish.

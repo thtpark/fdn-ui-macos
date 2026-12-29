@@ -37,12 +37,30 @@
     }
   }
 
+  private actor PostApplyReads {
+    var actions: [String] = []
+    private var paused = true
+
+    func record(_ action: String) async throws {
+      actions.append(action)
+      while paused { try await Task.sleep(for: .milliseconds(2)) }
+    }
+
+    func resume() { paused = false }
+  }
+
   private struct AutoFinish: ProcessRunning {
     let cli: RolloutFixture
     var firstCompletion = 1
+    var postApply: PostApplyReads?
     func run(_ invocation: Invocation, onLine: (@Sendable (Data) -> Void)?) async throws
       -> ProcessOutput
     {
+      if let postApply, invocation.arguments.contains("upgrade"),
+        await cli.installed.contains("founder")
+      {
+        try await postApply.record(invocation.arguments.contains("status") ? "status" : "check")
+      }
       if invocation.arguments.contains("upgrade"), invocation.arguments.contains("status"),
         await cli.scopes.count >= firstCompletion
       {
@@ -58,7 +76,7 @@
     let settings = ConnectionSettings(executable: "/fixture/cli")
     private func setup(
       _ found: (any FounderUpdating)?, preview: Bool = false,
-      existing: URL? = nil
+      existing: URL? = nil, postApply: PostApplyReads? = nil
     ) async throws
       -> FoundationUpdates
     {
@@ -74,7 +92,8 @@
       addTeardownBlock { try FileManager.default.removeItem(at: dir) }
       let binding = try IdentityBinding(RolloutFixture.identity)
       let remote = FoundationRollout(
-        settings: settings, binding: binding, root: dir, runner: AutoFinish(cli: cli))
+        settings: settings, binding: binding, root: dir,
+        runner: AutoFinish(cli: cli, postApply: postApply))
       let center = FoundationUpdates(
         settings: settings, binding: binding, preview: preview,
         source: remote, founder: found, delay: .milliseconds(1))
@@ -119,6 +138,76 @@
       XCTAssertEqual(scopes, [["server"]])
       XCTAssertEqual(agents, 0)
       XCTAssertEqual(reports, 0)
+    }
+
+    func testAutomaticFounderVerifiesThroughOriginalRequestWithOneLiveInventory() async throws {
+      await cli.autonomous()
+      let helper = SimulatedFounder(cli)
+      let reads = PostApplyReads()
+      let center = try await setup(helper, postApply: reads)
+      let approval = try XCTUnwrap(center.snapshot)
+      let task = Task { await center.install(approval) }
+      for _ in 0..<500 {
+        if !(await reads.actions).isEmpty { break }
+        try await Task.sleep(for: .milliseconds(2))
+      }
+      XCTAssertEqual(center.stage, "Verifying the Founder on this Mac…")
+      XCTAssertEqual(center.localPhase, "verifying")
+      XCTAssertTrue(center.busy)
+      XCTAssertFalse(center.upToDate)
+      XCTAssertNil(center.localReceipt)
+      await reads.resume()
+      await task.value
+      let actions = await reads.actions
+      let calls = await helper.calls
+      XCTAssertEqual(actions, ["status", "check"])
+      XCTAssertEqual(calls, ["precheck", "apply"])
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      XCTAssertEqual(center.snapshot?.state, .completed)
+      XCTAssertEqual(center.targets[1].currentRollback, true)
+    }
+
+    func testAutomaticFounderCannotCompleteOrReapplyAfterUnconfirmedStatus() async throws {
+      await cli.autonomous()
+      let helper = SimulatedFounder(cli)
+      let reads = PostApplyReads()
+      let center = try await setup(helper, postApply: reads)
+      let approval = try XCTUnwrap(center.snapshot)
+      let task = Task { await center.install(approval) }
+      for _ in 0..<500 {
+        if !(await reads.actions).isEmpty { break }
+        try await Task.sleep(for: .milliseconds(2))
+      }
+      await cli.inject(.blocked)
+      await reads.resume()
+      await task.value
+      XCTAssertNotNil(center.failure)
+      XCTAssertNil(center.localReceipt)
+      XCTAssertFalse(center.busy)
+      XCTAssertFalse(center.canStart)
+      XCTAssertFalse(center.upToDate)
+      await center.install(approval)
+      let actions = await reads.actions
+      let calls = await helper.calls
+      let scopes = await cli.scopes
+      XCTAssertEqual(actions, ["status"])
+      XCTAssertEqual(calls, ["precheck", "apply"])
+      XCTAssertEqual(scopes, [["server"]])
+    }
+
+    func testCurrentAutomaticServerWithOnlyLocalApplyStillChecksLiveVersions() async throws {
+      await cli.autonomous()
+      await cli.makeCurrent("server")
+      let helper = SimulatedFounder(cli)
+      let reads = PostApplyReads()
+      await reads.resume()
+      let center = try await setup(helper, postApply: reads)
+      await center.install(try XCTUnwrap(center.snapshot))
+      let actions = await reads.actions
+      let scopes = await cli.scopes
+      XCTAssertEqual(actions, ["check"])
+      XCTAssertTrue(scopes.isEmpty)
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
     }
 
     private func reopenServerWait(_ helper: SimulatedFounder, expired: Bool) async throws
