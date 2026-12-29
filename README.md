@@ -267,15 +267,22 @@ The server version can still be checked when GitHub is unavailable.
 Review the targets and click **Update Foundation** in manual mode.
 The server architecture defaults to Linux x86-64. For an ARM64 server,
 choose its architecture from the options menu before updating.
-The app pins the official release, submits the server first, checks the
-signed local Founder installation, then updates active AI workers one at a time
-through Foundation. Other manual accounts appear separately and receive no
-update. An offline AI worker still blocks the update. A change in the set of
-AI workers during planning invalidates the selection.
-Each remote installation has a separate recovery key
-and request. Foundation restores unchanged temporary pauses after verification.
-Keep this Mac connected until the sequence finishes. Hiding the window
-continues the update. Opening it again checks the existing request.
+The app pins the official release and lists active AI workers. Other manual
+accounts appear separately and receive no update. An offline AI worker blocks
+the initial check. A change in AI workers during planning cancels submission.
+
+With a compatible CLI and server that advertise `follow_server_supported`,
+one plan covers the server and workers that need the release. After the
+activated server verifies its installation and rollback, each worker handles
+its own request independently. The approved plan has one off-host recovery
+key. The local Founder uses a separate key and installer. Keep the Mac
+connected through Founder verification. Older installations use individual
+plans and keys and need the Mac until the sequence finishes.
+
+If a single worker runs out of space before its start lease, refresh after
+freeing space. **Recover Update** requires the original pause and a fresh
+capacity report. It requests a new plan for that worker alone. Foundation
+restores prior AI mode only after verifying the installation.
 
 If a request stops, keep the original approvals and keys. The app checks
 an uncertain request by ID and does not repeat an installation. After

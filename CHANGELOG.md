@@ -1,5 +1,12 @@
 # Unreleased
 
+## Foundation for macOS 0.4.36 (development)
+
+- Offer **Recover Update** for an unchanged single-worker pause after a
+  verified pre-start storage failure. Preserve the original receipts.
+- Use a single server and worker approval when the connection supports it.
+  Show each worker's progress as it updates independently.
+
 ## Foundation for macOS 0.4.35 (development)
 
 - Show other manual accounts separately in Updates. Only the server, the
