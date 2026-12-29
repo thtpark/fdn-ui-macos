@@ -45,6 +45,8 @@
     public var server: FoundationUpdateTarget
     public var founder: FoundationUpdateTarget
     public var workers: [FoundationUpdateTarget]
+    // Display only. Manual accounts have no implicit authority to receive maintenance.
+    public var manualAccounts: [String]?
     public var latestVersion: String
     public var latestCommit: String
     public var state: FoundationUpdateState
@@ -116,8 +118,26 @@
       let freeBytes: [String: Int64]
     }
 
+    // Keep one local diagnostic for checks that stop before a plan exists. No
+    // commands, identifiers, paths or CLI output. Never read for authorization.
+    private enum CheckStage: String {
+      case founder, release, roster, computers, inventory, ready
+    }
+
+    private func saveCheckStage(_ stage: CheckStage) throws {
+      guard !Task.isCancelled else { return }
+      let folder = try directory()
+      let temp = folder.appendingPathComponent(UUID().uuidString)
+      let last = folder.appendingPathComponent("last-check.json")
+      try privateWrite(JSONEncoder().encode(["stage": stage.rawValue]), temp)
+      if rename(temp.path, last.path) != 0 { try? FileManager.default.removeItem(at: temp) }
+    }
+
     public func versions() async throws -> FoundationUpdateSnapshot {
+      var stage = CheckStage.founder
+      defer { try? saveCheckStage(stage) }
       let founder = try await authority()
+      stage = .release
       let result = try await command(["upgrade", "check"])
       return try summary(result, founder)
     }
@@ -226,15 +246,19 @@
         generation: generation)
     }
 
-    private func roster() async throws -> [AgentSnapshot] {
+    private func roster() async throws -> (workers: [AgentSnapshot], manual: [String]) {
       let people = try await command(["agent", "list"])
       let agents = try (people.array ?? []).map(AgentSnapshot.init).filter(\.active)
+      let workers = agents.filter { !$0.founder && $0.mode == "ai" }
       try require(
-        agents.count <= 32 && Set(agents.map(\.id)).count == agents.count
+        workers.count < 32 && Set(agents.map(\.id)).count == agents.count
           && agents.filter(\.founder).map(\.id) == [binding.agentID]
           && agents.allSatisfy({ $0.id != binding.instanceID && validID($0.id) }),
         "The enrolled roster is missing, ambiguous or exceeds 32 remote targets.")
-      return agents.filter { !$0.founder }.sorted { $0.id < $1.id }
+      // The agent directory includes human and inactive manual profiles. Decide scope
+      // from mode before polling any computers. A stale AI worker must still block.
+      let manual = agents.filter { !$0.founder && $0.mode == "manual" }.map(\.name).sorted()
+      return (workers.sorted { $0.id < $1.id }, manual)
     }
 
     // Only live work is a reason to defer. A completed scan with task-specific
@@ -272,10 +296,14 @@
     }
 
     private func inventory() async throws -> Inventory {
+      var stage = CheckStage.founder
+      defer { try? saveCheckStage(stage) }
       let founder = try await authority()
       try require(
         ["linux-amd64", "linux-arm64"].contains(serverPlatform), "Unsupported server platform.")
-      let agents = try await roster()
+      stage = .roster
+      let (agents, manual) = try await roster()
+      stage = .computers
       var platforms = [binding.instanceID: serverPlatform]
       var generations = [binding.instanceID: Int64(1)]
       var free: [String: Int64] = [:]
@@ -303,6 +331,7 @@
         free[agent.id] = computer["observation"]?["disk"]?["available_bytes"]?.integer
       }
 
+      stage = .inventory
       let ids = [binding.instanceID] + agents.map(\.id)
       let targets = ids.map { route($0, platforms[$0] ?? "") }
       let url = try directory().appendingPathComponent(UUID().uuidString + ".json")
@@ -310,6 +339,7 @@
       defer { try? FileManager.default.removeItem(at: url) }
       let data = try await command(["upgrade", "check", "--input", url.path, "--via-foundation"])
       var result = try summary(data, founder)
+      result.manualAccounts = manual
       guard let rows = data["targets"]?.array, rows.count == ids.count else {
         throw CLIFailure.protocolError("Incomplete native inventory.")
       }
@@ -353,6 +383,7 @@
       }
       result.inventoryComplete = true
       result.state = result.remote.contains(where: \.needsUpdate) ? .ready : .current
+      stage = .ready
       return Inventory(snapshot: result, releases: releases, freeBytes: free)
     }
 
@@ -454,7 +485,7 @@
 
       // Revalidate before the single write. The CLI then verifies the private key,
       // published bundle, policy, current authority and admission constraints.
-      let active = try await roster()
+      let active = try await roster().workers
       try require(
         active.map(\.id) == current.workers.map(\.id)
           && zip(active, current.workers).allSatisfy { $0.mode == $1.mode },

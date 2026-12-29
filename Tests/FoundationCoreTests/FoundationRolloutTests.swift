@@ -67,6 +67,51 @@
       XCTAssertEqual(targets, ["server", "two", "one"])
     }
 
+    func testManualAccountWithoutAComputerDoesNotBlockOrReceiveMaintenance() async throws {
+      await cli.inject(.offlineManual)
+      let manager = try make()
+      let fleet = try await manager.check()
+      XCTAssertEqual(fleet.manualAccounts, ["offline"])
+      XCTAssertEqual(fleet.workers.map(\.id), ["one", "two"])
+      XCTAssertTrue(fleet.canStart)
+      let first = try await manager.start(fleet)
+      XCTAssertEqual(first.server.phase, "executing")
+      let applied = await cli.applied
+      XCTAssertEqual(applied, ["server"])
+    }
+
+    func testOfflineAIStillBlocksAndModeChangeDuringPlanningStopsApply() async throws {
+      let manager = try make()
+      await cli.inject(.offlineAI)
+      do {
+        _ = try await manager.check()
+        XCTFail("Offline AI worker omitted")
+      } catch let error as CLIFailure {
+        XCTAssertTrue(error.message.contains("fresh computer report from offline"))
+      }
+      let directory = try XCTUnwrap(
+        FileManager.default.contentsOfDirectory(
+          at: root.appendingPathComponent("Updates"), includingPropertiesForKeys: nil
+        ).first)
+      let record = directory.appendingPathComponent("last-check.json")
+      func lastCheck() throws -> [String: String] {
+        try JSONDecoder().decode([String: String].self, from: Data(contentsOf: record))
+      }
+      XCTAssertEqual(try lastCheck(), ["stage": "computers"])
+      await cli.inject(.promotedDuringPlan)
+      let fleet = try await manager.check()
+      XCTAssertEqual(try lastCheck(), ["stage": "ready"])
+      XCTAssertEqual(fleet.manualAccounts, ["offline"])
+      do {
+        _ = try await manager.start(fleet)
+        XCTFail("Accepted an AI worker added during planning")
+      } catch let error as CLIFailure {
+        XCTAssertTrue(error.message.contains("changed during planning"))
+      }
+      let applied = await cli.applied
+      XCTAssertTrue(applied.isEmpty)
+    }
+
     func testLostAcknowledgementAndReopenNeverRepeatApply() async throws {
       let manager = try make()
       let fleet = try await manager.check()
@@ -153,7 +198,8 @@
   actor RolloutFixture: ProcessRunning {
     enum Condition {
       case none, modeChanged, generationChanged, wrongSource, wrongRoute, stale, busy,
-        wrongIdentity, lostReply, blocked, extraRollback, assistance, activeRun
+        wrongIdentity, lostReply, blocked, extraRollback, assistance, activeRun,
+        offlineManual, offlineAI, promotedDuringPlan
     }
     static let identity: JSONValue = .object([
       "state": .string("active"), "instance_id": .string("server"),
@@ -174,7 +220,11 @@
     func makeCurrent(_ id: String) { installed.insert(id) }
 
     private func agent(_ id: String) -> JSONValue {
-      let manual = id == "founder" || (condition == .modeChanged && id == "one")
+      let manual =
+        id == "founder" || (condition == .modeChanged && id == "one")
+        || (id == "offline"
+          && (condition == .offlineManual
+            || (condition == .promotedDuringPlan && planPath == nil)))
       return .object([
         "id": .string(id), "name": .string(id), "active": .bool(true),
         "mode": .string(manual ? "manual" : "ai"),
@@ -228,7 +278,11 @@
           if condition == .wrongIdentity { fields["generation"] = .integer(3) }
           data = .object(fields)
         } else if a[1] == "list" {
-          data = .array(["one", "founder", "two"].map(agent))
+          var ids = ["one", "founder", "two"]
+          if [.offlineManual, .offlineAI, .promotedDuringPlan].contains(condition) {
+            ids.append("offline")
+          }
+          data = .array(ids.map(agent))
         } else if a[1] == "environment" {
           let capacity: Int64 = a[2] == "one" ? 8_000_000_000 : 50_000_000_000
           let observation: JSONValue = .object([
@@ -243,7 +297,7 @@
           ])
           data = .object([
             "agent_id": .string(a[2]), "server_observed_at": .integer(1000),
-            "computers": .array([computer]),
+            "computers": .array(a[2] == "offline" ? [] : [computer]),
           ])
         } else {
           throw CLIFailure.invalid("Unexpected agent action")

@@ -268,8 +268,11 @@ Review the targets and click **Update Foundation** in manual mode.
 The server architecture defaults to Linux x86-64. For an ARM64 server,
 choose its architecture from the options menu before updating.
 The app pins the official release, submits the server first, checks the
-signed local Founder installation, then updates enrolled agents one at a time
-through Foundation. Each remote installation has a separate recovery key
+signed local Founder installation, then updates active AI workers one at a time
+through Foundation. Other manual accounts appear separately and receive no
+update. An offline AI worker still blocks the update. A change in the set of
+AI workers during planning invalidates the selection.
+Each remote installation has a separate recovery key
 and request. Foundation restores unchanged temporary pauses after verification.
 Keep this Mac connected until the sequence finishes. Hiding the window
 continues the update. Opening it again checks the existing request.

@@ -132,6 +132,12 @@ struct FoundationUpdatesSheet: View {
             if index != 0 { Divider().padding(.leading, 34) }
             installation(target, index: index)
           }
+          if let manual = updates.snapshot?.manualAccounts, !manual.isEmpty {
+            Divider()
+            Text("Manual accounts excluded · \(manual.joined(separator: ", "))")
+              .font(.callout).foregroundStyle(.secondary)
+              .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+          }
           if updates.snapshot?.inventoryComplete == false, updates.checking {
             ProgressView().controlSize(.small).padding(14)
           }
@@ -181,12 +187,12 @@ struct FoundationUpdatesSheet: View {
     if let step = updates.stage { return step }
     if updates.busy { return "Updating through Foundation…" }
     if isWarning { return "Update needs attention" }
-    if updates.upToDate { return "All installations are up to date" }
+    if updates.upToDate { return "Foundation, Founder and AI workers are up to date" }
     if updates.continuing { return "Ready to continue" }
     if let version = updates.snapshot?.latestVersion, updates.canStart {
       return "Foundation \(version) is available"
     }
-    return "Server, Founder and enrolled agents"
+    return "Server, Founder and AI workers"
   }
   private var note: String? {
     if updates.preview { return "Preview only. No installations will change." }

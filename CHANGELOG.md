@@ -1,5 +1,11 @@
 # Unreleased
 
+## Foundation for macOS 0.4.35 (development)
+
+- Show other manual accounts separately in Updates. Only the server, the
+  signed-in Founder and active AI workers participate in automatic updates.
+  A missing AI report or a change to the selected workers still stops submission.
+
 ## Foundation for macOS 0.4.34 (development)
 
 - Add **Updates** for the Founder. Compare the running server with locally
