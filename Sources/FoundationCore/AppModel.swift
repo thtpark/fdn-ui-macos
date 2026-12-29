@@ -791,6 +791,7 @@ public final class AppModel {
   }
 
   private func setResource(_ query: ReadQuery, response: CLIResponse) {
+    if query.kind == .version { version = response.data }
     if query.kind == .operation { operationObservedAt[query.id] = .now }
     let state = resource(query)
     state.value = response.data
@@ -1832,7 +1833,7 @@ public final class AppModel {
     }
     if mutation.isSharing || mutation.isAgentControl
       || [
-        .responsibilitySet, .agentAdd, .signInRequest, .usageReset, .usageReport, .assistanceGrant,
+        .projectDelegate, .responsibilitySet, .agentAdd, .signInRequest, .usageReset, .usageReport, .assistanceGrant,
         .assistanceRevoke,
         .assistanceOpen,
       ].contains(
@@ -1908,6 +1909,17 @@ public final class AppModel {
     }
     let fresh = try await revalidate(client: client, original: originalBinding)
     let basis = try await currentBasis(for: mutation, client: client)
+    if mutation.kind == .projectDelegate {
+      let agentID = mutation.body["agent_id"]?.string ?? ""
+      let agent = try await client.query(ReadQuery(.agent, id: agentID)).data
+      let role = ProjectDelegation.Role(input: mutation.body)
+      guard agent.id == agentID,
+        ProjectDelegation.eligible(agent, role: role, revoke: mutation.body["revoke"]?.boolean == true)
+      else {
+        throw CLIFailure.invalid("Choose an active, enrolled agent.")
+      }
+    }
+    try VerificationFeatures.validate(mutation, supported: supportsVerificationFeatures)
     var project: JSONValue?
     if let projectID = basis?["project_id"]?.string
       ?? ([.taskCreate, .responsibilitySet].contains(mutation.kind)
@@ -1986,6 +1998,7 @@ public final class AppModel {
       throw CLIFailure(
         code: "prerequisite", message: "Confirm manual mode before reconciling this human action.")
     }
+    try VerificationFeatures.validate(original.mutation, supported: supportsVerificationFeatures)
     var proposal = original
     proposal.state = .sending
     try await privateStore.save(proposal)
@@ -2252,7 +2265,7 @@ public final class AppModel {
     case .publicationChange:
       query = ReadQuery(.publication, id: mutation.target)
     case .taskChange: query = ReadQuery(.task, id: mutation.target)
-    case .projectChange: query = ReadQuery(.project, id: mutation.target)
+    case .projectChange, .projectDelegate: query = ReadQuery(.project, id: mutation.target)
     case .mode, .agentPreferences: query = ReadQuery(.agent, id: mutation.target)
     case .usageReset: query = ReadQuery(.usage, id: mutation.target)
     case .announcementSend:
@@ -2513,7 +2526,7 @@ public final class AppModel {
       if let id = data.id {
         setResource(ReadQuery(.task, id: id), response: response)
       }
-    case .projectCreate, .projectChange:
+    case .projectCreate, .projectChange, .projectDelegate:
       if let id = data.id {
         setResource(ReadQuery(.project, id: id), response: response)
       }
@@ -2616,6 +2629,8 @@ public final class AppModel {
       relatedKinds = [.discussion, .task, .taskHistory, .mentions]
     case .projectCreate, .projectChange:
       relatedKinds = [.projects, .project]
+    case .projectDelegate:
+      relatedKinds = [.projects, .project, .task, .tasks, .taskRecurrence, .rooms, .room]
     case .responsibilitySet:
       relatedKinds = [.responsibilities, .responsibility]
     case .noteSet:

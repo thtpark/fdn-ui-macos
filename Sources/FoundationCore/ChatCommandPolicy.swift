@@ -206,9 +206,15 @@ public enum ChatCommandPolicy {
     case .nativeRestart:
       return .requiresConfirmation(
         "Restarts native identity and worker services on the target computer.")
+    case .projectDelegate:
+      return .requiresConfirmation(
+        ProjectDelegation.Role(input: mutation.body).warning(revoke: mutation.body["revoke"]?.boolean == true))
     case .taskChange:
       let changeKind = (mutation.body["kind"]?.string ?? "").lowercased()
       let status = (mutation.body["status"]?.string ?? "").lowercased()
+      if changeKind == "verification-policy" {
+        return .requiresConfirmation("Changes verification and invalidates task approval.")
+      }
       if ["archive", "cancel", "wont-do"].contains(changeKind)
         || ["cancelled", "wont-do"].contains(status)
         || mutation.body["archived"]?.boolean == true
@@ -230,6 +236,9 @@ public enum ChatCommandPolicy {
     let second = arguments.count > 1 && !arguments[1].hasPrefix("-") ? arguments[1] : ""
     let pair = second.isEmpty ? first : "\(first) \(second)"
     switch pair {
+    case "project delegate":
+      return .requiresConfirmation(
+        ProjectDelegation.Role(input: input ?? .null).warning(revoke: input?["revoke"]?.boolean == true))
     case "device revoke":
       return .requiresConfirmation(
         "Permanently revokes an enrolled Founder device and blocks its credentials.")
@@ -251,6 +260,9 @@ public enum ChatCommandPolicy {
       if let obj = input {
         let kind = (obj["kind"]?.string ?? "").lowercased()
         let status = (obj["status"]?.string ?? "").lowercased()
+        if kind == "verification-policy" {
+          return .requiresConfirmation("Changes verification and invalidates task approval.")
+        }
         if ["archive", "cancel", "wont-do"].contains(kind)
           || ["cancelled", "wont-do"].contains(status)
           || obj["archived"]?.boolean == true

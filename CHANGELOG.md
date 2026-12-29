@@ -1,5 +1,11 @@
 # Unreleased
 
+## Foundation for macOS 0.4.40 (development)
+
+- Manage each project's delegates and backup verifiers from Tasks. Preview the effect on existing approvals before confirming a role change.
+- Choose whether an eligible task requires separate result verification. Recurring templates skip it by default on Foundation 0.3.95 and later.
+- Show paused tasks, drafts and declined work separately on the board. Lane counts match the filtered tasks.
+
 ## Foundation for macOS 0.4.39 (development)
 
 - Show the Foundation server and the Founder on this Mac separately from

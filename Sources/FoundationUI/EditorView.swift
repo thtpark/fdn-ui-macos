@@ -573,7 +573,10 @@ struct EditorView: View {
   private var taskFields: some View {
     VStack(alignment: .leading, spacing: 20) {
       if request.kind == .taskCreate {
-        Picker("Project", selection: $draft.project) {
+        Picker("Project", selection: Binding(
+          get: { draft.project },
+          set: { draft.project = $0; draft.skipVerification = nil }
+        )) {
           Text("Choose project").tag("")
           ForEach(Array(model.projects.enumerated()), id: \.offset) { _, project in
             Text(project["name"]?.string ?? "Unknown name").tag(project.id ?? "")
@@ -589,7 +592,20 @@ struct EditorView: View {
           text: Binding(
             get: { draft.relatedTaskID ?? "" },
             set: { draft.relatedTaskID = $0.isEmpty ? nil : $0 }))
-        Toggle("Repetitive parent task", isOn: $draft.repetitive)
+        Toggle("Recurring task", isOn: Binding(
+          get: { draft.repetitive },
+          set: { draft.repetitive = $0; draft.skipVerification = nil }
+        ))
+        if model.supportsVerificationFeatures,
+          TaskVerificationPolicy.canSkip(.object(["project_id": .string(draft.project)]))
+        {
+          Toggle("Skip verification", isOn: Binding(
+            get: { draft.effectiveSkipVerification },
+            set: { draft.skipVerification = $0 }
+          ))
+          .disabled(!model.managesProject(draft.project))
+          .accessibilityIdentifier("task-create-skip-verification")
+        }
         if draft.repetitive {
           Toggle("Configure recurring schedule now", isOn: $draft.configureRecurrence)
           if draft.configureRecurrence {

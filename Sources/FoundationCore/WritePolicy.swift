@@ -163,6 +163,11 @@ public enum HumanWritePolicy {
         throw denied("Only Founder or this agent itself may change its preferred defaults.")
       }
     case .taskCreate:
+      if mutation.body["skip_verification"]?.boolean == true {
+        guard projectAuthority, project?.id == mutation.body["project_id"]?.string,
+          project?["archived"]?.boolean == false, TaskVerificationPolicy.canSkip(mutation.body)
+        else { throw denied("Skipping verification requires authority on an eligible project.") }
+      }
       if (mutation.body["provider"]?.string ?? "") != "" && !projectAuthority {
         throw denied("Task provider/model preferences require current project authority.")
       }
@@ -174,6 +179,12 @@ public enum HumanWritePolicy {
       guard basis?["recipient_id"]?.string == actor.id, basis?["kind"]?.string != "agent-operation",
         basis?["agent_operation"] == nil
       else { throw denied("Only the recipient may acknowledge an ordinary message.") }
+    case .projectDelegate:
+      guard actor.founder, let basis, basis.id == mutation.target,
+        basis["archived"]?.boolean == false, let id = mutation.body["agent_id"]?.string,
+        id != actor.id, let revoke = mutation.body["revoke"]?.boolean,
+        ProjectDelegation.Role(input: mutation.body).permits(id, on: basis, revoke: revoke)
+      else { throw denied("Only Founder can manage roles on this active project.") }
     case .projectChange:
       guard projectAuthority else {
         throw denied("This project requires current Founder/delegate authority.")
@@ -195,16 +206,26 @@ public enum HumanWritePolicy {
       }
     case .taskChange:
       let change = mutation.body["kind"]?.string ?? ""
+      if change == "verification-policy" {
+        guard projectAuthority, let basis, basis.id == mutation.target,
+          project?.id == basis["project_id"]?.string, project?["archived"]?.boolean == false,
+          TaskVerificationPolicy.editable(basis),
+          TaskVerificationPolicy.skips(basis) != mutation.body["skip_verification"]?.boolean
+        else { throw denied("Only project authority can change verification before execution.") }
+      }
       let ownAdhoc =
         basis?["project_id"]?.string == "project_adhoc"
         && project?["id"]?.string == "project_adhoc"
         && basis?["created_by"]?.string == actor.id
         && basis?["assignee_id"]?.string == actor.id
-      if basis?["project_id"]?.string == "project_adhoc" && !ownAdhoc && !projectAuthority {
+      let verifier = change == "verify" && project?.id == basis?["project_id"]?.string
+        && project?["archived"]?.boolean == false && basis?["assignee_id"]?.string != actor.id
+        && project?["verifiers"]?.array?.contains(.string(actor.id)) == true
+      if basis?["project_id"]?.string == "project_adhoc" && !ownAdhoc && !projectAuthority && !verifier {
         throw denied("Only the Adhoc task's creator/assignee or project authority may change it.")
       }
       if ["assign", "provider", "approve", "verify", "recurrence", "recurrence-reconcile"]
-        .contains(change) && !projectAuthority
+        .contains(change) && !projectAuthority && !verifier
         && !(change == "approve" && ownAdhoc)
       {
         throw denied("This task decision requires current project authority.")

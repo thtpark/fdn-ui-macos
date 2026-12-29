@@ -9,7 +9,7 @@ access to either, requires separate written permission. Earlier versions
 retain the licenses under which they were released.
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Development version `0.4.39` supports Foundation's automatic agent updates
+Development version `0.4.40` supports Foundation's automatic agent updates
 from `0.3.94` and keeps the `0.3.93` helper SDK pinned in
 [foundation-source.json](foundation-source.json). It includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
@@ -146,8 +146,9 @@ automation. Publication/deployment and authenticated paid inference are separate
 
 ## Task workspace
 
-Tasks offers List and Board views with separate Backlog, To Do, In Progress,
-Awaiting Verification and Done lanes; cancelled/won't-do work stays in Closed.
+Each Board lane opens a List with the same status. Draft and Paused have
+their own counts, separate from Backlog and In Progress. Cancelled and
+Won’t Do also appear separately when populated.
 Compact rows show the task title, project, assignee, numeric
 priority and updated time. Missing timestamps remain explicitly unavailable.
 Project, assignee and exact-status filters use existing CLI arguments; named
@@ -161,9 +162,24 @@ inspector, collapsing the inspector at narrow widths. A single dated Activity
 timeline combines comments, worklogs and runs, with source filters, earlier reply
 context, attachments and guarded writing actions. Generations, raw JSON and
 retained revision snapshots live in collapsed technical disclosures. The same
-components are used by iOS. Board selection never changes status, and completed
-work still requires the existing authorized verification before it becomes done.
-No backend command, schema migration or service upgrade is introduced.
+components are used by iOS. Board selection never changes task status.
+
+In **Tasks → Manage projects**, select a project to see its delegates. Founder
+can add or remove an active agent in **Project delegates**. A second delegate
+can independently review work assigned to the first delegate. Changing
+delegates invalidates existing project approvals.
+
+From Foundation 0.3.95, **Backup verifiers** lets Founder give an agent
+permission to review other agents’ results. This role grants no assignment,
+readiness or project administration permissions. Adding or removing a
+verifier leaves existing readiness approvals and other roles in place.
+
+With Foundation 0.3.95 or later, **Skip verification** defaults to on for
+recurring templates and off for ordinary tasks. Founder or a project delegate
+can change it before execution in **Details**. Changes require renewed readiness
+approval and only affect future runs of a schedule. Tasks with named
+approvers, hosted source or a build, and tasks in Foundation or Adhoc,
+still require verification.
 
 ![Task workspace List view with status summary strip, filters, pinned status banner, specification, pinned publication, metadata inspector, and chronological Activity timeline](Assets/Screenshots/task-detail.png)
 
