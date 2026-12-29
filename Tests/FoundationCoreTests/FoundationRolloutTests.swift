@@ -178,6 +178,82 @@
       XCTAssertEqual(scopes, [["two"]])
     }
 
+    func testBlockedFollowerShowsItsOwnReasonWhileOthersRun() async throws {
+      await cli.capability(true)
+      let manager = try make()
+      _ = try await manager.start(manager.check())
+      await cli.makeCurrent("server")
+      for failure in [RolloutFixture.Condition.expiredPermit, .blockedResume] {
+        await cli.inject(failure)
+        let state = try await manager.status()
+        XCTAssertEqual(state?.state, .running)
+        XCTAssertEqual(state?.workers.map(\.phase), ["blocked", "executing"])
+        XCTAssertEqual(state?.message, "Blocked. Inspect pause.")
+      }
+    }
+
+    private func failedFollower() async throws -> FoundationUpdateSnapshot {
+      await cli.capability(true)
+      await cli.finishFounder()
+      let manager = try make()
+      _ = try await manager.start(manager.check())
+      for id in ["server", "two"] { await cli.makeCurrent(id) }
+      await cli.diskFailure(free: 16000)
+      let result = try await manager.status()
+      return try XCTUnwrap(result)
+    }
+
+    func testSingleFollowerRecoveryReplacesOnlyFailedWorkerAndVerifiesAllRollbacks() async throws {
+      let offered = try await failedFollower()
+      XCTAssertTrue(offered.mayRecover)
+      XCTAssertEqual(offered.server.phase, "verified")
+      XCTAssertEqual(offered.workers.map(\.phase), ["recoverable", "verified"])
+      XCTAssertEqual(offered.workers.map(\.mode), ["manual", "ai"])
+      let old = await cli.originalPlan
+      let url = URL(fileURLWithPath: try XCTUnwrap(old))
+      let retained = try Data(contentsOf: url)
+      let running = try await make().recover(offered)
+      XCTAssertEqual(running.state, .running)
+      XCTAssertNotEqual(running.followServer, true)
+      XCTAssertEqual(running.workers.map(\.phase), ["executing", "current"])
+      XCTAssertEqual(try Data(contentsOf: url), retained)
+      do {
+        _ = try await make().recover(offered)
+        XCTFail("Repeated follower recovery")
+      } catch is CLIFailure {}
+      await cli.finish()
+      await cli.inject(.missingRetention)
+      let pending = try await make().status()
+      XCTAssertEqual(pending?.state, .running)
+      XCTAssertEqual(pending?.workers.last?.phase, "verifying")
+      await cli.inject(.none)
+      let done = try await make().status()
+      XCTAssertEqual(done?.state, .completed)
+      XCTAssertEqual(done?.workers.map(\.mode), ["ai", "ai"])
+      XCTAssertEqual(done?.workers.map(\.officialRollbacks), [1, 1])
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["server", "one", "two"], ["one"]])
+    }
+
+    func testFollowerRecoveryRejectsAmbiguousEvidenceOrChangesDuringPlanning() async throws {
+      let approved = try await failedFollower()
+      let manager = try make()
+      for fault in [
+        RolloutFixture.Condition.noLeaseProof, .hasResult, .badFailureText, .reusedChallenge,
+        .duplicatePermit, .missingRetention, .secondFailure, .waitingServer,
+        .changedPause, .peerManual, .staleHeartbeat, .generationChanged, .changedPolicy,
+        .reusedKey, .duplicateNonce, .replayedChallenge, .capacityRace, .changedPauseAfterPlan,
+      ] {
+        await cli.inject(fault)
+        do {
+          _ = try await manager.recover(approved)
+          XCTFail("Unexpected permission to recover \(fault)")
+        } catch is CLIFailure {}
+      }
+      let scopes = await cli.scopes
+      XCTAssertEqual(scopes, [["server", "one", "two"]])
+    }
+
     func testManualAccountWithoutAComputerDoesNotBlockOrReceiveMaintenance() async throws {
       await cli.inject(.offlineManual)
       let manager = try make()
@@ -403,6 +479,7 @@
 
   actor RolloutFixture: ProcessRunning {
     enum Condition {
+      case expiredPermit, blockedResume, duplicatePermit, secondFailure, replayedChallenge
       case changedPause, oldReading, staleHeartbeat, noLeaseProof, changedPolicy, reusedKey,
         duplicateNonce,
         capacityRace,
@@ -430,6 +507,7 @@
     var capacityMiB: Int64?
     var originalPlan: String?
     let originalID = "upgrade_" + String(repeating: "1", count: 32)
+    let followerID = "upgrade_" + String(repeating: "3", count: 32)
     func diskFailure(free: Int64) {
       capacityMiB = free
       if originalPlan == nil { originalPlan = planPath }
@@ -612,7 +690,10 @@
         let path = a[5]
         planPath = path
         let replacing = originalPlan != nil
-        let planID = replacing ? "upgrade_" + String(repeating: "2", count: 32) : originalID
+        let replacementID =
+          condition == .replayedChallenge
+          ? followerID : "upgrade_" + String(repeating: "2", count: 32)
+        let planID = replacing ? replacementID : originalID
         let nonce = String(
           repeating: replacing && condition != .duplicateNonce ? "b" : "a", count: 43)
         let recipient = replacing && condition != .reusedKey ? "new-recipient" : "recipient"
@@ -660,7 +741,9 @@
       if a[1] == "apply" {
         var flags = ["--rollout-window", "4h"] + (ids.count > 1 ? ["--follow-server"] : [])
         if let originalPlan {
-          guard ids == ["one"], scopes == [["one"]], a[3] != originalPlan else {
+          guard ids == ["one"], scopes == [["one"]] || scopes == [["server", "one", "two"]],
+            a[3] != originalPlan
+          else {
             throw CLIFailure.invalid("Recovery outside the original scope")
           }
           flags += ["--recover-from", originalPlan]
@@ -682,30 +765,6 @@
         condition = .none
         throw CLIFailure(code: "not-found", message: "Waiting for receipt")
       }
-      if a[3] == originalPlan {
-        let reason =
-          "Insufficient backup space before service shutdown (10808 MiB available, 13776 MiB budgeted). Free space and request a fresh upgrade."
-        var failure: [String: JSONValue] = [
-          "proposal": proposals[0], "state": .string("failed"),
-          "reason": .string(condition == .badFailureText ? reason + " modified" : reason),
-          "challenge_id": .string(originalID + ".0"), "permit_sha256": .string(hash),
-          "message_id": .string("msg_original"),
-        ]
-        if condition == .hasResult { failure["result"] = .object([:]) }
-        return .object([
-          "rollout": .object([
-            "id": plan["id"]!, "founder_id": .string("founder"),
-            "window_seconds": .integer(14400), "created_at": .integer(960),
-            "state": .string("blocked"),
-            "reason": .string(
-              condition == .noLeaseProof
-                ? "Failed."
-                : "The first worker failed before Foundation issued a start lease. The original pauses remain in place."
-            ),
-            "steps": .array([.object(failure)]),
-          ])
-        ])
-      }
       let serverConfirmed = installed.contains("server") && condition != .waitingServer
       let steps = proposals.enumerated().map { index, proposal -> JSONValue in
         let current = ids[index]
@@ -714,6 +773,22 @@
         if condition == .changedProposal && index == 1 { step["proposal"] = proposals[0] }
         if index > 0 && !serverConfirmed {
           step["state"] = .string("waiting")
+        } else if a[3] == originalPlan
+          && (current == "one" || current == "two" && condition == .secondFailure)
+        {
+          let reason =
+            "Insufficient backup space before service shutdown (10808 MiB available, 13776 MiB budgeted). Free space and request a fresh upgrade."
+          step["state"] = .string("failed")
+          step["reason"] = .string(condition == .badFailureText ? reason + " modified" : reason)
+          step["challenge_id"] =
+            index == 0 || condition == .reusedChallenge
+            ? proposal["challenge"]!["id"]! : .string(followerID + ".0")
+          step["permit_sha256"] = .string(condition == .duplicatePermit ? self.hash : hash)
+          step["message_id"] = .string("msg_original")
+          if condition == .hasResult { step["result"] = .object([:]) }
+        } else if current == "one" && [.expiredPermit, .blockedResume].contains(condition) {
+          step["state"] = .string(condition == .expiredPermit ? "accepted" : "completed")
+          step["reason"] = .string("Blocked. Inspect pause.")
         } else if condition == .blocked || (condition == .blockedWorker && current == "one") {
           step["state"] = .string("failed")
           step["reason"] = .string("Worker failed")
@@ -741,10 +816,15 @@
       if condition == .blocked || (condition == .blockedWorker && installed.contains("two")) {
         state = "blocked"
       }
+      if a[3] == originalPlan { state = "blocked" }
       return .object([
         "rollout": .object([
           "id": plan["id"]!, "founder_id": .string("founder"),
-          "window_seconds": .integer(14400), "state": .string(state),
+          "window_seconds": .integer(14400), "created_at": .integer(960), "state": .string(state),
+          "reason": .string(
+            a[3] == originalPlan && condition != .noLeaseProof
+              ? "The first worker failed before Foundation issued a start lease. The original pauses remain in place."
+              : "Failed."),
           "steps": .array(steps),
         ])
       ])

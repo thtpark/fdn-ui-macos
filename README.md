@@ -283,6 +283,10 @@ If a single worker runs out of space before its start lease, refresh after
 freeing space. **Recover Update** requires the original pause and a fresh
 capacity report. It requests a new plan for that worker alone. Foundation
 restores prior AI mode only after verifying the installation.
+For a combined rollout, recovery becomes available after the server,
+Founder and every other selected worker verify. The app checks the other
+workers' rollback counts again when recovery finishes. It keeps the original
+plan and its key alongside the new recovery request.
 
 If a request stops, keep the original approvals and keys. The app checks
 an uncertain request by ID and does not repeat an installation. After

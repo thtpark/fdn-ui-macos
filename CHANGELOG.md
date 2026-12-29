@@ -1,5 +1,11 @@
 # Unreleased
 
+## Foundation for macOS 0.4.37 (development)
+
+- Recover one worker that ran out of space in a combined update after all
+  other installations verify. Show expired requests and blocked verification
+  alongside workers that are still running.
+
 ## Foundation for macOS 0.4.36 (development)
 
 - Offer **Recover Update** for an unchanged single-worker pause after a

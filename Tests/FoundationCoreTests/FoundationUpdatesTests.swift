@@ -114,7 +114,9 @@
       XCTAssertEqual(calls, ["precheck", "apply"])
     }
 
-    private func reopened(_ helper: SimulatedFounder, alreadyCurrent: Bool) async throws
+    private func reopened(
+      _ helper: SimulatedFounder, alreadyCurrent: Bool, failedFollower: Bool = false
+    ) async throws
       -> FoundationUpdates
     {
       let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
@@ -126,7 +128,8 @@
       let binding = try IdentityBinding(RolloutFixture.identity)
       let previous = FoundationRollout(settings: settings, binding: binding, root: dir, runner: cli)
       _ = try await previous.start(previous.check())
-      for id in ["server", "one", "two"] { await cli.makeCurrent(id) }
+      for id in ["server", "two"] { await cli.makeCurrent(id) }
+      if failedFollower { await cli.diskFailure(free: 17000) } else { await cli.makeCurrent("one") }
       if alreadyCurrent { await cli.finishFounder() }
       let center = try await setup(helper, existing: dir)
       XCTAssertTrue(center.continuing)
@@ -174,6 +177,38 @@
       XCTAssertEqual(calls, ["precheck", "apply"])
       let scopes = await cli.scopes
       XCTAssertEqual(scopes.count, 1)
+    }
+
+    func testFollowerRecoveryAfterReopeningRequiresFounderProofThenSeparateApproval() async throws {
+      let helper = SimulatedFounder(cli)
+      let center = try await reopened(helper, alreadyCurrent: true, failedFollower: true)
+      let local = try XCTUnwrap(center.snapshot)
+      XCTAssertEqual(local.founder.phase, "verify-local")
+      XCTAssertFalse(local.mayRecover)
+      await center.install(local)
+      XCTAssertNil(center.failure)
+      let calls = await helper.calls
+      XCTAssertEqual(calls, ["status"])
+      let initial = await cli.scopes
+      XCTAssertEqual(initial, [["server", "one", "two"]])
+      let recovery = try XCTUnwrap(center.snapshot)
+      XCTAssertTrue(recovery.mayRecover)
+      XCTAssertTrue(center.canStart)
+      await center.install(recovery)
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let requests = await cli.scopes
+      XCTAssertEqual(requests, [["server", "one", "two"], ["one"]])
+    }
+
+    func testInvalidFounderReceiptCannotReleaseFollowerRecovery() async throws {
+      let helper = SimulatedFounder(cli, invalidReceipt: true)
+      let center = try await reopened(helper, alreadyCurrent: true, failedFollower: true)
+      await center.install(try XCTUnwrap(center.snapshot))
+      XCTAssertNotNil(center.failure)
+      XCTAssertFalse(center.snapshot?.mayRecover ?? true)
+      XCTAssertFalse(center.canStart)
+      let requests = await cli.scopes
+      XCTAssertEqual(requests, [["server", "one", "two"]])
     }
 
     func testRecoveryRequiresExplicitActionAndNeverStartsAnotherTarget() async throws {

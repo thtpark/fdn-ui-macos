@@ -45,6 +45,7 @@
   // manual account or blocked request is eligible for the recovery control.
   struct WorkerRecovery: Codable, Sendable, Equatable {
     let planID, targetID, permit, messageID: String
+    var challengeID: String?
     var pausedAt: Int64
     let originalMiB, budgetMiB: Int64
     var minimumMiB: Int64 { budgetMiB + 1025 }
@@ -541,36 +542,62 @@
 
     // Called only for a validated, blocked rollout and its exact, retained plan.
     // Never assume an ordinary capacity error grants authority over a manual agent.
-    private func recoveryOffer(_ intent: UpdateJournal.Intent, record: JSONValue) async throws
-      -> Snapshot?
-    {
+    private func recoveryOffer(
+      _ intent: UpdateJournal.Intent, record: JSONValue, verified: Set<String>
+    ) async throws -> Inspection? {
       let original = intent.snapshot
-      guard intent.recoveryRolloutID == nil, original.followServer != true,
-        original.remote.filter(\.needsUpdate).map(\.id) == [intent.target],
-        !original.server.needsUpdate, !original.founder.needsUpdate,
+      let following = original.followServer == true
+      let scope = original.remote.filter(\.needsUpdate)
+      guard intent.recoveryRolloutID == nil,
+        following
+          ? verified.contains(binding.instanceID)
+          : scope.map(\.id) == [intent.target] && !original.server.needsUpdate
+            && !original.founder.needsUpdate,
         original.founder.mode == "manual",
         original.workers.allSatisfy({ $0.mode == "ai" }),
-        let i = original.workers.firstIndex(where: { $0.id == intent.target }),
         record["state"]?.string == "blocked",
         record["reason"]?.string?.hasPrefix(
           "The first worker failed before Foundation issued a start lease.") == true,
         let when = record["created_at"]?.integer, when > 0,
-        let steps = record["steps"]?.array, steps.count == 1, let step = steps.first,
+        let steps = record["steps"]?.array, steps.count == scope.count,
+        verified.count + 1 == scope.count,
+        let index = scope.firstIndex(where: { !verified.contains($0.id) }),
+        let i = original.workers.firstIndex(where: { $0.id == scope[index].id })
+      else { return nil }
+      let step = steps[index]
+      let target = original.workers[i]
+      guard
         step["state"]?.string == "failed", step["result"] == nil || step["result"] == .null,
-        step["challenge_id"]?.string == intent.planID + ".0",
+        let actual = step["challenge_id"]?.string, validID(actual),
         let permit = step["permit_sha256"]?.string, hex(permit, 64),
         let message = step["message_id"]?.string, validID(message),
         let challenge = step["proposal"]?["challenge"],
-        challenge["id"] == step["challenge_id"], challenge["role"]?.string == "agent",
-        challenge["target_id"]?.string == intent.target,
-        challenge["generation"]?.integer == original.workers[i].generation,
-        challenge["current_version"]?.string == original.workers[i].version,
-        challenge["current_commit"]?.string == original.workers[i].commit,
+        challenge["id"]?.string == intent.planID + "." + String(index),
+        challenge["role"]?.string == "agent",
+        challenge["target_id"]?.string == target.id,
+        challenge["generation"]?.integer == target.generation,
+        challenge["current_version"]?.string == target.version,
+        challenge["current_commit"]?.string == target.commit,
         let (before, budget) = WorkerRecovery.shortage(step["reason"]?.string ?? "")
       else { return nil }
+      // The signed parent plan still names the original preflight. The actual
+      // follower permit must use a fresh, independent challenge.
+      if following {
+        guard !steps.contains(where: { $0["proposal"]?["challenge"]?["id"]?.string == actual }),
+          steps.indices.allSatisfy({ j in
+            j == index
+              || (steps[j]["challenge_id"]?.string != actual
+                && steps[j]["permit_sha256"]?.string != permit
+                && steps[j]["message_id"]?.string != message)
+          })
+        else { return nil }
+      } else if actual != intent.planID + ".0" {
+        return nil
+      }
       var proof = WorkerRecovery(
-        planID: intent.planID, targetID: intent.target, permit: permit,
-        messageID: message, pausedAt: when, originalMiB: before, budgetMiB: budget)
+        planID: intent.planID, targetID: target.id, permit: permit,
+        messageID: message, challengeID: actual, pausedAt: when, originalMiB: before,
+        budgetMiB: budget)
       // Foundation reads its clock twice in the same transaction. Allow a second
       // boundary only on first observation, then bind the exact recorded pause.
       let active = try await roster(recovering: proof, readingPause: true).workers
@@ -579,25 +606,57 @@
           && zip(active, original.workers).allSatisfy { $0.name == $1.name },
         "The worker roster changed since the failed update.")
       proof.pausedAt = try active[i].raw.requiredInteger("mode_changed_at")
-      let (platform, generation, bytes) = try await computer(active[i], after: proof.pausedAt)
-      let target = original.workers[i]
-      guard platform == target.platform, generation == target.generation, let bytes, bytes >= 0
-      else {
-        throw CLIFailure.invalid(
-          "The original worker or its available storage could not be verified.")
-      }
-      let available = bytes / 1_048_576
       var result = original
       result.state = .blocked
       result.workers[i].mode = "manual"
+      var inventory: Inventory?
+      let bytes: Int64?
+      if following {
+        let fresh = try await self.inventory(recovering: proof)
+        try match(result, fresh.snapshot, verified: verified)
+        result = fresh.snapshot
+        result.state = .blocked
+        result.followServer = true
+        result.mark(target.id, "failed")
+        for id in verified { result.mark(id, "verified") }
+        if let missing = result.workers.first(where: {
+          verified.contains($0.id) && ($0.officialRollbacks != 1 || $0.currentRollback != true)
+        }) {
+          result.message = "Confirm one verified rollback on \(missing.name) before recovery."
+          return Inspection(snapshot: result)
+        }
+        if original.founder.needsUpdate {
+          if confirmedFounderOperation != intent.operation {
+            result.state = .ready
+            if !result.founder.needsUpdate { result.founder.phase = "verify-local" }
+            result.message =
+              "Continue to finish verifying the Founder before recovering \(target.name)."
+            return Inspection(snapshot: result)
+          }
+          try require(!result.founder.needsUpdate, "The Founder no longer matches its receipt.")
+          result.founder.phase = "verified"
+        }
+        bytes = fresh.freeBytes[target.id]
+        inventory = fresh
+      } else {
+        let computer = try await computer(active[i], after: proof.pausedAt)
+        try require(
+          computer.0 == target.platform && computer.1 == target.generation,
+          "The original worker could not be verified.")
+        bytes = computer.2
+      }
+      guard let bytes, bytes >= 0 else {
+        throw CLIFailure.invalid("The worker’s available storage could not be verified.")
+      }
+      let available = bytes / 1_048_576
       result.recovery = proof
       result.freeMiB = available
-      result.mark(intent.target, result.mayRecover ? "recoverable" : "blocked")
+      result.mark(target.id, result.mayRecover ? "recoverable" : "blocked")
       result.message =
         result.mayRecover
         ? "\(target.name) stopped before shutdown. \(available) MiB is now available. Recovery updates only this worker and restores AI mode after verification."
         : "\(target.name) stopped before shutdown. \(available) MiB available. Free another \(proof.minimumMiB - available) MiB and refresh to recover."
-      return result
+      return Inspection(snapshot: result, inventory: inventory)
     }
 
     private func requirePausedHeartbeat(_ proof: WorkerRecovery) async throws {
@@ -623,18 +682,25 @@
       let store = try journal()
       defer { store.unlock() }
       guard approved.mayRecover, let proof = approved.recovery, let request = try store.pending(),
-        request.planID == proof.planID, request.target == proof.targetID
+        request.planID == proof.planID,
+        request.snapshot.followServer == true || request.target == proof.targetID
       else {
         throw CLIFailure.invalid("Refresh the original blocked request before recovering.")
       }
-      let live = try await inspect(request, store).snapshot
+      let inspected = try await inspect(request, store)
+      let live = inspected.snapshot
       try require(
         live.mayRecover && live.recovery == proof,
         "The original failure, pause or available storage changed. Refresh status.")
       try match(approved, live)
       let url = try store.plan(request)
       let recovery = Recovery(request: request, plan: try privateJSON(url), url: url, proof: proof)
-      let fresh = try await inventory(recovering: proof)
+      let fresh: Inventory
+      if let inventory = inspected.inventory {
+        fresh = inventory
+      } else {
+        fresh = try await inventory(recovering: proof)
+      }
       try match(live, fresh.snapshot)
       try require(
         (fresh.freeBytes[proof.targetID] ?? 0) / 1_048_576 >= proof.minimumMiB,
@@ -643,17 +709,20 @@
       return try await submit(fresh, store, recovery: recovery)
     }
 
-    private func validateReplacement(_ new: JSONValue, _ old: JSONValue) throws {
-      guard let item = new["items"]?.array?.first, let prior = old["items"]?.array?.first,
+    private func validateReplacement(_ new: JSONValue, _ recovery: Recovery) throws {
+      let old = recovery.plan
+      guard let item = new["items"]?.array?.first, let priorItems = old["items"]?.array,
+        let prior = priorItems.first(where: { $0["target"] == item["target"] }),
         new["id"] != old["id"], new["operation_id"] != old["operation_id"],
         new["recovery_key"] != old["recovery_key"],
         new["backup_recipient"] != old["backup_recipient"],
-        item["target"] == prior["target"], item["preflight_id"] != prior["preflight_id"],
+        !priorItems.contains(where: { $0["preflight_id"] == item["preflight_id"] }),
         item["proposal"]?["release"] == prior["proposal"]?["release"],
         var fresh = item["proposal"]?["challenge"]?.object,
         let previous = prior["proposal"]?["challenge"]?.object,
+        fresh["id"]?.string != recovery.proof.challengeID,
         let nonce = fresh["nonce"]?.string, nonce.utf8.count == 43,
-        fresh["nonce"] != previous["nonce"],
+        !priorItems.contains(where: { $0["proposal"]?["challenge"]?["nonce"] == fresh["nonce"] }),
         fresh["expires_at"]?.integer != nil
       else {
         throw CLIFailure.invalid(
@@ -752,21 +821,37 @@
         "An agent or its mode changed during planning.")
       try await requireQuiet(target)
       if let recovery {
-        try validateReplacement(plan, recovery.plan)
+        try validateReplacement(plan, recovery)
         try await requirePausedHeartbeat(recovery.proof)
         let latest = try await inspect(recovery.request, store).snapshot
         try require(
           latest.mayRecover && latest.recovery == recovery.proof,
           "The original failure or the recovery requirements changed.")
+        try match(current, latest)
         try require(try privateJSON(recovery.url) == recovery.plan, "The original plan changed.")
         try store.preserve(recovery.request)
       }
       _ = try await authority(forWrite: true)
       try require(try privateJSON(url) == plan, "Native plan changed before approval.")
+      var baseline = recovery?.request.snapshot ?? current
+      var recoveryPeers: [String]?
+      if let recovery, baseline.followServer == true {
+        // The new plan covers just the failed worker. Keep the successful
+        // siblings' current sources and recheck their retention at completion.
+        recoveryPeers = baseline.workers.filter {
+          $0.needsUpdate && $0.id != recovery.proof.targetID
+        }.map(\.id)
+        baseline = current
+        guard let index = baseline.workers.firstIndex(where: { $0.id == target.id }) else {
+          throw CLIFailure.invalid("The worker is missing from the recovery scope.")
+        }
+        baseline.workers[index].mode = "ai"
+      }
       let pending = UpdateJournal.Intent(
         operation: op, planID: planID, target: target.id,
-        profile: store.profile, snapshot: recovery?.request.snapshot ?? current,
-        digest: try fingerprint(plan), recoveryRolloutID: recovery?.request.planID)
+        profile: store.profile, snapshot: baseline,
+        digest: try fingerprint(plan), recoveryRolloutID: recovery?.request.planID,
+        recoveryPeers: recoveryPeers)
       try Task.checkCancellation()
       try store.record(pending)
       do {
@@ -868,6 +953,8 @@
           if phase == "completed" {
             let pending = reason.isEmpty || reason == "Final verification pending."
             display = state == "running" && pending ? "verifying" : "blocked"
+          } else if ["queued", "accepted"].contains(phase) && reason.hasPrefix("Blocked. ") {
+            display = "blocked"
           }
           result.mark(id, display)
           if result.message == nil
@@ -900,8 +987,8 @@
       }
       switch state {
       case "blocked":
-        if let offer = try await recoveryOffer(request, record: record) {
-          return try retain(offer)
+        if let offer = try await recoveryOffer(request, record: record, verified: verified) {
+          return try retain(offer.snapshot, inventory: offer.inventory)
         }
         result.state = .blocked
         result.message =
@@ -938,8 +1025,10 @@
         observed.founder.phase = "verify-local"
       }
       for id in verified { observed.mark(id, "verified") }
+      let retentionTargets = verified.union(request.recoveryPeers ?? [])
       let unresolved = observed.workers.filter {
-        verified.contains($0.id) && ($0.officialRollbacks != 1 || $0.currentRollback != true)
+        retentionTargets.contains($0.id)
+          && ($0.officialRollbacks != 1 || $0.currentRollback != true)
       }
       if !unresolved.isEmpty, try combined || !versionLess(observed.founder.version, "0.3.93") {
         retentionChecks[request.operation, default: 0] += 1
@@ -1007,6 +1096,7 @@
       let snapshot: FoundationUpdateSnapshot
       let digest: Data
       var recoveryRolloutID: String?
+      var recoveryPeers: [String]?
     }
 
     let directory: URL
