@@ -111,6 +111,11 @@ private actor PermitPool {
       do {
         let output = try await runner.run(invocation, onLine: nil)
         let response = try CLIResponse.decode(output.stdout, exitStatus: output.exitStatus)
+        if let mapped = DirectCLICommand.equivalentReadQuery(arguments: arguments),
+          [.modelOptions, .environment].contains(mapped.kind)
+        {
+          try mapped.validate(response.data)
+        }
         await readers.release()
         return response
       } catch {

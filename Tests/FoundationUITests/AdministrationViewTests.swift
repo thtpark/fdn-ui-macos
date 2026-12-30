@@ -286,4 +286,246 @@ final class AdministrationViewTests: XCTestCase {
         "Expected normalized exit status 6 in message, got: \(error.message)")
     }
   }
+
+  func testNativeMacEditorAndSessionCatalogValidateModelOptionsAndPreserveEnvironmentView()
+    async throws
+  {
+    let target = PreviewIDs.atlas
+    let preview = PreviewCLI()
+    let validCatalog = try await preview.query(ReadQuery(.modelOptions, id: target)).data
+    let basisAgent = try await preview.query(ReadQuery(.agent, id: target)).data
+    let now = Int64(Date().timeIntervalSince1970)
+    let mismatchCatalog = JSONValue.object([
+      "agent_id": .string(PreviewIDs.mira),
+      "server_observed_at": .integer(now),
+      "computers": validCatalog["computers"] ?? .array([]),
+    ])
+    let unauthenticatedCatalog = JSONValue.object([
+      "agent_id": .string(target),
+      "server_observed_at": .integer(now),
+      "computers": .array([
+        .object([
+          "binding_id": .string(target),
+          "device_name": .string("Fictional preview computer"),
+          "generation": .integer(2),
+          "received_at": .integer(now),
+          "stale": .bool(false),
+          "observation": .object([
+            "version": .integer(1),
+            "observed_at": .integer(now),
+            "providers": .array([
+              .object([
+                "provider": .string("codex"),
+                "authentication": .string("login-required"),
+                "observed_at": .integer(now),
+                "models": .array([.string("invalid-unauthenticated-model")]),
+              ])
+            ]),
+          ]),
+        ])
+      ]),
+    ])
+
+    let cli = UIModelOptionsFixtureCLI(catalog: validCatalog)
+    let model = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("model-options-ui")),
+      client: cli)
+    model.setVisible(true)
+    await model.connect()
+    await model.load(ReadQuery(.agent, id: target))
+    await model.load(ReadQuery(.environment, id: target))
+
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 780, height: 860),
+      styleMask: [.titled], backing: .buffered, defer: false)
+
+    func accessibilityElements(in root: Any) -> [any NSAccessibilityElementProtocol] {
+      var found: [any NSAccessibilityElementProtocol] = []
+      let children: [Any]
+      if let view = root as? NSView {
+        children = (view.accessibilityChildren() ?? []) + view.subviews
+      } else if let obj = root as? NSObject {
+        children =
+          (obj.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren))
+            ? (obj as? any NSAccessibilityProtocol)?.accessibilityChildren() : nil) ?? []
+      } else {
+        children = []
+      }
+      for child in children {
+        if let element = child as? any NSAccessibilityElementProtocol {
+          found.append(element)
+        }
+        found.append(contentsOf: accessibilityElements(in: child))
+      }
+      return found
+    }
+
+    func maybeSaveEvidence(_ view: NSView, name: String) throws {
+      guard
+        let dir = ProcessInfo.processInfo.environment["FOUNDATION_MODEL_OPTIONS_EVIDENCE_DIR"],
+        !dir.isEmpty
+      else { return }
+      let folder = URL(fileURLWithPath: dir, isDirectory: true)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let bitmap = try captureRetinaBitmap(view)
+      let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+      try png.write(to: folder.appendingPathComponent("\(name).png"), options: .atomic)
+    }
+
+    var copilotBasis = basisAgent.object ?? [:]
+    copilotBasis["preferences"] = .object([
+      "provider": .string("copilot"),
+      "model": .string("preview-model"),
+      "revision": .integer(1),
+    ])
+    let request = EditorRequest(.preferences, target: target, basis: .object(copilotBasis))
+
+    // 1. Valid authenticated catalog in EditorView and SessionCatalog.
+    let editorValid = host(EditorView(model: model, request: request), in: window)
+    editorValid.frame = NSRect(x: 0, y: 0, width: 780, height: 860)
+    editorValid.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(250))
+    editorValid.layoutSubtreeIfNeeded()
+    let validText = try renderedText(editorValid).lowercased()
+    XCTAssertTrue(
+      validText.contains("copilot") && validText.contains("preview-model"),
+      "Expected authenticated provider and model in EditorView, got: \(validText)")
+    XCTAssertFalse(validText.contains("incompatible:"))
+    XCTAssertFalse(validText.contains("no current provider choices"))
+    try maybeSaveEvidence(editorValid, name: "macos-editor-valid-catalog")
+
+    let catalogValid = host(
+      SessionCatalog(model: model, target: target, provider: "copilot").padding(20), in: window)
+    catalogValid.frame = NSRect(x: 0, y: 0, width: 640, height: 320)
+    catalogValid.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(220))
+    let catalogValidText = try renderedText(catalogValid).lowercased()
+    XCTAssertTrue(
+      catalogValidText.contains("verified") && catalogValidText.contains("1 available models"),
+      "Expected verified catalog in SessionCatalog, got: \(catalogValidText)")
+    XCTAssertFalse(catalogValidText.contains("incompatible:"))
+    try maybeSaveEvidence(catalogValid, name: "macos-session-catalog-valid")
+
+    // 2. Unauthenticated provider attributing models: explicit error and no selectable invalid entries.
+    await cli.setCatalog(unauthenticatedCatalog)
+    var unauthBasis = basisAgent.object ?? [:]
+    unauthBasis["preferences"] = .object([
+      "provider": .string("codex"),
+      "model": .string("invalid-unauthenticated-model"),
+      "revision": .integer(1),
+    ])
+    let unauthRequest = EditorRequest(.preferences, target: target, basis: .object(unauthBasis))
+    let editorUnauth = host(EditorView(model: model, request: unauthRequest), in: window)
+    editorUnauth.frame = NSRect(x: 0, y: 0, width: 780, height: 860)
+    editorUnauth.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(250))
+    editorUnauth.layoutSubtreeIfNeeded()
+    let unauthText = try renderedText(editorUnauth).lowercased()
+    XCTAssertTrue(
+      unauthText.contains("contradicts authentication"),
+      "Expected explicit unauthenticated catalog error in EditorView, got: \(unauthText)")
+    XCTAssertTrue(
+      unauthText.contains("no current provider choices")
+        && unauthText.contains("this choice is unavailable"),
+      "Expected empty choices notice and unavailable selection block, got: \(unauthText)")
+    XCTAssertFalse(
+      unauthText.components(separatedBy: "original reviewed context").first?.contains(
+        "invalid-unauthenticated-model") == true,
+      "Invalid unauthenticated model must never render in picker controls")
+    if let modelPicker = accessibilityElements(in: editorUnauth).first(where: {
+      ($0 as? any NSAccessibilityProtocol)?.accessibilityIdentifier()
+        == "authenticated-model-picker"
+    }) as? any NSAccessibilityProtocol {
+      XCTAssertFalse(modelPicker.isAccessibilityEnabled())
+    }
+    try maybeSaveEvidence(editorUnauth, name: "macos-editor-rejected-unauthenticated")
+
+    let catalogUnauth = host(
+      SessionCatalog(model: model, target: target, provider: "codex").padding(20), in: window)
+    catalogUnauth.frame = NSRect(x: 0, y: 0, width: 640, height: 320)
+    catalogUnauth.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(220))
+    let catalogUnauthText = try renderedText(catalogUnauth).lowercased()
+    XCTAssertTrue(
+      catalogUnauthText.contains("contradicts authentication"),
+      "Expected explicit unauthenticated error in SessionCatalog, got: \(catalogUnauthText)")
+    XCTAssertFalse(catalogUnauthText.contains("invalid-unauthenticated-model"))
+    XCTAssertFalse(catalogUnauthText.contains("available models"))
+
+    // 3. Agent mismatch in EditorView and SessionCatalog: explicit error and zero selectable invalid entries.
+    await cli.setCatalog(mismatchCatalog)
+    let editorMismatch = host(EditorView(model: model, request: request), in: window)
+    editorMismatch.frame = NSRect(x: 0, y: 0, width: 780, height: 860)
+    editorMismatch.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(250))
+    editorMismatch.layoutSubtreeIfNeeded()
+    let mismatchText = try renderedText(editorMismatch).lowercased()
+    XCTAssertTrue(
+      mismatchText.contains("exact agent"),
+      "Expected explicit agent mismatch error in EditorView, got: \(mismatchText)")
+    XCTAssertTrue(
+      mismatchText.contains("no current provider choices")
+        && mismatchText.contains("this choice is unavailable"),
+      "Expected empty choices and unavailable selection notice on mismatch, got: \(mismatchText)")
+    XCTAssertFalse(
+      mismatchText.components(separatedBy: "original reviewed context").first?.contains(
+        "preview-model") == true,
+      "Mismatched agent models must never be selectable in picker controls")
+    try maybeSaveEvidence(editorMismatch, name: "macos-editor-rejected-mismatch")
+
+    let catalogMismatch = host(
+      SessionCatalog(model: model, target: target, provider: "copilot").padding(20), in: window)
+    catalogMismatch.frame = NSRect(x: 0, y: 0, width: 640, height: 320)
+    catalogMismatch.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(220))
+    let sessionMismatchText = try renderedText(catalogMismatch).lowercased()
+    XCTAssertTrue(
+      sessionMismatchText.contains("exact agent"),
+      "Expected explicit agent mismatch error in SessionCatalog, got: \(sessionMismatchText)")
+    XCTAssertFalse(sessionMismatchText.contains("preview-model"))
+    XCTAssertFalse(sessionMismatchText.contains("1 available models"))
+
+    // 4. Valid AgentEnvironmentView read remains intact.
+    let envView = host(
+      ScrollView { AgentEnvironmentView(model: model, agentID: target).padding(20) }, in: window)
+    envView.frame = NSRect(x: 0, y: 0, width: 780, height: 860)
+    envView.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(180))
+    let envText = try renderedText(envView).lowercased()
+    XCTAssertTrue(
+      envText.contains("computer & software") && envText.contains("preview macos")
+        && envText.contains("fictional cpu"),
+      "Expected valid environment view to render cleanly, got: \(envText)")
+    try maybeSaveEvidence(envView, name: "macos-environment-preserved")
+
+    window.contentView = nil
+    await model.shutdown()
+  }
+}
+
+private actor UIModelOptionsFixtureCLI: AgentCLI {
+  private let preview = PreviewCLI()
+  private var catalog: JSONValue
+  init(catalog: JSONValue) { self.catalog = catalog }
+  func setCatalog(_ value: JSONValue) { catalog = value }
+  func query(_ query: ReadQuery) async throws -> CLIResponse {
+    if query.kind == .modelOptions {
+      return CLIResponse(data: catalog, operationID: nil, warnings: [])
+    }
+    return try await preview.query(query)
+  }
+  func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    try await preview.mutate(mutation, operationID: operationID)
+  }
+  func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+    await preview.watch(since: since)
+  }
+  func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+    await preview.observations()
+  }
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {
+    try await preview.setSubscriptions(queries)
+  }
+  func close() async { await preview.close() }
 }
