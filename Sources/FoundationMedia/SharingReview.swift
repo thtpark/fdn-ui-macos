@@ -71,6 +71,7 @@ public struct SharingReview: View {
   @State private var reason = ""
   @State private var desktop = false
   @State private var failure: String?
+  @State private var revocation: SharingRevocationController
   private var sharingQuery: ReadQuery { ReadQuery(.sharing, id: target) }
   private var sessionsQuery: ReadQuery { ReadQuery(.sharingSessions, id: target) }
   private var selection: JSONValue { model.resource(sharingQuery).value ?? .null }
@@ -221,12 +222,29 @@ public struct SharingReview: View {
     self.target = target
     self.section = section
     self.closeSession = closeSession
+    _revocation = State(initialValue: SharingRevocationController())
+  }
+
+  public init(
+    model: AppModel, target: String, section: Section,
+    revocation: SharingRevocationController,
+    closeSession: ((JSONValue) -> Void)? = nil,
+    open: @escaping (String, String) -> Void
+  ) {
+    self.model = model
+    self.open = open
+    self.target = target
+    self.section = section
+    self.closeSession = closeSession
+    _revocation = State(initialValue: revocation)
   }
 
   public var body: some View {
     let state = presentation
     VStack(alignment: .leading, spacing: 14) {
-      if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
+      if let activeFailure = failure ?? revocation.outerFailure {
+        Text(activeFailure).foregroundStyle(.red).textSelection(.enabled)
+      }
       if state.showsResources {
         if let error = model.resource(sessionsQuery).failure {
           Text(error).foregroundStyle(.red)
@@ -264,6 +282,18 @@ public struct SharingReview: View {
           .font(.callout).foregroundStyle(.secondary)
           .accessibilityIdentifier("sharing-founder-required")
       }
+    }
+    .onChange(of: target) { _, _ in
+      failure = nil
+      revocation.resetForTargetChange()
+    }
+    .sheet(item: $revocation.candidate, onDismiss: { revocation.handleDismiss() }) { candidate in
+      SharingRevocationSheet(
+        model: model,
+        target: target,
+        available: state.available,
+        controller: revocation,
+        candidate: candidate)
     }
     .task(id: target) {
       // The viewer already reads resources and sessions. Subscribe while options
@@ -408,18 +438,27 @@ public struct SharingReview: View {
                 || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }.padding(.top, 8)
       }
-      ForEach(
-        model.resource(ReadQuery(.grants)).items.filter {
-          $0["purpose"]?.string == "sharing" && $0["target_id"]?.string == target
-            && $0["active"]?.boolean == true
-        }, id: \.id
-      ) { grant in
-        HStack {
-          Text(
-            "Approval for \(model.name(for: grant["requester_id"]?.string)) - expires \(grant["expires_at"]?.integer.map { Date(timeIntervalSince1970: TimeInterval($0)).formatted() } ?? "unknown")"
-          )
-          .font(.caption)
-          Button("Revoke") { Task { await revoke(grant) } }.disabled(!available || model.writing)
+      ForEach(activeSharingGrants, id: \.id) { grant in
+        let delegateName = model.name(for: grant["requester_id"]?.string)
+        let scopeSummary = Self.grantScopeDescription(grant, model: model)
+        let expirySummary = Self.grantExpiryDescription(grant)
+        let grantID = (grant.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        HStack(alignment: .center, spacing: 10) {
+          VStack(alignment: .leading, spacing: 2) {
+            Text("Approval for \(delegateName)")
+              .font(.callout.weight(.medium))
+            Text("\(scopeSummary) · Expires \(expirySummary)")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+          Spacer(minLength: 8)
+          Button("Revoke…") {
+            failure = nil
+            revocation.begin(grant: grant, target: target, available: available, model: model)
+          }
+          .disabled(!available || model.writing || revocation.isSubmitting)
+          .accessibilityIdentifier(
+            grantID.isEmpty ? "sharing-revoke-grant" : "sharing-revoke-\(grantID)")
         }
       }
     }
@@ -462,14 +501,427 @@ public struct SharingReview: View {
           ])))
     } catch { failure = error.localizedDescription }
   }
-  private func revoke(_ grant: JSONValue) async {
+  public struct RevocationCandidate: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let revision: Int64
+    public let requesterID: String
+    public let targetID: String
+    public let mode: String
+    public let desktopFallback: Bool
+    public let projectID: String
+    public let expiresAt: Int64?
+    public let delegateName: String
+    public let targetName: String
+    public let scopeDescription: String
+    public let expiryDescription: String
+
+    public var gateKey: String { "\(id)@\(revision)" }
+  }
+
+  private var activeSharingGrants: [JSONValue] {
+    Self.activeSharingGrants(in: model, for: target)
+  }
+
+  public static func activeSharingGrants(in model: AppModel, for target: String) -> [JSONValue] {
+    model.resource(ReadQuery(.grants)).items.filter {
+      $0["purpose"]?.string == "sharing" && $0["target_id"]?.string == target
+        && $0["active"]?.boolean == true
+    }
+  }
+
+  public static func grantScopeDescription(_ grant: JSONValue, model: AppModel) -> String {
+    let mode = (grant["mode"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let desktopFallback = grant["desktop_fallback"]?.boolean == true
+    let projectID = (grant["project_id"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    let modeText: String
+    switch mode {
+    case "both":
+      modeText = "Terminal and screen"
+    case "tmux":
+      modeText = "Terminal only"
+    case "vnc":
+      modeText = "Screen only"
+    case "":
+      modeText = "Selected resources"
+    default:
+      modeText = mode
+    }
+    var parts = [modeText]
+    if desktopFallback {
+      parts.append("Whole-desktop fallback permitted")
+    } else if mode != "tmux" {
+      parts.append("No whole-desktop fallback")
+    }
+    if !projectID.isEmpty {
+      parts.append("Project \(model.name(for: projectID))")
+    }
+    return parts.joined(separator: " · ")
+  }
+
+  public static func grantExpiryDescription(_ grant: JSONValue) -> String {
+    if let expiry = grant["expires_at"]?.integer, expiry > 0 {
+      return Date(timeIntervalSince1970: TimeInterval(expiry)).formatted()
+    }
+    return "Unknown"
+  }
+
+  public static func revocationCandidate(
+    for grant: JSONValue, expectedTarget: String, model: AppModel
+  ) -> RevocationCandidate? {
+    let id = (grant.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let targetID = (grant["target_id"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    guard !id.isEmpty,
+      grant["purpose"]?.string == "sharing",
+      grant["active"]?.boolean == true,
+      targetID == expectedTarget,
+      let revision = grant["revision"]?.integer, revision > 0
+    else {
+      return nil
+    }
+    let requesterID = (grant["requester_id"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    let mode = (grant["mode"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let desktopFallback = grant["desktop_fallback"]?.boolean == true
+    let projectID = (grant["project_id"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    let expiresAt = grant["expires_at"]?.integer
+    let delegateName = requesterID.isEmpty ? "Unknown" : model.name(for: requesterID)
+    let targetName = targetID.isEmpty ? "Unknown" : model.name(for: targetID)
+    return RevocationCandidate(
+      id: id,
+      revision: revision,
+      requesterID: requesterID,
+      targetID: targetID,
+      mode: mode,
+      desktopFallback: desktopFallback,
+      projectID: projectID,
+      expiresAt: expiresAt,
+      delegateName: delegateName,
+      targetName: targetName,
+      scopeDescription: grantScopeDescription(grant, model: model),
+      expiryDescription: grantExpiryDescription(grant))
+  }
+
+  public static func liveGrantMatches(
+    _ candidate: RevocationCandidate, expectedTarget: String, model: AppModel
+  ) -> Bool {
+    guard candidate.targetID == expectedTarget,
+      let live = activeSharingGrants(in: model, for: expectedTarget).first(where: {
+        ($0.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == candidate.id
+      }),
+      let current = revocationCandidate(for: live, expectedTarget: expectedTarget, model: model)
+    else {
+      return false
+    }
+    return current.id == candidate.id
+      && current.revision == candidate.revision
+      && current.requesterID == candidate.requesterID
+      && current.targetID == candidate.targetID
+      && current.mode == candidate.mode
+      && current.desktopFallback == candidate.desktopFallback
+      && current.projectID == candidate.projectID
+      && current.expiresAt == candidate.expiresAt
+  }
+}
+
+@MainActor
+@Observable
+public final class SharingRevocationController {
+  public var candidate: SharingReview.RevocationCandidate?
+  public var reason = ""
+  public private(set) var sheetFailure: String?
+  public private(set) var outerFailure: String?
+  public private(set) var isSubmitting = false
+  @ObservationIgnored private var completedKey: String?
+
+  public init() {}
+
+  public func hasCompleted(_ candidate: SharingReview.RevocationCandidate) -> Bool {
+    completedKey == candidate.gateKey
+  }
+
+  public func hasGrantChanged(
+    candidate: SharingReview.RevocationCandidate,
+    target: String,
+    model: AppModel
+  ) -> Bool {
+    guard !isSubmitting, completedKey != candidate.gateKey else { return false }
+    return !SharingReview.liveGrantMatches(candidate, expectedTarget: target, model: model)
+  }
+
+  public func canConfirm(
+    candidate: SharingReview.RevocationCandidate,
+    target: String,
+    available: Bool,
+    model: AppModel
+  ) -> Bool {
+    let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    return available
+      && !model.writing
+      && !isSubmitting
+      && completedKey != candidate.gateKey
+      && self.candidate?.gateKey == candidate.gateKey
+      && !trimmed.isEmpty
+      && trimmed.utf8.count <= 8192
+      && !trimmed.contains("\0")
+      && SharingReview.liveGrantMatches(candidate, expectedTarget: target, model: model)
+  }
+
+  public func begin(grant: JSONValue, target: String, available: Bool, model: AppModel) {
+    guard available, !model.writing, !isSubmitting else { return }
+    guard
+      let built = SharingReview.revocationCandidate(
+        for: grant, expectedTarget: target, model: model)
+    else {
+      outerFailure = "Refresh delegated viewing approvals before revoking this grant."
+      return
+    }
+    outerFailure = nil
+    sheetFailure = nil
+    reason = ""
+    completedKey = nil
+    candidate = built
+  }
+
+  public func cancel() {
+    guard !isSubmitting else { return }
+    reason = ""
+    sheetFailure = nil
+    candidate = nil
+  }
+
+  public func handleDismiss() {
+    guard !isSubmitting else { return }
+    reason = ""
+    sheetFailure = nil
+    candidate = nil
+  }
+
+  public func resetForTargetChange() {
+    outerFailure = nil
+    if !isSubmitting {
+      reason = ""
+      sheetFailure = nil
+      candidate = nil
+    }
+  }
+
+  public func confirm(
+    candidate: SharingReview.RevocationCandidate,
+    target: String,
+    available: Bool,
+    model: AppModel
+  ) {
+    guard !isSubmitting,
+      completedKey != candidate.gateKey,
+      !model.writing,
+      self.candidate?.gateKey == candidate.gateKey
+    else {
+      return
+    }
+    guard available else {
+      let message = "Revoking delegated viewing requires an active Founder connection."
+      sheetFailure = message
+      outerFailure = message
+      return
+    }
+    let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.utf8.count <= 8192, !trimmed.contains("\0") else {
+      sheetFailure = "Enter a nonblank non-secret revocation reason before confirming."
+      return
+    }
+    guard SharingReview.liveGrantMatches(candidate, expectedTarget: target, model: model) else {
+      sheetFailure =
+        "This viewing approval changed or is no longer active. Cancel and review the current approvals before revoking."
+      return
+    }
+    isSubmitting = true
+    sheetFailure = nil
+    outerFailure = nil
+    Task { @MainActor in
+      await performRevoke(candidate: candidate, reason: trimmed, model: model)
+    }
+  }
+
+  private func performRevoke(
+    candidate: SharingReview.RevocationCandidate,
+    reason: String,
+    model: AppModel
+  ) async {
     do {
       _ = try await model.perform(
         Mutation(
-          .sharingRevoke, target: grant.id ?? "",
-          body: .object([
-            "reason": .string("Founder revoked this sharing approval")
-          ]), revision: grant["revision"]?.integer))
-    } catch { failure = error.localizedDescription }
+          .sharingRevoke,
+          target: candidate.id,
+          body: .object(["reason": .string(reason)]),
+          revision: candidate.revision))
+      completedKey = candidate.gateKey
+      await model.load(ReadQuery(.grants), fresh: true)
+      isSubmitting = false
+      if self.candidate?.gateKey == candidate.gateKey {
+        self.reason = ""
+        self.sheetFailure = nil
+        self.candidate = nil
+      }
+    } catch {
+      let message = error.localizedDescription
+      isSubmitting = false
+      sheetFailure = message
+      outerFailure = message
+    }
+  }
+}
+
+public struct SharingRevocationSheet: View {
+  private let model: AppModel
+  private let target: String
+  private let available: Bool
+  @Bindable private var controller: SharingRevocationController
+  private let candidate: SharingReview.RevocationCandidate
+
+  public init(
+    model: AppModel,
+    target: String,
+    available: Bool,
+    controller: SharingRevocationController,
+    candidate: SharingReview.RevocationCandidate
+  ) {
+    self.model = model
+    self.target = target
+    self.available = available
+    self.controller = controller
+    self.candidate = candidate
+  }
+
+  private func detailRow(label: String, value: String, identifier: String) -> some View {
+    HStack(alignment: .top, spacing: 12) {
+      Text(label)
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+      Spacer(minLength: 12)
+      Text(value)
+        .font(.subheadline.weight(.medium))
+        .multilineTextAlignment(.trailing)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+        .accessibilityIdentifier(identifier)
+    }
+  }
+
+  public var body: some View {
+    let completed = controller.hasCompleted(candidate)
+    let grantChanged = controller.hasGrantChanged(
+      candidate: candidate, target: target, model: model)
+    let canConfirm = controller.canConfirm(
+      candidate: candidate, target: target, available: available, model: model)
+
+    VStack(alignment: .leading, spacing: 0) {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          Text("Revoke delegated viewing?")
+            .font(.title3.bold())
+            .accessibilityIdentifier("sharing-revoke-title")
+
+          Text(
+            "Review this viewing approval before revoking. Active delegate viewing closes on the next authority check, and future access requires a new Founder approval."
+          )
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+
+          VStack(alignment: .leading, spacing: 8) {
+            detailRow(
+              label: "Delegate", value: candidate.delegateName,
+              identifier: "sharing-revoke-delegate")
+            Divider()
+            detailRow(
+              label: "Target", value: candidate.targetName,
+              identifier: "sharing-revoke-target")
+            Divider()
+            detailRow(
+              label: "Scope", value: candidate.scopeDescription,
+              identifier: "sharing-revoke-scope")
+            Divider()
+            detailRow(
+              label: "Expiry", value: candidate.expiryDescription,
+              identifier: "sharing-revoke-expiry")
+          }
+          .padding(12)
+          .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+
+          VStack(alignment: .leading, spacing: 6) {
+            Text("Revocation reason")
+              .font(.subheadline.weight(.medium))
+            TextField("Non-secret revocation reason", text: $controller.reason)
+              .textFieldStyle(.roundedBorder)
+              .disabled(controller.isSubmitting || completed || grantChanged || !available)
+              .accessibilityIdentifier("sharing-revoke-reason")
+            Text("Required. Enter an intentional non-secret reason to end this approval.")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+          }
+
+          if grantChanged {
+            Text(
+              "This viewing approval changed or is no longer active. Cancel and review the current approvals before revoking."
+            )
+            .font(.callout)
+            .foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .accessibilityIdentifier("sharing-revoke-changed-error")
+          }
+
+          if let sheetFailure = controller.sheetFailure {
+            Text(sheetFailure)
+              .font(.callout)
+              .foregroundStyle(.red)
+              .fixedSize(horizontal: false, vertical: true)
+              .textSelection(.enabled)
+              .accessibilityIdentifier("sharing-revoke-error")
+          }
+        }
+        .padding(20)
+      }
+      .scrollBounceBehavior(.basedOnSize)
+
+      Divider()
+
+      HStack(spacing: 12) {
+        Button("Cancel", role: .cancel) {
+          controller.cancel()
+        }
+        .disabled(controller.isSubmitting)
+        .accessibilityIdentifier("sharing-revoke-cancel")
+
+        Spacer()
+
+        if controller.isSubmitting {
+          ProgressView()
+            .controlSize(.small)
+        }
+
+        Button("Confirm revocation", role: .destructive) {
+          controller.confirm(
+            candidate: candidate, target: target, available: available, model: model)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.red)
+        .disabled(!canConfirm)
+        .accessibilityIdentifier("sharing-revoke-confirm")
+      }
+      .padding(.horizontal, 20)
+      .padding(.vertical, 14)
+    }
+    #if os(macOS)
+      .background(Color(nsColor: .windowBackgroundColor))
+      .frame(minWidth: 460, idealWidth: 480, minHeight: 480, idealHeight: 500)
+    #else
+      .presentationDetents([.large])
+      .presentationDragIndicator(.visible)
+    #endif
+    .interactiveDismissDisabled(controller.isSubmitting)
   }
 }

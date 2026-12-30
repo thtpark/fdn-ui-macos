@@ -186,6 +186,59 @@ final class SharingTests: XCTestCase {
         input, actor: actor(), binding: binding(), basis: .object(["revision": .integer(4)])))
   }
 
+  func testSharingRevokeRequiresRevisionNonblankReasonAndActiveSharingGrant() throws {
+    XCTAssertThrowsError(
+      try Mutation(
+        .sharingRevoke, target: "grant_fixture",
+        body: .object(["reason": .string("End delegate viewing")])
+      ).validate())
+    for invalidReason in ["", "   \n\t  ", "Invalid\0reason"] {
+      XCTAssertThrowsError(
+        try Mutation(
+          .sharingRevoke, target: "grant_fixture",
+          body: .object(["reason": .string(invalidReason)]), revision: 2
+        ).validate())
+    }
+    let revoke = Mutation(
+      .sharingRevoke, target: "grant_fixture",
+      body: .object(["reason": .string("Delegate troubleshooting completed")]), revision: 2)
+    XCTAssertNoThrow(try revoke.validate())
+    XCTAssertEqual(
+      try revoke.arguments(), ["share", "revoke", "grant_fixture", "--input", "-"])
+
+    let activeBasis: JSONValue = .object([
+      "id": .string("grant_fixture"), "purpose": .string("sharing"), "active": .bool(true),
+      "revision": .integer(2),
+    ])
+    XCTAssertNoThrow(
+      try HumanWritePolicy.check(
+        revoke, actor: actor(mode: "ai"), binding: binding(), basis: activeBasis))
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        revoke, actor: actor(founder: false, mode: "ai"), binding: binding(), basis: activeBasis))
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        revoke, actor: actor(mode: "ai"), binding: binding(),
+        basis: .object([
+          "id": .string("grant_fixture"), "purpose": .string("sharing"), "active": .bool(true),
+          "revision": .integer(3),
+        ])))
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        revoke, actor: actor(mode: "ai"), binding: binding(),
+        basis: .object([
+          "id": .string("grant_fixture"), "purpose": .string("sharing"), "active": .bool(false),
+          "revision": .integer(2),
+        ])))
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        revoke, actor: actor(mode: "ai"), binding: binding(),
+        basis: .object([
+          "id": .string("grant_fixture"), "purpose": .string("authentication"),
+          "active": .bool(true), "revision": .integer(2),
+        ])))
+  }
+
   @MainActor
   func testPlainAgentMessagesOfferFreshRoleBasedSharingWithoutInventingHelpScope() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
