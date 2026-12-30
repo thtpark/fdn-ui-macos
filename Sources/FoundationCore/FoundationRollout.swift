@@ -224,8 +224,8 @@
     func confirmFounder(_ receipt: FounderInstallation.Report) throws {
       let store = try journal()
       defer { store.unlock() }
-      guard let request = try store.pending(), request.snapshot.delegatesAfterServer,
-        request.snapshot.founder.needsUpdate
+      guard !binding.isSecondaryDevice, let request = try store.pending(),
+        request.snapshot.delegatesAfterServer, request.snapshot.founder.needsUpdate
       else {
         throw CLIFailure.invalid("The original Foundation request is unavailable.")
       }
@@ -359,7 +359,9 @@
         binding.agentID, actor.name, "darwin-arm64", actor.mode, binding.generation,
         data.requiredString("local_version"), data.requiredString("local_commit"),
         version, commit)
-      if founder.needsUpdate { founder.phase = "separate" }
+      if founder.needsUpdate {
+        founder.phase = binding.isSecondaryDevice ? "manual-device" : "separate"
+      }
       return Snapshot(
         server: server, founder: founder, workers: [], latestVersion: version,
         latestCommit: commit, state: server.needsUpdate ? .ready : .current,
@@ -660,7 +662,7 @@
         following
           ? verified.contains(binding.instanceID)
           : scope.map(\.id) == [intent.target] && !original.server.needsUpdate
-            && !original.founder.needsUpdate,
+            && (!original.founder.needsUpdate || binding.isSecondaryDevice),
         original.founder.mode == "manual",
         original.workers.allSatisfy({ $0.mode == "ai" }),
         record["state"]?.string == "blocked",
@@ -733,7 +735,7 @@
           result.message = "Confirm one verified rollback on \(missing.name) before recovery."
           return Inspection(snapshot: result)
         }
-        if original.founder.needsUpdate {
+        if !binding.isSecondaryDevice && original.founder.needsUpdate {
           if confirmedFounderOperation != intent.operation {
             result.state = .ready
             if !result.founder.needsUpdate { result.founder.phase = "verify-local" }
@@ -886,7 +888,8 @@
       }
       if let recovery {
         try require(
-          !current.server.needsUpdate && !current.founder.needsUpdate
+          !current.server.needsUpdate
+            && (!current.founder.needsUpdate || binding.isSecondaryDevice)
             && remaining.count == 1 && target.id == recovery.proof.targetID
             && target.mode == "manual",
           "Only the original worker is eligible for recovery.")
@@ -1237,7 +1240,9 @@
           confirmedFounderOperation != request.operation || !observed.founder.needsUpdate,
           "The Founder no longer matches its verified receipt. Inspect the local installation.")
       }
-      if request.snapshot.founder.needsUpdate && !observed.founder.needsUpdate {
+      if !binding.isSecondaryDevice && request.snapshot.founder.needsUpdate
+        && !observed.founder.needsUpdate
+      {
         observed.founder.phase = "verify-local"
       }
       for id in verified { observed.mark(id, "verified") }
@@ -1259,7 +1264,9 @@
         return try retain(observed)
       }
       retentionChecks[request.operation] = nil
-      if (combined || automatic) && request.snapshot.founder.needsUpdate {
+      if !binding.isSecondaryDevice && (combined || automatic)
+        && request.snapshot.founder.needsUpdate
+      {
         if observed.founder.needsUpdate || confirmedFounderOperation != request.operation {
           observed.state = .ready
           let verified = automatic ? "Foundation verified." : "The remote updates finished."
