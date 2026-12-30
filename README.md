@@ -9,7 +9,7 @@ access to either, requires separate written permission. Earlier versions
 retain the licenses under which they were released.
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Development version `0.4.42` supports Foundation's automatic agent updates
+Development version `0.4.43` supports Foundation's automatic agent updates
 from `0.3.94` and keeps the `0.3.93` helper SDK pinned in
 [foundation-source.json](foundation-source.json). It includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
@@ -181,6 +181,19 @@ timeline combines comments, worklogs and runs, with source filters, earlier repl
 context, attachments and guarded writing actions. Generations, raw JSON and
 retained revision snapshots live in collapsed technical disclosures. The same
 components are used by iOS. Board selection never changes task status.
+
+When a paused task needs clarification, the blocking questions appear above
+the description. If a question is addressed to you, choose **Answer & Resume**
+and then **Post answer**. Reply to each question separately. Once all have
+linked replies, **Awaiting agent review** appears. The assigned agent reviews
+the answers and clears the blocker before the task returns to **To Do**.
+
+**Change status** checks the latest task before sending. If only the revision,
+timestamp or discussion count advanced and there is no hold, the Mac app uses
+the current revision for the first submission. Other changes prompt a comparison
+with your draft. **Use latest task** keeps your reason and any valid selection.
+Choose **Change status** to send it. The app never retries a dispatched change
+automatically.
 
 In **Tasks → Manage projects**, select a project to see its delegates. Founder
 can add or remove an active agent in **Project delegates**. A second delegate

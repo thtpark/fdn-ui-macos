@@ -93,9 +93,10 @@ public actor PreviewCLI: AgentCLI {
       ]),
     ]
     tasks = [
-      Self.sampleTask(PreviewIDs.task, "Polish the onboarding flow", "completed"),
-      Self.sampleTask(PreviewIDs.reviewChecklist, "Clarify the review checklist", "paused"),
-      Self.sampleTask(PreviewIDs.projectBrief, "Review the project brief", "todo"),
+      Self.sampleTask(PreviewIDs.task, "Polish the onboarding flow", "completed", at: now),
+      Self.sampleTask(
+        PreviewIDs.reviewChecklist, "Clarify the review checklist", "paused", at: now),
+      Self.sampleTask(PreviewIDs.projectBrief, "Review the project brief", "todo", at: now),
     ]
     messages = Self.sampleMessages(at: now)
     let seededRooms = Self.sampleRoomsAndMessages(at: now)
@@ -523,6 +524,9 @@ public actor PreviewCLI: AgentCLI {
     return result
   }
 
+  // Reuse an unanswered comment on the first page of the checklist discussion.
+  private static let checklistQuestionID = String(format: "entry_%032llx", Int64(2046))
+
   private static func sampleEntries(at now: Int64) -> [JSONValue] {
     let discussions = [
       (
@@ -633,6 +637,10 @@ public actor PreviewCLI: AgentCLI {
           "mentions": .array([]), "created_at": .integer(created),
           "updated_at": .integer(created + (edited ? 300 : 0)),
         ]
+        if entry["id"]?.string == checklistQuestionID {
+          entry["body"] = .string("@{Mira} Which evidence should the second reviewer check?")
+          entry["mentions"] = .array([.string(PreviewIDs.mira)])
+        }
         if comment && !index.isMultiple(of: discussion.topics.count * 2) {
           let rootIndex = index / (discussion.topics.count * 2) * (discussion.topics.count * 2)
           let parentIndex = index == 58 ? 57 : index.isMultiple(of: 4) ? index - 2 : rootIndex
@@ -644,9 +652,12 @@ public actor PreviewCLI: AgentCLI {
     }
   }
 
-  private static func sampleTask(_ id: String, _ title: String, _ status: String) -> JSONValue {
-    .object([
+  private static func sampleTask(_ id: String, _ title: String, _ status: String, at now: Int64)
+    -> JSONValue
+  {
+    var task: [String: JSONValue] = [
       "id": .string(id), "project_id": .string(PreviewIDs.project), "title": .string(title),
+      "updated_at": .integer(now - 300),
       "description": .string(
         "Make the first project experience clear and welcoming.\n\nExplain the prerequisites, keep manual input easy to find, and preserve the full task context."
       ),
@@ -672,7 +683,18 @@ public actor PreviewCLI: AgentCLI {
           .string("Preview only: no tests or provider calls ran for this fictional task.")
         ]),
       ]),
-    ])
+    ]
+    if id == PreviewIDs.reviewChecklist {
+      task["assignee_id"] = .string(PreviewIDs.ember)
+      task["waiting"] = .object([
+        "kind": .string("clarification"),
+        "reason": .string("The checklist needs an evidence requirement for the second reviewer."),
+        "requested_ids": .array([.string(PreviewIDs.mira)]),
+        "question_ids": .array([.string(checklistQuestionID)]),
+        "since": .integer(now - 300),
+      ])
+    }
+    return .object(task)
   }
 
   private static func sampleRun(_ taskID: String, at timestamp: Int64) -> JSONValue {
@@ -1548,6 +1570,10 @@ public actor PreviewCLI: AgentCLI {
       }
       result = roomMessages[idx]
     case .commentAdd, .worklog:
+      let now = Int64(Date().timeIntervalSince1970)
+      if mutation.kind == .commentAdd {
+        try recordComment(on: mutation.target, at: now)
+      }
       object["id"] = .string(
         "entry_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
       object["task_id"] = .string(mutation.target)
@@ -1555,18 +1581,20 @@ public actor PreviewCLI: AgentCLI {
       object["revision"] = .integer(1)
       object["generation"] = .integer(1)
       object["kind"] = .string(mutation.kind == .worklog ? "worklog" : "comment")
-      object["created_at"] = .integer(Int64(Date().timeIntervalSince1970))
+      object["created_at"] = .integer(now)
       object["updated_at"] = object["created_at"]
       object["mentions"] = .array([])
       entries.append(.object(object))
       result = .object(object)
     case .commentEdit:
       let index = try index(entries, mutation.target)
+      let now = Int64(Date().timeIntervalSince1970)
+      try recordComment(on: entries[index].requiredString("task_id"), at: now)
       var entry = entries[index].object!
       entry["body"] = object["body"]
       entry["revision"] = .integer((entry["revision"]?.integer ?? 0) + 1)
       entry["generation"] = .integer((entry["generation"]?.integer ?? 0) + 1)
-      entry["updated_at"] = .integer(Int64(Date().timeIntervalSince1970))
+      entry["updated_at"] = .integer(now)
       entries[index] = .object(entry)
       result = entries[index]
     case .responsibilitySet:
@@ -1726,6 +1754,16 @@ public actor PreviewCLI: AgentCLI {
     return CLIResponse(
       data: result, operationID: operationID,
       warnings: ["Preview change only; nothing was published or executed."])
+  }
+
+  private func recordComment(on taskID: String, at now: Int64) throws {
+    let index = try index(tasks, taskID)
+    var task = tasks[index].object!
+    task["discussion_generation"] = .integer((task["discussion_generation"]?.integer ?? 0) + 1)
+    task["revision"] = .integer((task["revision"]?.integer ?? 0) + 1)
+    task["updated_at"] = .integer(now)
+    task["clarity"] = nil
+    tasks[index] = .object(task)
   }
 
   public func watch(since: String?) -> AsyncThrowingStream<JSONValue, any Error> {

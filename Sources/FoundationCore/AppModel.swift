@@ -1233,7 +1233,43 @@ public final class AppModel {
     guard connected, let client else {
       throw CLIFailure.invalid("Connect before inspecting the current record.")
     }
-    return try await currentBasis(for: mutation, client: client)
+    let token = session
+    let record = try await currentBasis(for: mutation, client: client)
+    guard session == token, settings == connectedSettings else { throw CancellationError() }
+    return record
+  }
+
+  /// The activity feed can be filtered to runs, or have only one discussion page loaded.
+  /// Read the linked conversation independently, retaining just the questions and replies.
+  public func readClarification(for task: JSONValue) async throws -> TaskClarification {
+    guard connected, settings == connectedSettings, let client, let actorID = actor?.id,
+      let taskID = task.id, let wait = TaskClarification(task: task, entries: [], actorID: actorID)
+    else { throw CLIFailure.invalid("Reopen the paused task to check its questions.") }
+    let token = session
+    let ids = Set(wait.questions.map(\.id))
+    var entries: [JSONValue] = []
+    var cursors: Set<String> = []
+    var cursor = ""
+    repeat {
+      try Task.checkCancellation()
+      guard cursors.insert(cursor).inserted else {
+        throw CLIFailure.protocolError("Could not read the full discussion. Refresh the task.")
+      }
+      let query = ReadQuery(.discussion, id: taskID, cursor: cursor, limit: 100)
+      let page = try await request(query, transport: client).data
+      guard token == session, settings == connectedSettings, actorID == actor?.id else {
+        throw CancellationError()
+      }
+      try query.validate(page)
+      for entry in page["items"]?.array ?? [] {
+        if ids.contains(entry.id ?? "") || ids.contains(entry["parent_id"]?.string ?? "") {
+          entries.append(entry)
+        }
+      }
+      cursor = page["next_cursor"]?.string ?? ""
+    } while !cursor.isEmpty
+    try Task.checkCancellation()
+    return TaskClarification(task: task, entries: entries, actorID: actorID) ?? wait
   }
 
   private func makeClient() throws -> any AgentCLI {
@@ -1904,10 +1940,36 @@ public final class AppModel {
       protectedExecute: protectedExecute, backgroundReceipt: false)
   }
 
+  /// Only the status editor supplies a reviewed task for a pre-dispatch revision check.
+  public func performTaskStatus(
+    _ mutation: Mutation, reviewedTask: JSONValue, draftKey: String? = nil
+  ) async throws -> Proposal {
+    guard mutation.kind == .taskChange, mutation.body["kind"]?.string == "status" else {
+      throw CLIFailure.invalid("Choose a task status change.")
+    }
+    return try await submit(
+      mutation, draftKey: draftKey, notifyOnSuccess: true, protectedExecute: nil,
+      backgroundReceipt: false, reviewedTask: reviewedTask)
+  }
+
+  public func performClarificationAnswer(
+    _ mutation: Mutation, request: EditorRequest, draftKey: String? = nil
+  ) async throws -> Proposal {
+    guard request.kind == .comment, request.clarification != nil,
+      mutation.kind == .commentAdd, request.target == mutation.target,
+      let question = request.basis, question["task_id"]?.string == request.target,
+      let id = question.id, mutation.body["parent_id"]?.string == id,
+      mutation.body["body"]?.string?.contains(where: { !$0.isWhitespace }) == true
+    else { throw CLIFailure.invalid("Enter a reply to the blocking question.") }
+    return try await submit(
+      mutation, draftKey: draftKey, notifyOnSuccess: true, protectedExecute: nil,
+      backgroundReceipt: false, clarification: request)
+  }
+
   private func submit(
     _ mutation: Mutation, draftKey: String?, notifyOnSuccess: Bool,
     protectedExecute: (@MainActor @Sendable (String) async throws -> CLIResponse)?,
-    backgroundReceipt: Bool
+    backgroundReceipt: Bool, reviewedTask: JSONValue? = nil, clarification: EditorRequest? = nil
   ) async throws -> Proposal {
     let token = session
     guard !writing, let client, let originalBinding = binding, connected else {
@@ -1980,6 +2042,12 @@ public final class AppModel {
     guard
       !unresolved.contains(where: {
         $0.mutation == mutation || (draftKey != nil && $0.draftKey == draftKey)
+          || (mutation.kind == .commentAdd && $0.mutation.kind == .commentAdd
+            && mutation.body["parent_id"]?.string != nil
+            && mutation.body["parent_id"] == $0.mutation.body["parent_id"]
+            && mutation.target == $0.mutation.target)
+          || (reviewedTask != nil && $0.mutation.kind == .taskChange
+            && $0.mutation.target == mutation.target)
           || (mutation.isAgentControl && $0.mutation.isAgentControl
             && mutation.target == $0.mutation.target)
       })
@@ -2003,6 +2071,25 @@ public final class AppModel {
     }
     let fresh = try await revalidate(client: client, original: originalBinding)
     let basis = try await currentBasis(for: mutation, client: client)
+    if let clarification {
+      let query = ReadQuery(.task, id: mutation.target)
+      let current = try await request(query, transport: client).data
+      try query.validate(current)
+      guard token == session, current.id == mutation.target,
+        TaskClarification.Context(task: current) == clarification.clarification,
+        current["status"]?.string == "paused",
+        let question = try await readClarification(for: current).questions.first(where: {
+          $0.id == clarification.basis?.id
+        }),
+        question.canAnswer, question.entry == clarification.basis,
+        // An edit or answer on an earlier page could arrive while reading later pages.
+        try await request(query, transport: client).data == current
+      else {
+        throw CLIFailure.invalid(
+          "The task changed or the question already has an answer. Your draft is saved. Reopen the task to review it."
+        )
+      }
+    }
     if mutation.kind == .projectDelegate {
       let agentID = mutation.body["agent_id"]?.string ?? ""
       let agent = try await client.query(ReadQuery(.agent, id: agentID)).data
@@ -2032,10 +2119,16 @@ public final class AppModel {
       throw CancellationError()
     }
     try Task.checkCancellation()
+    let proposed: Mutation
+    if let reviewedTask {
+      proposed = try TaskStatusChange.prepare(mutation, reviewed: reviewedTask, current: basis)
+    } else {
+      proposed = mutation
+    }
     try HumanWritePolicy.check(
-      mutation, actor: fresh, binding: originalBinding, basis: basis, project: project)
+      proposed, actor: fresh, binding: originalBinding, basis: basis, project: project)
     var proposal = Proposal(
-      binding: originalBinding, settings: settings, mutation: mutation, draftKey: draftKey)
+      binding: originalBinding, settings: settings, mutation: proposed, draftKey: draftKey)
     try await privateStore.save(proposal)
     let prepared = proposal
     proposal.state = .sending

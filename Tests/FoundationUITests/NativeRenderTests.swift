@@ -502,6 +502,64 @@ final class NativeRenderTests: XCTestCase {
     XCTAssertFalse(narrow.contains("Provider default"), narrow)
   }
 
+  func testClarificationAndStatusReviewAtCompactWidth() async throws {
+    _ = NSApplication.shared
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("TaskUI-\(UUID())")
+    let model = AppModel(preview: true, privateStore: PrivateStore(root: root))
+    model.setVisible(true)
+    await model.connect()
+    defer {
+      model.disconnect()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let id = PreviewIDs.reviewChecklist
+    let query = ReadQuery(.task, id: id)
+    await model.load(query)
+    let task = try XCTUnwrap(model.resource(query).value)
+    let wait = try await model.readClarification(for: task)
+    let question = try XCTUnwrap(wait.questions.first?.entry)
+    XCTAssertTrue(wait.questions.first?.canAnswer == true)
+
+    func snapshot<V: View>(_ view: V, _ name: String, width: CGFloat, height: CGFloat) async throws
+    {
+      let frame = NSRect(x: 0, y: 0, width: width, height: height)
+      let window = labelTestWindow(frame: frame, highResolution: false)
+      let host = NSHostingView(rootView: view.background(Color.workspaceCanvas))
+      host.sizingOptions = []
+      window.contentView = host
+      defer { window.contentView = nil }
+      host.frame = frame
+      host.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(220))
+      let bitmap = try save(host, name: name)
+      XCTAssertTrue(try hasVisibleContent(bitmap))
+    }
+
+    let detail = TaskDetailContent(
+      model: model, id: id, activityFilter: .constant(.runs), actionsEnabled: true)
+    try await snapshot(detail, "task-question", width: 410, height: 600)
+    let reply = EditorRequest.clarificationAnswer(task: task, question: question)
+    try await snapshot(
+      EditorView(model: model, request: reply), "editor-answer", width: 620, height: 600)
+    var draft = EditorDraft(request: reply, actorID: PreviewIDs.mira)
+    draft.body = "Check the field test report."
+    _ = try await model.performClarificationAnswer(draft.mutation(for: reply), request: reply)
+    await model.load(query, fresh: true)
+    let updated = try XCTUnwrap(model.resource(query).value)
+    let answered = try await model.readClarification(for: updated)
+    XCTAssertTrue(answered.allAnswered)
+    XCTAssertEqual(updated["status"]?.string, "paused")
+    try await snapshot(detail, "task-answered", width: 410, height: 600)
+    var original = try XCTUnwrap(task.object)
+    original["waiting"] = nil
+    original["assignee_id"] = .string(PreviewIDs.mira)
+    try await snapshot(
+      TaskStatusReview(
+        model: model, original: .object(original), current: updated, proposed: "todo",
+        adopt: {}, discard: {}),
+      "task-status-review", width: 550, height: 460)
+  }
+
   func testTaskTimelineRendersCombinedAndFilteredActivity() async throws {
     let model = AppModel(preview: true)
     let id = "task_activity_fixture"
