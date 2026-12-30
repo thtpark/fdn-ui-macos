@@ -298,16 +298,16 @@ public struct ReadQuery: Codable, Hashable, Sendable {
           "Sharing lacks the selected target/resource and server observation.")
       }
     }
+    if kind == .modelOptions {
+      _ = try AuthenticatedModelOptions(
+        data, agentID: id, requestStartedUptime: ProcessInfo.processInfo.systemUptime)
+    }
     if kind == .environment {
-      guard data["agent_id"]?.string == id, data["computers"]?.array != nil,
+      guard !id.isEmpty, data["agent_id"]?.string == id, data["computers"]?.array != nil,
         (data["server_observed_at"]?.integer ?? 0) > 0
       else {
         throw CLIFailure.protocolError(
           "Agent environment lacks computer-bound observations and a server timestamp.")
-      }
-      if kind == .modelOptions {
-        _ = try AuthenticatedModelOptions(
-          data, agentID: id, requestStartedUptime: ProcessInfo.processInfo.systemUptime)
       }
       for computer in data["computers"]?.array ?? [] {
         _ = try computer.requiredString("binding_id")
@@ -468,7 +468,8 @@ public struct Mutation: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
     case taskCreate, taskChange, commentAdd, commentEdit, worklog, messageSend, messageRead,
       messageReceipt, roomCreate, roomChange, roomSend, roomRead, roomMessageRead
-    case projectCreate, projectChange, projectDelegate, responsibilitySet, noteSet, knowledgePut, status, mode,
+    case projectCreate, projectChange, projectDelegate, responsibilitySet, noteSet, knowledgePut,
+      status, mode,
       preferences,
       agentPreferences, usageReset, usageReport,
       mentionAcknowledge, requestReport
@@ -922,7 +923,8 @@ public struct Mutation: Codable, Hashable, Sendable {
       }
     }
     let needsRevision: [Kind] = [
-      .taskChange, .commentEdit, .messageReceipt, .projectChange, .projectDelegate, .noteSet, .mode, .requestReport,
+      .taskChange, .commentEdit, .messageReceipt, .projectChange, .projectDelegate, .noteSet, .mode,
+      .requestReport,
       .sessionClose, .assistanceRevoke, .agentPreferences,
       .sharingSelect, .sharingRevoke, .sharingInput, .sharingReleaseInput,
     ]

@@ -50,7 +50,7 @@ public struct AuthenticatedModelOptions: Sendable {
   public let requestStartedUptime: TimeInterval
 
   public init(_ value: JSONValue, agentID: String, requestStartedUptime: TimeInterval) throws {
-    guard value["agent_id"]?.string == agentID,
+    guard !agentID.isEmpty, value["agent_id"]?.string == agentID,
       let server = value["server_observed_at"]?.integer, server > 0,
       let reported = value["computers"]?.array
     else { throw CLIFailure.protocolError("Model options lack the exact agent and server clock.") }

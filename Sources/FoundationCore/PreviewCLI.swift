@@ -706,7 +706,8 @@ public actor PreviewCLI: AgentCLI {
       data = .object([
         "commands": .array(
           [
-            "status", "agent identity", "agent list", "project delegate", "task list", "message inbox", "message list",
+            "status", "agent identity", "agent list", "project delegate", "task list",
+            "message inbox", "message list",
             "message thread-page", "room list", "room show", "room create", "room change",
             "room messages", "room message", "room send", "room read", "room message-read",
             "note show", "responsibility list", "responsibility show", "responsibility set",
@@ -1617,7 +1618,8 @@ public actor PreviewCLI: AgentCLI {
       let revoke = object["revoke"]?.boolean == true
       let role = ProjectDelegation.Role(input: mutation.body)
       guard agents[0]["founder"]?.boolean == true,
-        try ProjectDelegation.mutation(project: projects[index], agent: agent, revoke: revoke, role: role)
+        try ProjectDelegation.mutation(
+          project: projects[index], agent: agent, revoke: revoke, role: role)
           == mutation
       else { throw CLIFailure(code: "conflict", message: "Project changed. Review it again.") }
       var project = projects[index].object!
@@ -1800,6 +1802,10 @@ public actor PreviewCLI: AgentCLI {
     case ("status", _): return try await query(ReadQuery(.status))
     case ("doctor", _): return try await query(ReadQuery(.doctor))
     case ("agent", "list"): return try await query(ReadQuery(.agents))
+    case ("agent", "environment") where arguments.count > 2:
+      return try await query(ReadQuery(.environment, id: arguments[2]))
+    case ("agent", "model-options") where arguments.count > 2:
+      return try await query(ReadQuery(.modelOptions, id: arguments[2]))
     case ("project", "list"): return try await query(ReadQuery(.projects))
     case ("guide", "list"): return try await query(ReadQuery(.guides))
     case ("guide", "show") where arguments.count > 2:

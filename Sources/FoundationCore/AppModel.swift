@@ -89,12 +89,14 @@ public final class AppModel {
     public var mayUpdateFoundation: Bool {
       guard let updates else { return false }
       return founderAdministrationAvailable && !preview && !chatBusy && updates.canStart
-        && updates.binding == binding && settings == connectedSettings && settings == updates.settings
+        && updates.binding == binding && settings == connectedSettings
+        && settings == updates.settings
     }
 
     public func updateFoundation() async {
       guard mayUpdateFoundation, let updates, let approved = updates.snapshot,
-        let original = binding, let client else { return }
+        let original = binding, let client
+      else { return }
       writing = true
       defer { writing = false }
       do {
@@ -102,7 +104,8 @@ public final class AppModel {
         guard await flushDrafts() else { return }
         let fresh = try await revalidate(client: client, original: original)
         guard fresh.founder, fresh.mode == "manual", self.updates === updates,
-              settings == connectedSettings, !chatBusy else {
+          settings == connectedSettings, !chatBusy
+        else {
           throw CLIFailure.invalid("Reconnect as the manual Founder before updating.")
         }
         await updates.install(approved)
@@ -745,8 +748,10 @@ public final class AppModel {
       let response = try await request(actual, transport: client)
       guard session == attempt, !Task.isCancelled else { return }
       let value = response.data
-      if [.diagnostics, .operation, .responsibility, .responsibilities].contains(query.kind) {
-        try query.validate(value)
+      if [
+        .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment,
+      ].contains(query.kind) {
+        try actual.validate(value)
       }
       if query.isPaged {
         if reset { state.resetPages() }
@@ -779,9 +784,9 @@ public final class AppModel {
       }
     } catch {
       guard session == attempt, !Task.isCancelled else { return }
-      if query.kind == .responsibility,
-        let failure = error as? CLIFailure,
-        ["permission-denied", "not-found"].contains(failure.code)
+      if query.kind == .modelOptions
+        || (query.kind == .responsibility
+          && ["permission-denied", "not-found"].contains((error as? CLIFailure)?.code ?? ""))
       {
         state.value = nil
       }
@@ -1377,7 +1382,8 @@ public final class AppModel {
   /// Explicit action on a loaded alert group. New arrivals and other kinds stay untouched.
   public func markHealthAlertsRead(_ group: InboxEntry) {
     guard sceneForeground, visible, messageReadAvailable, let actor,
-      group.health != nil else { return }
+      group.health != nil
+    else { return }
     let selected = Set(group.records.compactMap(\.id))
     for item in inboxPartition().protectedAlerts {
       guard let id = item.id, selected.contains(id), !attemptedReadIDs.contains(id),
@@ -1391,7 +1397,8 @@ public final class AppModel {
 
   private func startReceiptDrain() {
     guard receiptTask == nil, !writing, connected, observingReady, visible, sceneForeground,
-      !pendingReadIDs.isEmpty || !pendingRoomReadIDs.isEmpty else { return }
+      !pendingReadIDs.isEmpty || !pendingRoomReadIDs.isEmpty
+    else { return }
     let token = session
     receiptTask = Task { [weak self] in
       guard let self else { return }
@@ -1412,19 +1419,25 @@ public final class AppModel {
         } else if let id = self.pendingRoomReadIDs.popFirst() {
           guard self.attemptedRoomReadIDs.insert(id).inserted else { continue }
           read = Mutation(.roomMessageRead, target: id)
-        } else { break }
-        guard !self.proposals.contains(where: {
-          $0.settings == self.settings && $0.mutation.kind == read.kind
-            && $0.mutation.target == read.target
-            && !($0.state == .rejected && $0.failure?.code == "cancelled-before-dispatch")
-        }) else { continue }
+        } else {
+          break
+        }
+        guard
+          !self.proposals.contains(where: {
+            $0.settings == self.settings && $0.mutation.kind == read.kind
+              && $0.mutation.target == read.target
+              && !($0.state == .rejected && $0.failure?.code == "cancelled-before-dispatch")
+          })
+        else { continue }
         self.activeReceipt = read
         do {
-          _ = try await self.submit(read, draftKey: nil, notifyOnSuccess: false, protectedExecute: nil,
+          _ = try await self.submit(
+            read, draftKey: nil, notifyOnSuccess: false, protectedExecute: nil,
             backgroundReceipt: true)
         } catch {
           if self.session == token && !Task.isCancelled {
-            self.notice = "Read acknowledgement failed: \(error.localizedDescription). Any original proposal is retained in Diagnostics; it was not automatically retried."
+            self.notice =
+              "Read acknowledgement failed: \(error.localizedDescription). Any original proposal is retained in Diagnostics; it was not automatically retried."
           }
         }
         if self.session == token { self.activeReceipt = nil }
@@ -1481,7 +1494,10 @@ public final class AppModel {
               }
             case .failure(let query, let failure):
               if let query {
-                self.resource(self.baseQuery(query)).failure = failure.localizedDescription
+                let base = self.baseQuery(query)
+                let state = self.resource(base)
+                if base.kind == .modelOptions { state.value = nil }
+                state.failure = failure.localizedDescription
               } else {
                 self.observingReady = false
                 self.watchError = failure.localizedDescription
@@ -1572,6 +1588,7 @@ public final class AppModel {
       throw CLIFailure.invalid("Reconnect to read current authenticated model options.")
     }
     let query = ReadQuery(.modelOptions, id: agentID)
+    _ = try query.arguments()
     let start = ProcessInfo.processInfo.systemUptime
     let response = try await client.query(query)
     try query.validate(response.data)
@@ -1643,7 +1660,8 @@ public final class AppModel {
       switch query.kind {
       case .inbox, .messageHistory, .threadPage, .thread:
         guard let date = state.capturedAt, latest.map({ $0 < date }) ?? true,
-          state.items.contains(where: { $0.id == id }) else { continue }
+          state.items.contains(where: { $0.id == id })
+        else { continue }
         latest = date
       default: continue
       }
@@ -1755,6 +1773,19 @@ public final class AppModel {
     return value
   }
   private func receiveObservation(_ query: ReadQuery, response: CLIResponse) {
+    if [
+      .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment,
+    ].contains(query.kind) {
+      do {
+        try query.validate(response.data)
+      } catch {
+        let state = resource(baseQuery(query))
+        if query.kind == .modelOptions { state.value = nil }
+        state.failure = error.localizedDescription
+        state.loading = false
+        return
+      }
+    }
     if query.isPaged {
       let state = resource(baseQuery(query))
       state.installPage(
@@ -1811,7 +1842,8 @@ public final class AppModel {
     guard activeReceipt != mutation else {
       throw CLIFailure.invalid("This read receipt is already being recorded.")
     }
-    return try await submit(mutation, draftKey: draftKey, notifyOnSuccess: notifyOnSuccess,
+    return try await submit(
+      mutation, draftKey: draftKey, notifyOnSuccess: notifyOnSuccess,
       protectedExecute: protectedExecute, backgroundReceipt: false)
   }
 
@@ -1837,7 +1869,8 @@ public final class AppModel {
     }
     if mutation.isSharing || mutation.isAgentControl
       || [
-        .projectDelegate, .responsibilitySet, .agentAdd, .signInRequest, .usageReset, .usageReport, .assistanceGrant,
+        .projectDelegate, .responsibilitySet, .agentAdd, .signInRequest, .usageReset, .usageReport,
+        .assistanceGrant,
         .assistanceRevoke,
         .assistanceOpen,
       ].contains(
@@ -1918,7 +1951,8 @@ public final class AppModel {
       let agent = try await client.query(ReadQuery(.agent, id: agentID)).data
       let role = ProjectDelegation.Role(input: mutation.body)
       guard agent.id == agentID,
-        ProjectDelegation.eligible(agent, role: role, revoke: mutation.body["revoke"]?.boolean == true)
+        ProjectDelegation.eligible(
+          agent, role: role, revoke: mutation.body["revoke"]?.boolean == true)
       else {
         throw CLIFailure.invalid("Choose an active, enrolled agent.")
       }
@@ -2425,7 +2459,8 @@ public final class AppModel {
     if let index = proposals.firstIndex(where: { $0.id == proposal.id }) {
       proposals[index] = proposal
     } else {
-      let index = proposals.firstIndex(where: { $0.createdAt <= proposal.createdAt }) ?? proposals.endIndex
+      let index =
+        proposals.firstIndex(where: { $0.createdAt <= proposal.createdAt }) ?? proposals.endIndex
       proposals.insert(proposal, at: index)
     }
   }
@@ -2606,19 +2641,26 @@ public final class AppModel {
       invalidate([query, ReadQuery(.rooms), ReadQuery(.room, id: mutation.target)])
       return
     case .roomRead:
-      await refreshQueries([ReadQuery(.rooms), ReadQuery(.room, id: mutation.target)]
-        + activeQueries.filter { $0.kind == .rooms || ($0.kind == .roomMessages && $0.id == mutation.target) })
+      await refreshQueries(
+        [ReadQuery(.rooms), ReadQuery(.room, id: mutation.target)]
+          + activeQueries.filter {
+            $0.kind == .rooms || ($0.kind == .roomMessages && $0.id == mutation.target)
+          })
       return
     case .roomCreate, .roomChange:
       invalidate([ReadQuery(.rooms)] + activeQueries.filter { $0.kind == .rooms })
       return
     case .messageSend, .messageReceipt, .requestReport, .announcementSend:
-      invalidate([inboxQuery] + activeQueries.filter { [.inbox, .messageHistory, .threadPage].contains($0.kind) })
+      invalidate(
+        [inboxQuery]
+          + activeQueries.filter { [.inbox, .messageHistory, .threadPage].contains($0.kind) })
       return
     case .sharingOpen, .sharingSelect, .sharingApprove, .sharingRevoke, .sharingInput,
-      .sharingReleaseInput, .assistanceOpen, .assistanceGrant, .assistanceRevoke, .sessionClose, .signInRequest:
+      .sharingReleaseInput, .assistanceOpen, .assistanceGrant, .assistanceRevoke, .sessionClose,
+      .signInRequest:
       let visible = Set(activeQueries + Array(additionalQueries.keys))
-      invalidate(visible.filter { [.sharing, .sharingSessions, .sessions, .grants].contains($0.kind) })
+      invalidate(
+        visible.filter { [.sharing, .sharingSessions, .sessions, .grants].contains($0.kind) })
       return
     default: break
     }
@@ -3293,6 +3335,11 @@ extension AppModel {
         code: "permission-denied", message: "Chat CLI reads require an active Founder connection.")
     }
     let response = try await client.runRead(arguments: arguments)
+    if let mapped = DirectCLICommand.equivalentReadQuery(arguments: arguments),
+      [.modelOptions, .environment].contains(mapped.kind)
+    {
+      try mapped.validate(response.data)
+    }
     return response.data
   }
 

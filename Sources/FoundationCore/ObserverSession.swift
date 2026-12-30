@@ -34,7 +34,9 @@ public enum ObservationEvent: Sendable {
 
     public func query(_ query: ReadQuery) async throws -> CLIResponse {
       _ = try query.arguments()
-      return try await request(op: "get", query: query)
+      let response = try await request(op: "get", query: query)
+      try query.validate(response.data)
+      return response
     }
 
     public func subscribe(_ queries: [ReadQuery]) async throws {
