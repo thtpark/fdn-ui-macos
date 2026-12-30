@@ -1000,9 +1000,11 @@ public struct Mutation: Codable, Hashable, Sendable {
         throw CLIFailure.invalid("Public status must be one line, up to 160 Unicode characters.")
       }
     }
-    if [.taskChange, .projectChange, .noteSet, .mode, .assistanceRevoke, .agentPreferences]
-      .contains(kind)
-    {
+    if [
+      .taskChange, .projectChange, .noteSet, .mode, .assistanceRevoke, .sharingRevoke,
+      .agentPreferences,
+    ]
+    .contains(kind) {
       guard let reason = body["reason"]?.string,
         !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         reason.utf8.count <= 8192, !reason.contains("\0")

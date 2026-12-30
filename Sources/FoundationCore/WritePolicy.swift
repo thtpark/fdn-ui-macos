@@ -106,6 +106,16 @@ public enum HumanWritePolicy {
           throw denied("Sharing must use the exact current selected target resource.")
         }
       }
+      if mutation.kind == .sharingRevoke {
+        if let purpose = basis?["purpose"]?.string, purpose != "sharing" {
+          throw denied("Delegated viewing revocation applies only to sharing approvals.")
+        }
+        if basis?["active"]?.boolean == false {
+          throw CLIFailure(
+            code: "conflict",
+            message: "This delegated viewing approval is no longer active.")
+        }
+      }
     case .fileFinalize, .filePublish, .fileGrant, .fileDelete:
       guard basis?["owner_id"]?.string == actor.id else {
         throw denied("Only a file's owner may finalize, publish, grant or delete it.")
@@ -218,10 +228,13 @@ public enum HumanWritePolicy {
         && project?["id"]?.string == "project_adhoc"
         && basis?["created_by"]?.string == actor.id
         && basis?["assignee_id"]?.string == actor.id
-      let verifier = change == "verify" && project?.id == basis?["project_id"]?.string
+      let verifier =
+        change == "verify" && project?.id == basis?["project_id"]?.string
         && project?["archived"]?.boolean == false && basis?["assignee_id"]?.string != actor.id
         && project?["verifiers"]?.array?.contains(.string(actor.id)) == true
-      if basis?["project_id"]?.string == "project_adhoc" && !ownAdhoc && !projectAuthority && !verifier {
+      if basis?["project_id"]?.string == "project_adhoc" && !ownAdhoc && !projectAuthority
+        && !verifier
+      {
         throw denied("Only the Adhoc task's creator/assignee or project authority may change it.")
       }
       if ["assign", "provider", "approve", "verify", "recurrence", "recurrence-reconcile"]
