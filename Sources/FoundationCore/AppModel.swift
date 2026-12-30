@@ -84,6 +84,8 @@ public final class AppModel {
   #if os(macOS)
     public private(set) var updates: FoundationUpdates?
     public var showingFoundationUpdates = false
+    @ObservationIgnored var updatesFactory:
+      ((ConnectionSettings, IdentityBinding, Bool) -> FoundationUpdates)?
     public var mayUpdateFoundation: Bool {
       guard let updates else { return false }
       return founderAdministrationAvailable && !preview && !chatBusy && updates.canStart
@@ -104,7 +106,7 @@ public final class AppModel {
           throw CLIFailure.invalid("Reconnect as the manual Founder before updating.")
         }
         await updates.install(approved)
-        if updates.upToDate {
+        if updates.upToDate || (updates.isSecondaryFounderDevice && updates.remoteUpToDate) {
           await load(ReadQuery(.version), fresh: true)
           await load(ReadQuery(.status), fresh: true)
         }
@@ -529,8 +531,10 @@ public final class AppModel {
       connected = true
       availableCommands = Set(commands)
       #if os(macOS)
-        if newActor.founder && (suppliedClient == nil || preview) {
-          updates = FoundationUpdates(settings: settings, binding: newBinding, preview: preview)
+        if newActor.founder && (suppliedClient == nil || preview || updatesFactory != nil) {
+          updates =
+            updatesFactory?(settings, newBinding, preview)
+            ?? FoundationUpdates(settings: settings, binding: newBinding, preview: preview)
           updates?.resumeObservation()
         }
       #endif

@@ -164,7 +164,7 @@ struct FoundationUpdatesSheet: View {
         Link("Release notes", destination: releaseURL).font(.callout)
         Spacer()
         Button(updates.busy ? "Hide" : "Close") { dismiss() }.keyboardShortcut(.cancelAction)
-        if !updates.upToDate && !updates.busy {
+        if showsPrimaryAction {
           let offered = updates.snapshot
           Button(actionTitle) {
             Task {
@@ -195,10 +195,17 @@ struct FoundationUpdatesSheet: View {
     return "Installations"
   }
 
+  var showsPrimaryAction: Bool {
+    !updates.upToDate && !(updates.isSecondaryFounderDevice && updates.remoteUpToDate)
+      && !updates.busy
+  }
+
   var actionTitle: String {
     if updates.snapshot?.canRetryServerWait == true { return "Retry Update" }
     if updates.snapshot?.hasCapacityFailure == true { return "Recover Update" }
-    if updates.automaticWorkers, updates.snapshot?.server.needsUpdate == false {
+    if !updates.isSecondaryFounderDevice, updates.automaticWorkers,
+      updates.snapshot?.server.needsUpdate == false
+    {
       return "Finish on This Mac"
     }
     return updates.continuing ? "Continue Update" : "Update Foundation"
@@ -246,16 +253,24 @@ struct FoundationUpdatesSheet: View {
         ? "Foundation and Founder are up to date"
         : "Foundation, Founder and AI workers are up to date"
     }
-    if updates.automaticWorkers, updates.snapshot?.server.needsUpdate == false {
+    if updates.isSecondaryFounderDevice, updates.remoteUpToDate {
+      return updates.automaticWorkers
+        ? "Foundation server is up to date"
+        : "Foundation server and AI workers are up to date"
+    }
+    if !updates.isSecondaryFounderDevice, updates.automaticWorkers,
+      updates.snapshot?.server.needsUpdate == false
+    {
       return "Foundation is current. Finish on this Mac."
     }
     if updates.continuing { return "Ready to continue" }
     if let snapshot = updates.snapshot, snapshot.server.needsUpdate {
       return "Foundation \(snapshot.latestVersion) is available"
     }
-    return "Foundation and this Mac"
+    return updates.isSecondaryFounderDevice
+      ? "Foundation and secondary device" : "Foundation and this Mac"
   }
-  private var note: String? {
+  var note: String? {
     if updates.preview { return "Preview only. No installations will change." }
     if let failure = updates.failure { return failure }
     if serverStartDeadline != nil {
@@ -274,8 +289,9 @@ struct FoundationUpdatesSheet: View {
       updates.snapshot?.state == .running
     {
       if updates.monitoring {
-        return
-          "Foundation is managing the remote updates. Continue here afterward to check the Founder."
+        return updates.isSecondaryFounderDevice
+          ? "Foundation is managing the remote updates. Update the original Founder on its enrolled Mac."
+          : "Foundation is managing the remote updates. Continue here afterward to check the Founder."
       }
       if updates.remoteOnly {
         return "Foundation is managing the workers. You can close the app and check back later."
@@ -285,10 +301,24 @@ struct FoundationUpdatesSheet: View {
     }
     if updates.busy { return "Keep this Mac awake and connected. You can hide this window." }
     if updates.checking { return nil }
+    if updates.isSecondaryFounderDevice, updates.remoteUpToDate {
+      return updates.snapshot?.founder.needsUpdate == true
+        ? "Local Founder updates run only on the original enrolled Mac. Finish there, and update this device’s CLI separately."
+        : "Local Founder updates run only on the original enrolled Mac. Verify the original Founder installation there if needed."
+    }
     if model.actor?.mode != "manual" { return "Switch the Founder to manual mode to update." }
     if updates.upToDate { return nil }
     if model.chatBusy { return "Wait for your current chat to finish." }
     if !model.observingReady { return "Waiting for the Founder connection." }
+    if updates.isSecondaryFounderDevice {
+      if updates.automaticWorkers {
+        return updates.snapshot?.founder.needsUpdate == true
+          ? "Updates Foundation on the server. Finish updating the original Founder on its enrolled Mac, and update this device’s CLI separately."
+          : "Updates Foundation on the server. Finish updating the original Founder on its enrolled Mac."
+      }
+      return
+        "Updates Foundation and eligible AI workers remotely. Finish updating the original Founder on its enrolled Mac."
+    }
     if updates.automaticWorkers {
       if updates.snapshot?.founder.needsUpdate == true {
         return updates.snapshot?.server.needsUpdate == true
@@ -412,7 +442,7 @@ struct FoundationUpdatesSheet: View {
       index == 0
       ? "server.rack"
       : (index == 1
-        ? "person.crop.circle"
+        ? (updates.isSecondaryFounderDevice ? "laptopcomputer.and.iphone" : "person.crop.circle")
         : (target.platform.hasPrefix("darwin") ? "laptopcomputer" : "desktopcomputer"))
     return HStack(spacing: 12) {
       Image(systemName: symbol).font(.title3).frame(width: 22).foregroundStyle(.secondary)
@@ -443,14 +473,21 @@ struct FoundationUpdatesSheet: View {
     .frame(minHeight: 46).padding(.vertical, 1).accessibilityElement(children: .combine)
   }
 
-  private func installationName(_ target: FoundationUpdateTarget, index: Int) -> String {
+  func installationName(_ target: FoundationUpdateTarget, index: Int) -> String {
+    if index == 1, updates.isSecondaryFounderDevice {
+      return "Secondary Founder device"
+    }
     guard updates.automaticWorkers else { return target.name }
     return index == 0 ? "Foundation server" : "Founder on this Mac"
   }
 
-  private func presentation(_ row: FoundationUpdateTarget) -> (
+  func presentation(_ row: FoundationUpdateTarget) -> (
     label: String, icon: String, color: Color, spinning: Bool
   ) {
+    if updates.isSecondaryFounderDevice, row.id == updates.binding.agentID {
+      if !row.needsUpdate { return ("Current", "checkmark.circle.fill", .green, false) }
+      return ("Manual update", "info.circle", .secondary, false)
+    }
     switch row.phase {
     case "failed", "blocked", "denied", "declined", "deferred":
       return ("Needs attention", "exclamationmark.circle", .orange, false)

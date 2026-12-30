@@ -31,10 +31,30 @@
 
     let binding: IdentityBinding
     let settings: ConnectionSettings
+    private let helperExecutable: URL?
+    private let runner: any ProcessRunning
+    private let environment: [String: String]
+
+    init(
+      binding: IdentityBinding,
+      settings: ConnectionSettings,
+      executable: URL? = Self.executable,
+      runner: any ProcessRunning = NativeProcessRunner(),
+      environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+      self.binding = binding
+      self.settings = settings
+      self.helperExecutable = executable
+      self.runner = runner
+      self.environment = environment
+    }
 
     static var executable: URL? {
-      let file = Bundle.main.bundleURL.appendingPathComponent(
-        "Contents/Helpers/FoundationFounderUpdate")
+      validatedExecutable(
+        Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/FoundationFounderUpdate"))
+    }
+
+    static func validatedExecutable(_ file: URL) -> URL? {
       var info = stat()
       guard file.resolvingSymlinksInPath().path == file.path, lstat(file.path, &info) == 0,
         info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
@@ -44,23 +64,151 @@
       return file
     }
 
-    func run(
-      _ mode: Mode, approved: FoundationUpdateSnapshot,
-      onPhase: @escaping @MainActor @Sendable (String) -> Void
-    ) async throws -> Report {
-      guard let executable = Self.executable, !settings.configuration.isEmpty,
-        approved.founder.id == binding.agentID, approved.server.id == binding.instanceID,
+    private func verifyConnectedConfiguration(_ mode: Mode, approved: FoundationUpdateSnapshot)
+      async throws -> (executable: URL, configuration: String, home: String)
+    {
+      guard binding.isOriginalComputer else {
+        throw CLIFailure.prerequisite(
+          "Local Founder updates run only on the original enrolled Founder Mac.")
+      }
+      guard !binding.instanceID.isEmpty, !binding.agentID.isEmpty,
+        binding.instanceID != binding.agentID, binding.generation > 0
+      else {
+        throw CLIFailure.prerequisite(
+          "The connected Founder identity is incomplete. Reconnect and refresh versions.")
+      }
+      guard approved.server.id == binding.instanceID else {
+        throw CLIFailure.prerequisite(
+          "The selected update belongs to a different Foundation server. Reconnect and refresh versions."
+        )
+      }
+      guard approved.founder.id == binding.agentID else {
+        throw CLIFailure.prerequisite(
+          "The selected update belongs to a different Founder account. Reconnect and refresh versions."
+        )
+      }
+      guard approved.founder.generation == nil || approved.founder.generation == binding.generation
+      else {
+        throw CLIFailure.prerequisite(
+          "The Founder key generation changed. Reconnect and refresh versions.")
+      }
+      guard
         mode != .apply
           || (approved.server.version == approved.latestVersion
             && approved.server.commit == approved.latestCommit)
       else {
-        throw CLIFailure.invalid(
-          "Check the enrolled Founder installation and the signed Mac updater.")
+        throw CLIFailure.prerequisite(
+          "Verify the Foundation server update before updating the local Founder.")
       }
-      try settings.validate()
+      guard let candidate = helperExecutable, let executable = Self.validatedExecutable(candidate)
+      else {
+        throw CLIFailure.prerequisite(
+          "The signed Mac Founder updater is unavailable in this app build.")
+      }
+      let configuration: String
+      do {
+        configuration = try settings.resolvedWorkerConfiguration(environment: environment)
+      } catch let failure as CLIFailure {
+        let safe =
+          !failure.message.isEmpty && failure.message.count <= 220
+          && !failure.message.contains("/") && !failure.message.contains("\n")
+        throw CLIFailure.prerequisite(
+          safe
+            ? failure.message
+            : "Choose a valid absolute agent-cli executable and worker configuration in Connection."
+        )
+      }
+      try Self.validateWorkerConfigurationFile(at: configuration)
+      let resolvedSettings = ConnectionSettings(
+        executable: settings.executable, configuration: configuration)
+      let identity: JSONValue
+      let live: IdentityBinding
+      do {
+        let invocation = try Invocation(
+          settings: resolvedSettings, command: ["agent", "identity"], timeout: 15)
+        let output = try await runner.run(invocation, onLine: nil)
+        identity = try CLIResponse.decode(output.stdout, exitStatus: output.exitStatus).data
+        live = try IdentityBinding(identity)
+      } catch let failure as CLIFailure {
+        let safe =
+          !failure.message.isEmpty && failure.message.count <= 220
+          && !failure.message.contains("/") && !failure.message.contains("\n")
+        throw CLIFailure.prerequisite(
+          safe
+            ? failure.message
+            : "Could not verify the connected Founder configuration. Check Connection settings.")
+      }
+      guard identity["state"]?.string == "active" else {
+        throw CLIFailure.prerequisite(
+          "The local Founder identity is not active. Check the connection and try again.")
+      }
+      guard live.instanceID == binding.instanceID else {
+        throw CLIFailure.prerequisite(
+          "The resolved Founder configuration belongs to a different Foundation server.")
+      }
+      guard live.agentID == binding.agentID else {
+        throw CLIFailure.prerequisite(
+          "The resolved Founder configuration belongs to a different Founder account.")
+      }
+      guard live.isOriginalComputer, live.deviceID == binding.deviceID else {
+        throw CLIFailure.prerequisite(
+          "Local Founder updates run only on the original enrolled Founder Mac.")
+      }
+      guard live.generation == binding.generation else {
+        throw CLIFailure.prerequisite(
+          "The local Founder key generation changed. Reconnect and refresh versions.")
+      }
+      let home =
+        environment["HOME"].flatMap {
+          !$0.isEmpty && $0.hasPrefix("/") && !$0.contains("\0") ? $0 : nil
+        } ?? NSHomeDirectory()
+      return (executable, configuration, home)
+    }
+
+    private static func validateWorkerConfigurationFile(at path: String) throws {
+      let suffix = "/config/agent.json"
+      guard path.hasPrefix("/"), !path.contains("\0"),
+        ConnectionSettings.cleanAbsolutePath(path) == path,
+        path.hasSuffix(suffix)
+      else {
+        throw CLIFailure.prerequisite(
+          "The connected worker configuration is not an installed Founder agent configuration.")
+      }
+      let prefix = String(path.dropLast(suffix.count))
+      guard !prefix.isEmpty, prefix != "/" else {
+        throw CLIFailure.prerequisite(
+          "The connected worker configuration is not an installed Founder agent configuration.")
+      }
+      var info = stat()
+      if lstat(path, &info) != 0 {
+        if errno == ENOENT || errno == ENOTDIR {
+          throw CLIFailure.prerequisite(
+            "The connected Founder configuration file is missing. Check Connection settings.")
+        }
+        throw CLIFailure.prerequisite("The connected Founder configuration file could not be read.")
+      }
+      let url = URL(fileURLWithPath: path)
+      guard url.resolvingSymlinksInPath().path == path,
+        info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+        info.st_uid == geteuid() || info.st_uid == 0,
+        info.st_mode & 0o077 == 0,
+        info.st_size > 0, info.st_size <= 1_048_576
+      else {
+        throw CLIFailure.prerequisite(
+          "The connected Founder configuration must be an owner-only regular file.")
+      }
+    }
+
+    func run(
+      _ mode: Mode, approved: FoundationUpdateSnapshot,
+      onPhase: @escaping @MainActor @Sendable (String) -> Void
+    ) async throws -> Report {
+      let verified = try await verifyConnectedConfiguration(mode, approved: approved)
+      let executable = verified.executable
+      let home = verified.home
       let args =
         [
-          "--mode", mode.rawValue, "--config", settings.configuration,
+          "--mode", mode.rawValue, "--config", verified.configuration,
           "--instance", binding.instanceID, "--founder", binding.agentID,
           "--generation", String(binding.generation), "--from-version", approved.founder.version,
           "--from-commit", approved.founder.commit, "--version", approved.latestVersion,
@@ -70,12 +218,14 @@
       // or terminate a native installation in response to view cancellation.
       return try await Task.detached(priority: .userInitiated) {
         let pipe = Pipe()
+        _ = fcntl(pipe.fileHandleForReading.fileDescriptor, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
         let child = Process()
         child.executableURL = executable
         child.arguments = args
         child.environment = [
           "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
-          "HOME": NSHomeDirectory(), "USER": NSUserName(), "LOGNAME": NSUserName(),
+          "HOME": home, "USER": NSUserName(), "LOGNAME": NSUserName(),
           "TMPDIR": NSTemporaryDirectory(), "LC_ALL": "C",
         ]
         child.standardInput = FileHandle.nullDevice

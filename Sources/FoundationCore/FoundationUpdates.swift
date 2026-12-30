@@ -47,7 +47,7 @@
     public private(set) var serverPlatform = "linux-amd64"
     public let preview: Bool
     let settings: ConnectionSettings
-    let binding: IdentityBinding
+    public let binding: IdentityBinding
     private var source: any UpdateSource
     private let hosted: HostedFoundation?
     private let founder: (any FounderUpdating)?
@@ -60,7 +60,7 @@
         settings: settings, binding: binding, preview: preview,
         source: FoundationRollout(settings: settings, binding: binding),
         hosted: HostedFoundation(settings: settings, binding: binding),
-        founder: FounderInstallation.executable == nil
+        founder: preview || binding.isSecondaryDevice || FounderInstallation.executable == nil
           ? nil : FounderInstallation(binding: binding, settings: settings))
     }
 
@@ -79,19 +79,27 @@
       self.delay = delay
     }
 
+    public var isSecondaryFounderDevice: Bool {
+      !preview && binding.isSecondaryDevice
+    }
     public var needsLocalHelper: Bool {
-      !preview
+      !preview && !isSecondaryFounderDevice
         && (snapshot?.founder.needsUpdate == true || snapshot?.founder.phase == "verify-local")
         && founder == nil
     }
     public var canStart: Bool {
       guard !preview, !checking, !updating, !monitoring, failure == nil, !needsLocalHelper,
+        binding.generation > 0, !binding.instanceID.isEmpty, !binding.agentID.isEmpty,
+        binding.instanceID != binding.agentID,
         let s = snapshot, s.inventoryComplete, s.server.id == binding.instanceID,
-        s.founder.id == binding.agentID, s.state != .running
+        s.founder.id == binding.agentID,
+        s.founder.generation == nil || s.founder.generation == binding.generation,
+        s.state != .running
       else { return false }
       if s.state == .blocked {
         return s.founder.mode == "manual" && (s.mayRecover || s.canRetryServerWait)
       }
+      if isSecondaryFounderDevice { return s.canStart }
       return s.canStart
         || ((s.founder.needsUpdate || s.founder.phase == "verify-local")
           && matches(s.server, s) && s.founder.mode == "manual")
@@ -126,6 +134,10 @@
       }
     }
     public var remoteOnly: Bool {
+      if isSecondaryFounderDevice, snapshot?.state == .running {
+        return automaticWorkers
+          || (snapshot?.followServer == true && snapshot?.server.phase == "verified")
+      }
       if automaticWorkers, snapshot?.state == .running, snapshot?.founder.needsUpdate == false {
         return true
       }
@@ -139,7 +151,9 @@
     public var targets: [FoundationUpdateTarget] {
       guard let s = snapshot else { return [] }
       var local = s.founder
-      if let receipt = localReceipt, receipt.commit == s.latestCommit,
+      if isSecondaryFounderDevice {
+        if local.needsUpdate { local.phase = "manual-device" }
+      } else if let receipt = localReceipt, receipt.commit == s.latestCommit,
         receipt.version == s.latestVersion
       {
         local.version = s.latestVersion
@@ -157,9 +171,15 @@
     func authorizationFailed() {
       failure = "Couldn’t verify the manual Founder. Check the connection and try again."
     }
-    public var upToDate: Bool {
+    public var remoteUpToDate: Bool {
       guard let s = snapshot, s.inventoryComplete, !checking, !busy, failure == nil,
         s.state == .current || s.state == .completed
+      else { return false }
+      return ([s.server] + s.workers).allSatisfy { matches($0, s) }
+    }
+    public var upToDate: Bool {
+      guard !isSecondaryFounderDevice, let s = snapshot, s.inventoryComplete, !checking, !busy,
+        failure == nil, s.state == .current || s.state == .completed
       else { return false }
       return targets.allSatisfy { matches($0, s) }
     }
@@ -357,26 +377,28 @@
           present(value)
           return
         }
-        if approved.founder.needsUpdate {
-          stage = "Checking the local Founder…"
-          guard let founder else {
-            throw CLIFailure.invalid("The signed Founder updater is missing.")
+        if !isSecondaryFounderDevice {
+          if approved.founder.needsUpdate {
+            stage = "Checking the local Founder…"
+            guard let founder else {
+              throw CLIFailure.prerequisite("The signed Founder updater is missing.")
+            }
+            _ = try await founder.run(.precheck, approved: value) { [weak self] in
+              self?.localPhase = $0
+            }
+            localPhase = nil
+          } else if value.founder.phase == "verify-local" {
+            guard let founder else {
+              throw CLIFailure.prerequisite("The signed Founder updater is missing.")
+            }
+            stage = "Checking the previous Founder installation…"
+            let receipt = try await founder.run(.status, approved: value) { [weak self] in
+              self?.localPhase = $0
+            }
+            try receipt.validate(for: value, mode: .status)
+            localReceipt = receipt
+            localPhase = nil
           }
-          _ = try await founder.run(.precheck, approved: value) { [weak self] in
-            self?.localPhase = $0
-          }
-          localPhase = nil
-        } else if value.founder.phase == "verify-local" {
-          guard let founder else {
-            throw CLIFailure.invalid("The signed Founder updater is missing.")
-          }
-          stage = "Checking the previous Founder installation…"
-          let receipt = try await founder.run(.status, approved: value) { [weak self] in
-            self?.localPhase = $0
-          }
-          try receipt.validate(for: value, mode: .status)
-          localReceipt = receipt
-          localPhase = nil
         }
         var submitted = false
         var founderConfirmed = false
@@ -396,7 +418,8 @@
             value.server.phase == "verified"
             && (value.followServer == true
               || (value.automaticWorkers == true && value.state == .ready))
-          if matches(value.server, approved) && approved.founder.needsUpdate && localReceipt == nil
+          if !isSecondaryFounderDevice && matches(value.server, approved)
+            && approved.founder.needsUpdate && localReceipt == nil
             && failure == nil && (value.state != .running || delegated)
           {
             do {
@@ -454,7 +477,7 @@
               localPhase = "failed"
             }
           }
-          if delegated, let receipt = localReceipt, !founderConfirmed {
+          if !isSecondaryFounderDevice, delegated, let receipt = localReceipt, !founderConfirmed {
             try await source.confirmFounder(receipt)
             founderConfirmed = true
           }
@@ -470,9 +493,11 @@
           }
           guard failure == nil else { return }
           if value.state == .current || value.state == .completed {
-            guard
-              ([value.server, value.founder] + value.workers).allSatisfy({ matches($0, approved) })
-            else {
+            let verifiedTargets =
+              isSecondaryFounderDevice
+              ? ([value.server] + value.workers)
+              : ([value.server, value.founder] + value.workers)
+            guard verifiedTargets.allSatisfy({ matches($0, approved) }) else {
               throw CLIFailure.protocolError("One or more installations still need verification.")
             }
             break
@@ -501,6 +526,7 @@
     ) throws {
       guard fresh.inventoryComplete, fresh.server.id == binding.instanceID,
         fresh.founder.id == binding.agentID,
+        fresh.founder.generation == nil || fresh.founder.generation == binding.generation,
         fresh.latestVersion == approved.latestVersion, fresh.latestCommit == approved.latestCommit,
         fresh.server.platform == approved.server.platform,
         fresh.workers.count == approved.workers.count,

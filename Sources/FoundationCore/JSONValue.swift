@@ -117,6 +117,9 @@ public struct CLIFailure: Error, LocalizedError, Codable, Hashable, Sendable {
     .init(code: "incompatible", message: message)
   }
   public static func invalid(_ message: String) -> Self { .init(code: "invalid", message: message) }
+  public static func prerequisite(_ message: String) -> Self {
+    .init(code: "prerequisite", message: message)
+  }
 }
 
 public struct CLIResponse: Sendable {
@@ -195,6 +198,62 @@ public struct ConnectionSettings: Codable, Hashable, Sendable {
         "The configuration must be an absolute path, or empty for the CLI default.")
     }
   }
+
+  public func resolvedWorkerConfiguration(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) throws -> String {
+    try validate()
+    if !configuration.isEmpty { return configuration }
+    if let scoped = environment["FDN_WORKER_CONFIG"], !scoped.isEmpty {
+      guard scoped.hasPrefix("/"), !scoped.contains("\0"), !scoped.contains("\n"),
+        !scoped.contains("\r"), Self.cleanAbsolutePath(scoped) == scoped
+      else {
+        throw CLIFailure.prerequisite(
+          "The default CLI worker configuration is invalid. Choose an explicit configuration in Connection."
+        )
+      }
+      return scoped
+    }
+    guard let rawHome = environment["HOME"], rawHome.hasPrefix("/"), !rawHome.contains("\0"),
+      !rawHome.contains("\n"), !rawHome.contains("\r")
+    else {
+      throw CLIFailure.prerequisite(
+        "The default CLI worker configuration is unavailable. Choose an explicit configuration in Connection."
+      )
+    }
+    let home = Self.trimTrailingSlashes(rawHome)
+    guard !home.isEmpty, home != "/", Self.cleanAbsolutePath(home) == home else {
+      throw CLIFailure.prerequisite(
+        "The default CLI worker configuration is unavailable. Choose an explicit configuration in Connection."
+      )
+    }
+    return home + "/.foundation/config/agent.json"
+  }
+
+  static func cleanAbsolutePath(_ path: String) -> String {
+    guard path.hasPrefix("/") else { return path }
+    var stack: [Substring] = []
+    for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+      if part == "." { continue }
+      if part == ".." {
+        if !stack.isEmpty { stack.removeLast() }
+      } else {
+        stack.append(part)
+      }
+    }
+    return "/" + stack.joined(separator: "/")
+  }
+
+  private static func trimTrailingSlashes(_ path: String) -> String {
+    var end = path.endIndex
+    while end > path.startIndex {
+      let before = path.index(before: end)
+      guard path[before] == "/" else { break }
+      if before == path.startIndex { return "/" }
+      end = before
+    }
+    return String(path[..<end])
+  }
 }
 
 public struct IdentityBinding: Codable, Hashable, Sendable {
@@ -206,11 +265,20 @@ public struct IdentityBinding: Codable, Hashable, Sendable {
   public init(_ value: JSONValue) throws {
     instanceID = try value.requiredString("instance_id")
     agentID = try value.requiredString("agent_id")
-    deviceID = value["device_id"]?.string ?? agentID
+    let rawDevice = value["device_id"]?.string ?? ""
+    deviceID = rawDevice.isEmpty ? agentID : rawDevice
     generation = try value.requiredInteger("generation")
     guard generation > 0 else {
       throw CLIFailure.protocolError("The identity key generation must be positive.")
     }
+  }
+
+  public var isOriginalComputer: Bool {
+    !agentID.isEmpty && (deviceID.isEmpty || deviceID == agentID)
+  }
+
+  public var isSecondaryDevice: Bool {
+    !isOriginalComputer
   }
 }
 
