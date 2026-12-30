@@ -1498,6 +1498,7 @@ public final class AppModel {
                 let state = self.resource(base)
                 if base.kind == .modelOptions { state.value = nil }
                 state.failure = failure.localizedDescription
+                if state.readTask == nil { state.loading = false }
               } else {
                 self.observingReady = false
                 self.watchError = failure.localizedDescription
@@ -1517,6 +1518,13 @@ public final class AppModel {
             return
           }
           self.observingReady = false
+          for (cachedQuery, cachedState) in self.resources where cachedQuery.kind == .modelOptions {
+            cachedState.value = nil
+            if (error as? CLIFailure)?.code == "incompatible" || cachedState.failure == nil {
+              cachedState.failure = error.localizedDescription
+            }
+            if cachedState.readTask == nil { cachedState.loading = false }
+          }
           if (error as? CLIFailure)?.code == "permission-denied" {
             let stillAuthorized = await self.verifyIdentityStillActive(client: client, token: token)
             guard !Task.isCancelled, self.session == token, self.connected, self.visible else {
@@ -1590,10 +1598,19 @@ public final class AppModel {
     let query = ReadQuery(.modelOptions, id: agentID)
     _ = try query.arguments()
     let start = ProcessInfo.processInfo.systemUptime
-    let response = try await client.query(query)
-    try query.validate(response.data)
-    return try AuthenticatedModelOptions(
-      response.data, agentID: agentID, requestStartedUptime: start)
+    do {
+      let response = try await client.query(query)
+      try query.validate(response.data)
+      return try AuthenticatedModelOptions(
+        response.data, agentID: agentID, requestStartedUptime: start)
+    } catch {
+      if !(error is CancellationError), let state = resources[query] {
+        state.value = nil
+        state.failure = error.localizedDescription
+        if state.readTask == nil { state.loading = false }
+      }
+      throw error
+    }
   }
 
   public func openCreditUsage(agentID: String = "") {

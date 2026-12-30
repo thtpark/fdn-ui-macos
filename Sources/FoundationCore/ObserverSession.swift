@@ -209,8 +209,16 @@ public enum ObservationEvent: Sendable {
           if let fault {
             yield(.failure(query, fault))
           } else if let value = frame["data"] {
-            try query.validate(value)
-            yield(.snapshot(query, CLIResponse(data: value, operationID: nil, warnings: [])))
+            do {
+              try query.validate(value)
+              yield(.snapshot(query, CLIResponse(data: value, operationID: nil, warnings: [])))
+            } catch {
+              if [.identity, .status].contains(query.kind) { throw error }
+              yield(
+                .failure(
+                  query,
+                  (error as? CLIFailure) ?? .protocolError("Invalid observer snapshot payload.")))
+            }
           } else {
             throw CLIFailure.protocolError("Observer snapshot omitted data.")
           }
