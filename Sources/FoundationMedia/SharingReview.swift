@@ -2,9 +2,66 @@ import FoundationCore
 import SwiftUI
 
 public struct SharingReview: View {
+  public enum Section: Sendable { case live, access, viewer }
+
+  public enum ProtectionToggle: Equatable, Sendable {
+    case protectForCredentialEntry
+    case allowApprovedViewers
+
+    public var title: String {
+      switch self {
+      case .protectForCredentialEntry:
+        return "Protect for credential entry"
+      case .allowApprovedViewers:
+        return "Allow approved viewers after checking safety"
+      }
+    }
+
+    public var targetProtectedValue: Bool {
+      switch self {
+      case .protectForCredentialEntry:
+        return true
+      case .allowApprovedViewers:
+        return false
+      }
+    }
+  }
+
+  public struct Choice: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let isSelected: Bool
+    public let intrinsicProtected: Bool
+  }
+
+  public struct ResourceRowState: Equatable, Sendable {
+    public let isTerminal: Bool
+    public let mode: String
+    public let selectedID: String
+    public let subtitle: String
+    public let choices: [Choice]
+    public let showsViewButton: Bool
+    public let viewButtonEnabled: Bool
+    public let showsOptionsMenu: Bool
+    public let optionsMenuEnabled: Bool
+    public let protectionToggle: ProtectionToggle?
+    public let unavailableReason: String?
+  }
+
+  public struct Presentation: Equatable, Sendable {
+    public let available: Bool
+    public let showsResources: Bool
+    public let showsDelegateAccess: Bool
+    public let selectionProtected: Bool
+    public let selectedTerminalProtected: Bool
+    public let showsFounderOnlyShield: Bool
+    public let showsProtectPrompt: Bool
+    public let terminal: ResourceRowState
+    public let screen: ResourceRowState
+  }
+
   private let model: AppModel
   private let open: (String, String) -> Void
-  public enum Section { case live, access, viewer }
   private let section: Section
   private let target: String
   private let closeSession: ((JSONValue) -> Void)?
@@ -30,6 +87,37 @@ public struct SharingReview: View {
     let raw = selection["screen_id"]?.string ?? ""
     return raw.trimmingCharacters(in: .whitespacesAndNewlines)
   }
+  private var terminalChoices: [Choice] {
+    terminals.compactMap { item in
+      let rawID = (item.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !rawID.isEmpty else { return nil }
+      return Choice(
+        id: rawID,
+        label: item["name"]?.string ?? rawID,
+        isSelected: rawID == selectedTerminalID,
+        intrinsicProtected: item["protected"]?.boolean == true)
+    }
+  }
+  private var screenChoices: [Choice] {
+    screens.compactMap { item in
+      let rawID = (item.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !rawID.isEmpty else { return nil }
+      return Choice(
+        id: rawID,
+        label: item["name"]?.string ?? rawID,
+        isSelected: rawID == selectedScreenID,
+        intrinsicProtected: false)
+    }
+  }
+  private var activeScreenID: String {
+    screenChoices.first(where: \.isSelected)?.id ?? ""
+  }
+  private var selectionProtected: Bool {
+    selection["protected"]?.boolean == true
+  }
+  private var selectedTerminalProtected: Bool {
+    terminalChoices.first(where: \.isSelected)?.intrinsicProtected == true
+  }
   private var terminalBackendLabel: String {
     let raw = selection["terminal_backend"]?.string ?? ""
     return raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -46,13 +134,81 @@ public struct SharingReview: View {
     let reported = (selection["screen_status"]?.string ?? "").trimmingCharacters(
       in: .whitespacesAndNewlines)
     if !reported.isEmpty { return reported }
-    guard selectedScreenID.isEmpty, model.resource(sharingQuery).value != nil else { return nil }
+    guard activeScreenID.isEmpty, model.resource(sharingQuery).value != nil else { return nil }
     return
       "No verified screen is published by this agent. As the user owning that computer, enable a loopback VNC server (macOS System Settings → General → Sharing → Screen Sharing → VNC password on 127.0.0.1:5900, or Linux Xtigervnc) and add a verified screens entry in agent.json."
   }
   private var available: Bool {
     model.connected && model.actor?.founder == true && !model.preview
       && model.availableCommands.contains("share open")
+  }
+
+  public var presentation: Presentation {
+    let terminalChoices = terminalChoices
+    let screenChoices = screenChoices
+    let terminalID = selectedTerminalID
+    let screenID = activeScreenID
+    let hasScreens = !screenChoices.isEmpty
+    let globalProtected = selectionProtected
+    let terminalProtected = terminalChoices.first(where: \.isSelected)?.intrinsicProtected == true
+    let shieldVisible = globalProtected || terminalProtected
+    let isAvailable = available
+    let hasSharingFailure = model.resource(sharingQuery).failure != nil
+    let terminalName = terminalChoices.first(where: \.isSelected)?.label ?? terminalID
+    let terminalSubtitle: String
+    if terminalID.isEmpty {
+      terminalSubtitle = "No terminal selected"
+    } else if !terminalBackendLabel.isEmpty {
+      terminalSubtitle = "\(terminalName) · \(terminalBackendLabel)"
+    } else {
+      terminalSubtitle = terminalName
+    }
+    let screenName = screenChoices.first(where: \.isSelected)?.label ?? screenID
+    let screenSubtitle = screenID.isEmpty ? "No display selected" : screenName
+    let terminalToggle: ProtectionToggle?
+    if !isAvailable || terminalID.isEmpty || terminalProtected {
+      terminalToggle = nil
+    } else {
+      terminalToggle = globalProtected ? .allowApprovedViewers : .protectForCredentialEntry
+    }
+    let screenToggle: ProtectionToggle?
+    if !isAvailable || !hasScreens || screenID.isEmpty {
+      screenToggle = nil
+    } else {
+      screenToggle = globalProtected ? .allowApprovedViewers : .protectForCredentialEntry
+    }
+    return Presentation(
+      available: isAvailable,
+      showsResources: section != .access,
+      showsDelegateAccess: section != .live,
+      selectionProtected: globalProtected,
+      selectedTerminalProtected: terminalProtected,
+      showsFounderOnlyShield: shieldVisible,
+      showsProtectPrompt: !shieldVisible && isAvailable,
+      terminal: ResourceRowState(
+        isTerminal: true,
+        mode: "tmux",
+        selectedID: terminalID,
+        subtitle: terminalSubtitle,
+        choices: terminalChoices,
+        showsViewButton: section == .live && !terminalID.isEmpty,
+        viewButtonEnabled: isAvailable && !hasSharingFailure,
+        showsOptionsMenu: isAvailable,
+        optionsMenuEnabled: !model.writing && (!terminalID.isEmpty || !terminalChoices.isEmpty),
+        protectionToggle: terminalToggle,
+        unavailableReason: terminalUnavailableReason),
+      screen: ResourceRowState(
+        isTerminal: false,
+        mode: "vnc",
+        selectedID: screenID,
+        subtitle: screenSubtitle,
+        choices: screenChoices,
+        showsViewButton: hasScreens && section == .live && !screenID.isEmpty,
+        viewButtonEnabled: isAvailable && !hasSharingFailure,
+        showsOptionsMenu: hasScreens && isAvailable,
+        optionsMenuEnabled: hasScreens && !model.writing,
+        protectionToggle: screenToggle,
+        unavailableReason: screenUnavailableReason))
   }
 
   public init(
@@ -68,9 +224,10 @@ public struct SharingReview: View {
   }
 
   public var body: some View {
+    let state = presentation
     VStack(alignment: .leading, spacing: 14) {
       if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
-      if section != .access {
+      if state.showsResources {
         if let error = model.resource(sessionsQuery).failure {
           Text(error).foregroundStyle(.red)
         }
@@ -88,21 +245,24 @@ public struct SharingReview: View {
             ProgressView("Checking available resources…").controlSize(.small)
           }
         } else {
-          resourceRow(terminal: true)
+          resourceRow(state.terminal, selectionProtected: state.selectionProtected)
           Divider()
-          resourceRow(terminal: false)
-          if selection["protected"]?.boolean == true {
-            Label("Credential protection on · Founder only", systemImage: "lock.shield")
-          } else if available {
+          resourceRow(state.screen, selectionProtected: state.selectionProtected)
+          if state.showsFounderOnlyShield {
+            Label("Credential protection on · human Founder only", systemImage: "lock.shield")
+              .accessibilityIdentifier("sharing-protected-shield")
+          } else if state.showsProtectPrompt {
             Text("Protect the resource before entering credentials.")
               .font(.callout).foregroundStyle(.secondary)
+              .accessibilityIdentifier("sharing-protect-prompt")
           }
         }
       }
-      if section != .live { delegateAccess }
-      if !available {
+      if state.showsDelegateAccess { delegateAccess }
+      if !state.available {
         Text("Viewing requires a Founder connection with sharing support.")
           .font(.callout).foregroundStyle(.secondary)
+          .accessibilityIdentifier("sharing-founder-required")
       }
     }
     .task(id: target) {
@@ -120,58 +280,50 @@ public struct SharingReview: View {
     }
   }
 
-  private func resourceRow(terminal: Bool) -> some View {
-    let choices = terminal ? terminals : screens
-    let id = terminal ? selectedTerminalID : selectedScreenID
-    let mode = terminal ? "tmux" : "vnc"
-    let name = choices.first(where: { $0.id == id })?["name"]?.string ?? id
-    let reason = terminal ? terminalUnavailableReason : screenUnavailableReason
-    let protected = selection["protected"]?.boolean == true
+  private func resourceRow(_ row: ResourceRowState, selectionProtected: Bool) -> some View {
+    let terminal = row.isTerminal
     return VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 12) {
         Image(systemName: terminal ? "terminal" : "display")
           .font(.title2).foregroundStyle(.tint).frame(width: 32)
         VStack(alignment: .leading, spacing: 3) {
           Text(terminal ? "Terminal" : "Screen").fontWeight(.medium)
-          if id.isEmpty {
-            Text(terminal ? "No terminal selected" : "No display selected").foregroundStyle(
-              .secondary)
-          } else {
-            Text(
-              terminal && !terminalBackendLabel.isEmpty ? "\(name) · \(terminalBackendLabel)" : name
-            )
-            .lineLimit(2).foregroundStyle(.secondary)
-          }
+          Text(row.subtitle)
+            .lineLimit(row.selectedID.isEmpty ? nil : 2)
+            .foregroundStyle(.secondary)
         }
         Spacer(minLength: 4)
-        if section == .live && !id.isEmpty {
-          Button(terminal ? "View terminal" : "View screen") { open(target, mode) }
-            .disabled(!available || model.resource(sharingQuery).failure != nil)
+        if row.showsViewButton {
+          Button(terminal ? "View terminal" : "View screen") { open(target, row.mode) }
+            .disabled(!row.viewButtonEnabled)
+            .accessibilityIdentifier(terminal ? "sharing-view-terminal" : "sharing-view-screen")
         }
-        if available {
+        if row.showsOptionsMenu {
           Menu {
             Text(terminal ? "Select terminal" : "Select screen")
-            ForEach(choices, id: \.id) { item in
+            ForEach(row.choices) { item in
               Button {
-                if let selected = item.id {
-                  Task { await select(mode, selected, protect: protected) }
-                }
+                Task { await select(row.mode, item.id, protect: selectionProtected) }
               } label: {
-                let label = item["name"]?.string ?? item.id ?? "Unknown"
-                if item.id == id { Label(label, systemImage: "checkmark") } else { Text(label) }
+                if item.isSelected {
+                  Label(item.label, systemImage: "checkmark")
+                } else {
+                  Text(item.label)
+                }
               }
             }
-            if !id.isEmpty {
+            if let toggle = row.protectionToggle {
               Divider()
-              Button(
-                protected
-                  ? "Allow approved viewers after checking safety" : "Protect for credential entry"
-              ) {
-                Task { await select(mode, id, protect: !protected) }
+              Button(toggle.title) {
+                Task {
+                  await select(row.mode, row.selectedID, protect: toggle.targetProtectedValue)
+                }
               }
+              .accessibilityIdentifier(
+                terminal ? "sharing-terminal-protect-toggle" : "sharing-screen-protect-toggle")
             }
           } label: {
-            if id.isEmpty {
+            if row.selectedID.isEmpty {
               Text(terminal ? "Choose terminal…" : "Choose screen…")
             } else {
               Image(systemName: "ellipsis.circle")
@@ -179,10 +331,13 @@ public struct SharingReview: View {
           }
           .menuStyle(.borderlessButton).fixedSize()
           .accessibilityLabel(terminal ? "Terminal options" : "Screen options")
-          .disabled(model.writing || (id.isEmpty && choices.isEmpty))
+          .accessibilityIdentifier(
+            terminal ? "sharing-terminal-options" : "sharing-screen-options"
+          )
+          .disabled(!row.optionsMenuEnabled)
         }
       }
-      if let reason {
+      if let reason = row.unavailableReason {
         DisclosureGroup(terminal ? "Terminal availability" : "Screen availability") {
           Text(reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }.font(.caption)
@@ -271,6 +426,7 @@ public struct SharingReview: View {
   }
 
   private func select(_ mode: String, _ id: String, protect: Bool) async {
+    failure = nil
     do {
       _ = try await model.perform(
         Mutation(
@@ -279,6 +435,7 @@ public struct SharingReview: View {
             "mode": .string(mode), "resource_id": .string(id), "protected": .bool(protect),
             "reason": .string("Founder selected the resource to inspect"),
           ]), revision: selection["revision"]?.integer))
+      await model.load(sharingQuery, fresh: true)
     } catch { failure = error.localizedDescription }
   }
   private func input(_ session: JSONValue, release: Bool) async {

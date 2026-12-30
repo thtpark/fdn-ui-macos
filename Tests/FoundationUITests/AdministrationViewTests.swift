@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import FoundationCore
+import FoundationMedia
 import SwiftUI
 import Vision
 import XCTest
@@ -502,6 +503,371 @@ final class AdministrationViewTests: XCTestCase {
     window.contentView = nil
     await model.shutdown()
   }
+
+  func testSharingReviewProtectionFlagsTerminalSwitchingHeadlessScreensAndDelegateDenial()
+    async throws
+  {
+    let headlessID = "agent_11111111111111111111111111111111"
+    let displayID = "agent_22222222222222222222222222222222"
+    let delegateID = PreviewIDs.ember
+
+    let terminals: [JSONValue] = [
+      .object([
+        "id": .string("execution"),
+        "name": .string("Execution mirror"),
+        "generation": .string("terminal_gen_exec"),
+        "kind": .string("execution"),
+        "can_input": .bool(false),
+        "protected": .bool(false),
+      ]),
+      .object([
+        "id": .string("shell"),
+        "name": .string("Managed shell"),
+        "generation": .string("terminal_gen_shell"),
+        "kind": .string("shell"),
+        "can_input": .bool(true),
+        "protected": .bool(false),
+      ]),
+      .object([
+        "id": .string("cred-shell"),
+        "name": .string("Credential shell"),
+        "generation": .string("terminal_gen_cred"),
+        "kind": .string("shell"),
+        "can_input": .bool(true),
+        "protected": .bool(true),
+      ]),
+    ]
+
+    let founderCLI = SyntheticSharingReviewCLI(
+      founder: true,
+      headlessID: headlessID,
+      displayID: displayID,
+      delegateID: delegateID,
+      terminals: terminals)
+    let founderModel = AppModel(
+      settings: .init(executable: "/synthetic-sharing-fixture"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("sharing-founder")),
+      client: founderCLI)
+    founderModel.setVisible(true)
+    await founderModel.connect()
+    await founderModel.load(ReadQuery(.agents))
+    await founderModel.load(ReadQuery(.grants))
+    await founderModel.load(ReadQuery(.sharing, id: headlessID))
+    await founderModel.load(ReadQuery(.sharingSessions, id: headlessID))
+    await founderModel.load(ReadQuery(.sharing, id: displayID))
+    await founderModel.load(ReadQuery(.sharingSessions, id: displayID))
+
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 760, height: 680),
+      styleMask: [.titled], backing: .buffered, defer: false)
+
+    func accessibilityElements(in root: Any) -> [any NSAccessibilityElementProtocol] {
+      var found: [any NSAccessibilityElementProtocol] = []
+      let children: [Any]
+      if let view = root as? NSView {
+        children = (view.accessibilityChildren() ?? []) + view.subviews
+      } else if let obj = root as? NSObject {
+        children =
+          (obj.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren))
+            ? (obj as? any NSAccessibilityProtocol)?.accessibilityChildren() : nil) ?? []
+      } else {
+        children = []
+      }
+      for child in children {
+        if let element = child as? any NSAccessibilityElementProtocol {
+          found.append(element)
+        }
+        found.append(contentsOf: accessibilityElements(in: child))
+      }
+      return found
+    }
+
+    func saveSharingEvidence(_ view: NSView, name: String) throws {
+      guard
+        let dir = ProcessInfo.processInfo.environment["FOUNDATION_SHARING_EVIDENCE_DIR"],
+        !dir.isEmpty
+      else { return }
+      let folder = URL(fileURLWithPath: dir, isDirectory: true)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let bitmap = try captureRetinaBitmap(view)
+      let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+      try png.write(to: folder.appendingPathComponent("\(name).png"), options: .atomic)
+    }
+
+    func renderSharing(
+      model: AppModel, target: String, section: SharingReview.Section = .live,
+      evidenceName: String? = nil,
+      onOpen: @escaping (String, String) -> Void = { _, _ in }
+    ) async throws -> (review: SharingReview, text: String) {
+      let review = SharingReview(model: model, target: target, section: section, open: onOpen)
+      let view = host(ScrollView { review.padding(24) }, in: window)
+      view.frame = NSRect(x: 0, y: 0, width: 760, height: 680)
+      view.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(180))
+      view.layoutSubtreeIfNeeded()
+      if let evidenceName {
+        try saveSharingEvidence(view, name: evidenceName)
+      }
+      return (review, try renderedText(view))
+    }
+
+    func selectTerminal(
+      on target: String, terminalID: String, protect: Bool, model: AppModel
+    ) async throws {
+      let currentRev = model.resource(ReadQuery(.sharing, id: target)).value?["revision"]?.integer
+      _ = try await model.perform(
+        Mutation(
+          .sharingSelect,
+          target: target,
+          body: .object([
+            "mode": .string("tmux"),
+            "resource_id": .string(terminalID),
+            "protected": .bool(protect),
+            "reason": .string("Synthetic terminal selection check"),
+          ]),
+          revision: currentRev))
+      await model.load(ReadQuery(.sharing, id: target), fresh: true)
+    }
+
+    // 1. Neither protection flag on headless target (global=false, intrinsic=false on "execution"):
+    //    ordinary terminal controls active, headless screen actions hidden, protect prompt visible.
+    var openedPair: (String, String)?
+    let step1 = try await renderSharing(
+      model: founderModel, target: headlessID,
+      evidenceName: "macos-sharing-unprotected-headless"
+    ) { target, mode in
+      openedPair = (target, mode)
+    }
+    let p1 = step1.review.presentation
+    XCTAssertTrue(p1.available)
+    XCTAssertFalse(p1.selectionProtected)
+    XCTAssertFalse(p1.selectedTerminalProtected)
+    XCTAssertFalse(p1.showsFounderOnlyShield)
+    XCTAssertTrue(p1.showsProtectPrompt)
+    XCTAssertEqual(p1.terminal.selectedID, "execution")
+    XCTAssertEqual(p1.terminal.choices.map(\.id), ["execution", "shell", "cred-shell"])
+    XCTAssertTrue(p1.terminal.showsViewButton)
+    XCTAssertTrue(p1.terminal.viewButtonEnabled)
+    XCTAssertTrue(p1.terminal.showsOptionsMenu)
+    XCTAssertTrue(p1.terminal.optionsMenuEnabled)
+    XCTAssertEqual(p1.terminal.protectionToggle, .protectForCredentialEntry)
+    XCTAssertTrue(p1.screen.choices.isEmpty)
+    XCTAssertEqual(p1.screen.selectedID, "")
+    XCTAssertFalse(p1.screen.showsViewButton)
+    XCTAssertFalse(p1.screen.showsOptionsMenu)
+    XCTAssertFalse(p1.screen.optionsMenuEnabled)
+    XCTAssertNil(p1.screen.protectionToggle)
+    XCTAssertNotNil(p1.screen.unavailableReason)
+    let text1 = step1.text.lowercased()
+    XCTAssertTrue(text1.contains("execution mirror"), text1)
+    XCTAssertTrue(text1.contains("view terminal"), text1)
+    XCTAssertTrue(text1.contains("protect the resource before entering credentials"), text1)
+    XCTAssertFalse(text1.contains("human founder only"), text1)
+    XCTAssertFalse(text1.contains("view screen"), text1)
+    XCTAssertFalse(text1.contains("choose screen"), text1)
+    XCTAssertNil(openedPair)
+
+    // 2. Intrinsic terminal protection ONLY (global=false, switch to "cred-shell" intrinsic=true):
+    //    shows human Founder-only shield and never offers selection-based protection removal.
+    try await selectTerminal(
+      on: headlessID, terminalID: "cred-shell", protect: false, model: founderModel)
+    let step2 = try await renderSharing(
+      model: founderModel, target: headlessID,
+      evidenceName: "macos-sharing-intrinsic-protected-headless")
+    let p2 = step2.review.presentation
+    XCTAssertFalse(p2.selectionProtected)
+    XCTAssertTrue(p2.selectedTerminalProtected)
+    XCTAssertTrue(p2.showsFounderOnlyShield)
+    XCTAssertFalse(p2.showsProtectPrompt)
+    XCTAssertEqual(p2.terminal.selectedID, "cred-shell")
+    XCTAssertNil(
+      p2.terminal.protectionToggle,
+      "Intrinsic terminal protection must never offer selection-based unprotect or redundant protect"
+    )
+    XCTAssertFalse(p2.screen.showsViewButton)
+    XCTAssertFalse(p2.screen.showsOptionsMenu)
+    XCTAssertNil(p2.screen.protectionToggle)
+    let text2 = step2.text.lowercased()
+    XCTAssertTrue(text2.contains("credential shell"), text2)
+    XCTAssertTrue(
+      text2.contains("credential protection on") && text2.contains("human founder only"), text2)
+    XCTAssertFalse(text2.contains("protect the resource before entering credentials"), text2)
+    XCTAssertFalse(text2.contains("view screen"), text2)
+    XCTAssertFalse(text2.contains("choose screen"), text2)
+
+    // 3. Switch from intrinsically protected "cred-shell" to ordinary "shell" with global=false:
+    //    shield clears and ordinary protect option returns.
+    try await selectTerminal(
+      on: headlessID, terminalID: "shell", protect: false, model: founderModel)
+    let step3 = try await renderSharing(model: founderModel, target: headlessID)
+    let p3 = step3.review.presentation
+    XCTAssertFalse(p3.selectionProtected)
+    XCTAssertFalse(p3.selectedTerminalProtected)
+    XCTAssertFalse(p3.showsFounderOnlyShield)
+    XCTAssertTrue(p3.showsProtectPrompt)
+    XCTAssertEqual(p3.terminal.selectedID, "shell")
+    XCTAssertEqual(p3.terminal.protectionToggle, .protectForCredentialEntry)
+
+    // 4. Global selection protection ONLY (global=true, "shell" intrinsic=false):
+    //    shows human Founder-only shield, offers Allow approved viewers on ordinary terminal,
+    //    and still hides all screen actions on headless target (even with stale screen_id).
+    await founderCLI.injectStaleScreenIDOnHeadless("stale-headless-display")
+    try await selectTerminal(
+      on: headlessID, terminalID: "shell", protect: true, model: founderModel)
+    let step4 = try await renderSharing(
+      model: founderModel, target: headlessID,
+      evidenceName: "macos-sharing-global-protected-headless")
+    let p4 = step4.review.presentation
+    XCTAssertTrue(p4.selectionProtected)
+    XCTAssertFalse(p4.selectedTerminalProtected)
+    XCTAssertTrue(p4.showsFounderOnlyShield)
+    XCTAssertFalse(p4.showsProtectPrompt)
+    XCTAssertEqual(p4.terminal.protectionToggle, .allowApprovedViewers)
+    XCTAssertEqual(p4.screen.selectedID, "")
+    XCTAssertFalse(p4.screen.showsViewButton)
+    XCTAssertFalse(p4.screen.showsOptionsMenu)
+    XCTAssertNil(p4.screen.protectionToggle)
+    let text4 = step4.text.lowercased()
+    XCTAssertTrue(text4.contains("managed shell"), text4)
+    XCTAssertTrue(text4.contains("human founder only"), text4)
+    XCTAssertFalse(text4.contains("view screen"), text4)
+    XCTAssertFalse(text4.contains("choose screen"), text4)
+
+    // 5. BOTH protection flags TOGETHER (global=true AND switch to "cred-shell" intrinsic=true):
+    //    shows human Founder-only shield and still omits terminal protection removal toggle.
+    try await selectTerminal(
+      on: headlessID, terminalID: "cred-shell", protect: true, model: founderModel)
+    let step5 = try await renderSharing(
+      model: founderModel, target: headlessID,
+      evidenceName: "macos-sharing-both-protected-headless")
+    let p5 = step5.review.presentation
+    XCTAssertTrue(p5.selectionProtected)
+    XCTAssertTrue(p5.selectedTerminalProtected)
+    XCTAssertTrue(p5.showsFounderOnlyShield)
+    XCTAssertFalse(p5.showsProtectPrompt)
+    XCTAssertNil(
+      p5.terminal.protectionToggle,
+      "Even when global protection is also enabled, intrinsic terminal protection cannot be removed via selection change"
+    )
+    let text5 = step5.text.lowercased()
+    XCTAssertTrue(text5.contains("credential shell") && text5.contains("human founder only"), text5)
+
+    // 6. Switch back from "cred-shell" to ordinary "shell" while global=true, then clear global protection.
+    try await selectTerminal(
+      on: headlessID, terminalID: "shell", protect: p5.selectionProtected, model: founderModel)
+    let step6a = try await renderSharing(model: founderModel, target: headlessID)
+    XCTAssertTrue(step6a.review.presentation.selectionProtected)
+    XCTAssertFalse(step6a.review.presentation.selectedTerminalProtected)
+    XCTAssertTrue(step6a.review.presentation.showsFounderOnlyShield)
+    XCTAssertEqual(step6a.review.presentation.terminal.protectionToggle, .allowApprovedViewers)
+
+    try await selectTerminal(
+      on: headlessID, terminalID: "shell", protect: false, model: founderModel)
+    let step6b = try await renderSharing(model: founderModel, target: headlessID)
+    XCTAssertFalse(step6b.review.presentation.showsFounderOnlyShield)
+    XCTAssertEqual(
+      step6b.review.presentation.terminal.protectionToggle, .protectForCredentialEntry)
+
+    // 7. Display-equipped target preserves screen viewing & options alongside terminal protection.
+    try await selectTerminal(
+      on: displayID, terminalID: "cred-shell", protect: false, model: founderModel)
+    let step7 = try await renderSharing(
+      model: founderModel, target: displayID,
+      evidenceName: "macos-sharing-display-target")
+    let p7 = step7.review.presentation
+    XCTAssertTrue(p7.showsFounderOnlyShield)
+    XCTAssertNil(p7.terminal.protectionToggle)
+    XCTAssertEqual(p7.screen.selectedID, "display-main")
+    XCTAssertTrue(p7.screen.showsViewButton)
+    XCTAssertTrue(p7.screen.viewButtonEnabled)
+    XCTAssertTrue(p7.screen.showsOptionsMenu)
+    XCTAssertTrue(p7.screen.optionsMenuEnabled)
+    XCTAssertEqual(p7.screen.protectionToggle, .protectForCredentialEntry)
+    let text7 = step7.text.lowercased()
+    XCTAssertTrue(text7.contains("view terminal") && text7.contains("view screen"), text7)
+    XCTAssertTrue(text7.contains("studio display"), text7)
+
+    // 8. Non-Founder delegate denial with synthetic metadata only:
+    //    hides selection menus, disables open/session/approval actions, shows Founder-only shield
+    //    and Founder-connection requirement, and rejects all sharing writes in HumanWritePolicy.
+    let delegateCLI = SyntheticSharingReviewCLI(
+      founder: false,
+      headlessID: headlessID,
+      displayID: displayID,
+      delegateID: delegateID,
+      terminals: terminals,
+      initialTerminalID: "cred-shell")
+    let delegateModel = AppModel(
+      settings: .init(executable: "/synthetic-sharing-delegate"),
+      privateStore: PrivateStore(root: directory.appendingPathComponent("sharing-delegate")),
+      client: delegateCLI)
+    delegateModel.setVisible(true)
+    await delegateModel.connect()
+    await delegateModel.load(ReadQuery(.agents))
+    await delegateModel.load(ReadQuery(.grants))
+    await delegateModel.load(ReadQuery(.sharing, id: headlessID))
+    await delegateModel.load(ReadQuery(.sharingSessions, id: headlessID))
+
+    let step8 = try await renderSharing(
+      model: delegateModel, target: headlessID, section: .viewer,
+      evidenceName: "macos-sharing-delegate-denied")
+    let p8 = step8.review.presentation
+    XCTAssertFalse(p8.available)
+    XCTAssertTrue(p8.selectedTerminalProtected)
+    XCTAssertTrue(p8.showsFounderOnlyShield)
+    XCTAssertFalse(p8.showsProtectPrompt)
+    XCTAssertFalse(p8.terminal.showsOptionsMenu)
+    XCTAssertFalse(p8.terminal.viewButtonEnabled)
+    XCTAssertNil(p8.terminal.protectionToggle)
+    XCTAssertFalse(p8.screen.showsViewButton)
+    XCTAssertFalse(p8.screen.showsOptionsMenu)
+    XCTAssertNil(p8.screen.protectionToggle)
+    let text8 = step8.text.lowercased()
+    XCTAssertTrue(text8.contains("human founder only"), text8)
+    XCTAssertTrue(
+      text8.contains("viewing requires a founder connection with sharing support"), text8)
+
+    for deniedMutation in [
+      Mutation(
+        .sharingSelect, target: headlessID,
+        body: .object([
+          "mode": .string("tmux"), "resource_id": .string("shell"),
+          "protected": .bool(false), "reason": .string("Delegate selection attempt"),
+        ]), revision: 1),
+      Mutation(.sharingOpen, target: headlessID, body: .object(["mode": .string("tmux")])),
+      Mutation(.sharingInput, target: "session_synthetic_1", revision: 1),
+      Mutation(.sharingReleaseInput, target: "session_synthetic_1", revision: 1),
+      Mutation(
+        .sharingApprove,
+        body: .object([
+          "requester_id": .string(delegateID), "target_id": .string(headlessID),
+          "mode": .string("both"), "duration_seconds": .integer(3600),
+          "reason": .string("Delegate self-approve attempt"),
+        ])),
+      Mutation(
+        .sharingRevoke, target: "grant_synthetic_1",
+        body: .object(["reason": .string("Delegate revoke attempt")]), revision: 1),
+    ] {
+      do {
+        if deniedMutation.requiresProtectedTerminal {
+          _ = try await delegateModel.perform(deniedMutation, notifyOnSuccess: false) { _ in
+            XCTFail("Protected terminal execution must never run for denied delegate")
+            return CLIResponse(data: .null, operationID: nil, warnings: [])
+          }
+        } else {
+          _ = try await delegateModel.perform(deniedMutation)
+        }
+        XCTFail("Expected delegate denial for \(deniedMutation.kind)")
+      } catch let error as CLIFailure {
+        XCTAssertEqual(error.code, "permission-denied", "\(deniedMutation.kind): \(error)")
+        XCTAssertTrue(error.message.contains("Only Founder may operate sharing controls"))
+      }
+    }
+
+    window.contentView = nil
+    await delegateModel.shutdown()
+    await founderModel.shutdown()
+  }
 }
 
 private actor UIModelOptionsFixtureCLI: AgentCLI {
@@ -519,13 +885,222 @@ private actor UIModelOptionsFixtureCLI: AgentCLI {
     try await preview.mutate(mutation, operationID: operationID)
   }
   func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
-    await preview.watch(since: since)
+    AsyncThrowingStream { _ in }
   }
   func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
-    await preview.observations()
+    AsyncThrowingStream { _ in }
   }
-  func setSubscriptions(_ queries: [ReadQuery]) async throws {
-    try await preview.setSubscriptions(queries)
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {}
+  func close() async { await preview.close() }
+}
+
+private actor SyntheticSharingReviewCLI: AgentCLI {
+  private let preview: PreviewCLI
+  private let headlessID: String
+  private let displayID: String
+  private let delegateID: String
+  private var sharingByAgent: [String: JSONValue]
+  private let agentsList: JSONValue
+  private let grantsList: JSONValue
+  private let sessionsList: JSONValue
+
+  init(
+    founder: Bool,
+    headlessID: String,
+    displayID: String,
+    delegateID: String,
+    terminals: [JSONValue],
+    initialTerminalID: String = "execution"
+  ) {
+    self.preview = PreviewCLI(founder: founder)
+    self.headlessID = headlessID
+    self.displayID = displayID
+    self.delegateID = delegateID
+    let now: Int64 = 1_798_600_000
+    self.sharingByAgent = [
+      headlessID: .object([
+        "agent_id": .string(headlessID),
+        "terminals": .array(terminals),
+        "terminal_id": .string(initialTerminalID),
+        "screen_id": .string(""),
+        "terminal_backend": .string("pty"),
+        "screen_status": .string("Headless synthetic target has no configured VNC display."),
+        "protected": .bool(false),
+        "follow_execution": .bool(initialTerminalID == "execution"),
+        "revision": .integer(1),
+        "selection_revision": .integer(1),
+        "server_observed_at": .integer(now),
+      ]),
+      displayID: .object([
+        "agent_id": .string(displayID),
+        "terminals": .array(terminals),
+        "terminal_id": .string(initialTerminalID),
+        "screen_id": .string("display-main"),
+        "terminal_backend": .string("pty"),
+        "protected": .bool(false),
+        "follow_execution": .bool(initialTerminalID == "execution"),
+        "revision": .integer(1),
+        "selection_revision": .integer(1),
+        "server_observed_at": .integer(now),
+      ]),
+    ]
+    self.agentsList = .array([
+      .object([
+        "id": .string(PreviewIDs.mira),
+        "name": .string("Founder"),
+        "founder": .bool(true),
+        "active": .bool(true),
+        "mode": .string("ai"),
+        "revision": .integer(1),
+        "screens": .array([]),
+      ]),
+      .object([
+        "id": .string(delegateID),
+        "name": .string("Ember"),
+        "founder": .bool(false),
+        "active": .bool(true),
+        "mode": .string("ai"),
+        "revision": .integer(1),
+        "screens": .array([]),
+      ]),
+      .object([
+        "id": .string(headlessID),
+        "name": .string("HeadlessWorker"),
+        "founder": .bool(false),
+        "active": .bool(true),
+        "mode": .string("ai"),
+        "revision": .integer(1),
+        "screens": .array([]),
+      ]),
+      .object([
+        "id": .string(displayID),
+        "name": .string("DisplayWorker"),
+        "founder": .bool(false),
+        "active": .bool(true),
+        "mode": .string("ai"),
+        "revision": .integer(1),
+        "screens": .array([
+          .object([
+            "id": .string("display-main"),
+            "name": .string("Studio Display"),
+            "scope": .string("screen"),
+            "width": .integer(1470),
+            "height": .integer(956),
+            "primary": .bool(true),
+          ])
+        ]),
+      ]),
+    ])
+    self.grantsList = .object([
+      "items": .array([
+        .object([
+          "id": .string("grant_synthetic_1"),
+          "purpose": .string("sharing"),
+          "requester_id": .string(delegateID),
+          "target_id": .string(headlessID),
+          "mode": .string("both"),
+          "active": .bool(true),
+          "expires_at": .integer(now + 14_400),
+          "revision": .integer(1),
+        ])
+      ])
+    ])
+    self.sessionsList = .array([
+      .object([
+        "id": .string("session_synthetic_1"),
+        "purpose": .string("sharing"),
+        "requester_id": .string(PreviewIDs.mira),
+        "target_id": .string(headlessID),
+        "mode": .string("tmux"),
+        "state": .string("active"),
+        "input_granted": .bool(false),
+        "expires_at": .integer(0),
+        "revision": .integer(1),
+      ])
+    ])
   }
+
+  func injectStaleScreenIDOnHeadless(_ staleID: String) {
+    guard var record = sharingByAgent[headlessID]?.object else { return }
+    record["screen_id"] = .string(staleID)
+    sharingByAgent[headlessID] = .object(record)
+  }
+
+  func query(_ query: ReadQuery) async throws -> CLIResponse {
+    switch query.kind {
+    case .agents:
+      return CLIResponse(data: agentsList, operationID: nil, warnings: [])
+    case .agent:
+      if let found = agentsList.array?.first(where: { $0.id == query.id }) {
+        return CLIResponse(data: found, operationID: nil, warnings: [])
+      }
+    case .sharing:
+      if let state = sharingByAgent[query.id] {
+        return CLIResponse(data: state, operationID: nil, warnings: [])
+      }
+    case .sharingSessions:
+      return CLIResponse(
+        data: query.id == headlessID ? sessionsList : .array([]),
+        operationID: nil, warnings: [])
+    case .grants:
+      return CLIResponse(data: grantsList, operationID: nil, warnings: [])
+    case .grant:
+      if let item = grantsList["items"]?.array?.first(where: { $0.id == query.id }) {
+        return CLIResponse(data: item, operationID: nil, warnings: [])
+      }
+    case .session:
+      if let item = sessionsList.array?.first(where: { $0.id == query.id }) {
+        return CLIResponse(data: item, operationID: nil, warnings: [])
+      }
+    case .help:
+      let response = try await preview.query(query)
+      var help = response.data.object ?? [:]
+      var commands = help["commands"]?.array ?? []
+      commands += [
+        "share open", "share status", "share select", "share approve", "share revoke",
+        "share input", "share release-input", "share show", "share sessions",
+      ].map(JSONValue.string)
+      help["commands"] = .array(commands)
+      return CLIResponse(data: .object(help), operationID: nil, warnings: [])
+    default:
+      break
+    }
+    return try await preview.query(query)
+  }
+
+  func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    guard mutation.kind == .sharingSelect else {
+      throw CLIFailure.invalid("SyntheticSharingReviewCLI only mutates sharingSelect.")
+    }
+    guard var record = sharingByAgent[mutation.target]?.object else {
+      throw CLIFailure(code: "not-found", message: "Unknown synthetic sharing target.")
+    }
+    let mode = mutation.body["mode"]?.string ?? ""
+    let resourceID = mutation.body["resource_id"]?.string ?? ""
+    if mode == "tmux" {
+      record["terminal_id"] = .string(resourceID)
+      record["follow_execution"] = .bool(resourceID == "execution")
+    } else if mode == "vnc" {
+      record["screen_id"] = .string(resourceID)
+    }
+    if let prot = mutation.body["protected"]?.boolean {
+      record["protected"] = .bool(prot)
+    }
+    let nextRev = (record["revision"]?.integer ?? 1) + 1
+    let nextSelRev = (record["selection_revision"]?.integer ?? 1) + 1
+    record["revision"] = .integer(nextRev)
+    record["selection_revision"] = .integer(nextSelRev)
+    let updated = JSONValue.object(record)
+    sharingByAgent[mutation.target] = updated
+    return CLIResponse(data: updated, operationID: operationID, warnings: [])
+  }
+
+  func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+    AsyncThrowingStream { _ in }
+  }
+  func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+    AsyncThrowingStream { _ in }
+  }
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {}
   func close() async { await preview.close() }
 }
