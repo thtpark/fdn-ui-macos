@@ -1,5 +1,10 @@
 # Unreleased
 
+## Foundation for macOS 0.4.43 (development)
+
+- Show blocking questions on paused tasks. **Answer & Resume** links each answer to the exact question and shows when agent review is pending.
+- Hide unavailable status choices. Refresh a status change when only discussion metadata advanced, and show what changed when a task needs review. Keep drafts and never automatically resend a dispatched change.
+
 ## Foundation for macOS 0.4.42 (development)
 
 - Finish reading the local installer receipt when the installer exits, even if a separate process still holds the progress pipe open.

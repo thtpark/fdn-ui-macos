@@ -56,6 +56,15 @@ struct EditorView: View {
       && (!needsEffectAcknowledgement || acknowledgedEffects)
       && (!usingSavedCodex || confirmedSavedCodex)
       && modelSelectionAllowed
+      && readyToSubmitTask
+  }
+  private var readyToSubmitTask: Bool {
+    if request.kind == .taskStatus {
+      guard let task = request.basis, compared == nil else { return false }
+      return TaskStatusChange.availableStatuses(for: task).contains(draft.choice)
+        && draft.reason.contains(where: { !$0.isWhitespace })
+    }
+    return request.clarification == nil || draft.body.contains(where: { !$0.isWhitespace })
   }
   private var needsModelOptions: Bool {
     [.preferences, .taskAssign, .taskProvider, .taskCreate].contains(request.kind)
@@ -117,7 +126,8 @@ struct EditorView: View {
     VStack(spacing: 0) {
       HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: 7) {
-          Text(request.kind.title).font(.title2.weight(.semibold))
+          Text(request.clarification == nil ? request.kind.title : "Answer & Resume")
+            .font(.title2.weight(.semibold))
           if request.kind == .knowledge {
             Text("Private to this computer").font(.callout).foregroundStyle(.secondary)
           }
@@ -156,7 +166,9 @@ struct EditorView: View {
                 ? $draft.description : $draft.body)
           }
           if needsReason { field("Change reason", text: $draft.reason) }
-          if let revision = request.reviewedRevision {
+          if let revision = request.reviewedRevision, request.clarification == nil,
+            !(request.kind == .taskStatus && compared != nil)
+          {
             Text("Based on revision \(revision)").font(.caption).foregroundStyle(.secondary)
           }
           if needsEffectAcknowledgement {
@@ -164,15 +176,18 @@ struct EditorView: View {
               "I reviewed the exact context and understand the effects described above.",
               isOn: $acknowledgedEffects)
           }
-          if let basis = request.basis {
+          if let basis = request.basis, request.clarification == nil, request.kind != .taskStatus {
             JSONInspector(value: basis, title: "Original reviewed context and basis revision")
           }
-          if failure != nil {
-            Button("Inspect current record without changing this proposal") {
+          if failure != nil, request.clarification == nil, compared == nil {
+            let action =
+              request.kind == .taskStatus
+              ? "Review latest task" : "Inspect current record without changing this proposal"
+            Button(action) {
               Task { await compareCurrent() }
             }
           }
-          if let compared {
+          if let compared, request.kind != .taskStatus {
             WorkspaceCard {
               Text("Current versus your retained draft").font(.headline)
               Text(
@@ -205,7 +220,7 @@ struct EditorView: View {
           .disabled(saving || model.writing)
         Button("Keep draft & close") { Task { await closeKeepingDraft() } }.disabled(
           saving || model.writing)
-        Button(request.kind.submitTitle) {
+        Button(request.clarification == nil ? request.kind.submitTitle : "Post answer") {
           if request.kind == .note && draft.body.isEmpty {
             confirmClear = true
           } else {
@@ -320,12 +335,15 @@ struct EditorView: View {
         "Assignment does not grant tool permission. Only the assignee may bind its existing authorized reference."
       ).foregroundStyle(.secondary)
     case .taskStatus:
-      choice(
-        "Ordinary next status",
-        options: EditorDraft.ordinaryStatuses(from: request.basis?["status"]?.string ?? ""))
-      Text(
-        "In-progress, completed and done require their dedicated controller/result/verification operations."
-      ).foregroundStyle(.secondary)
+      if let basis = request.basis {
+        if let compared {
+          TaskStatusReview(
+            model: model, original: basis, current: compared, proposed: draft.choice,
+            adopt: { adoptStatusBasis(compared) }, discard: { confirmDiscard = true })
+        } else {
+          TaskStatusFields(task: basis, choice: $draft.choice)
+        }
+      }
     case .taskApprove:
       if let warning = model.assigneeAvailabilityWarning(for: request.basis?["assignee_id"]?.string)
       {
@@ -360,17 +378,25 @@ struct EditorView: View {
         "Archive only an already stopped terminal outcome. Preserve its status/history and every native or uncertain-work fence."
       ).foregroundStyle(.orange)
     case .comment, .commentEdit, .worklog:
-      multiline(
-        request.kind == .worklog
-          ? "Worklog (summary, not a transcript)" : "Comment",
-        text: $draft.body)
-      Text(
-        "Mentions: @{Name} or @{AGENT_ID}."
-      )
-      .font(.caption).foregroundStyle(.secondary)
-      if let parent = request.basis?["task_id"]?.string, parent == request.target {
-        Text("Reply to entry \(request.basis?.id ?? "unknown").").font(.caption).foregroundStyle(
-          .secondary)
+      if request.clarification != nil, let question = request.basis {
+        WorkspaceCard {
+          Text("Question from \(model.name(for: question["author_id"]?.string))").font(.headline)
+          AttachmentContent(model: model, record: question)
+        }
+        multiline("Your answer", text: $draft.body)
+        Text("The assigned agent must review your answer before the task can resume.")
+          .font(.callout).foregroundStyle(.secondary)
+      } else {
+        multiline(
+          request.kind == .worklog
+            ? "Worklog (summary, not a transcript)" : "Comment",
+          text: $draft.body)
+        Text("Mentions: @{Name} or @{AGENT_ID}.")
+          .font(.caption).foregroundStyle(.secondary)
+        if let parent = request.basis?["task_id"]?.string, parent == request.target {
+          Text("Reply to entry \(request.basis?.id ?? "unknown").").font(.caption).foregroundStyle(
+            .secondary)
+        }
       }
     case .responsibilityCreate, .responsibilityEdit:
       if let settings = Binding($draft.responsibility) {
@@ -915,9 +941,31 @@ struct EditorView: View {
         guard value.request.kind == request.kind, value.request.target == request.target else {
           throw CLIFailure.invalid("The saved draft belongs to a different action.")
         }
-        request.basis = value.request.basis
-        model.editor?.basis = value.request.basis
         draft = value.fields
+        if request.clarification != nil {
+          guard request.basis?.id == value.request.basis?.id else {
+            throw CLIFailure.invalid("The saved reply belongs to a different question.")
+          }
+          if request.basis != value.request.basis
+            || request.clarification != value.request.clarification
+          {
+            failure = "Review the current question before posting your saved reply."
+          }
+        } else {
+          request.basis = value.request.basis
+          model.editor?.basis = value.request.basis
+          if request.kind == .taskStatus, let basis = request.basis {
+            if !TaskStatusChange.availableStatuses(for: basis).contains(draft.choice) {
+              draft.choice = ""
+            }
+            if let latest = originalBasis, latest != basis,
+              (latest["revision"]?.integer ?? 0) >= (basis["revision"]?.integer ?? 0),
+              !TaskStatusChange.canRefresh(from: basis, to: latest)
+            {
+              compared = latest
+            }
+          }
+        }
         savedAt = Date()
       }
       guard !Task.isCancelled, !finished else { return }
@@ -976,7 +1024,14 @@ struct EditorView: View {
         draft.catalogBinding = nil
       }
       let mutation = try draft.mutation(for: request)
-      _ = try await model.perform(mutation, draftKey: storageKey)
+      if request.kind == .taskStatus, let task = request.basis {
+        _ = try await model.performTaskStatus(mutation, reviewedTask: task, draftKey: storageKey)
+      } else if request.clarification != nil {
+        _ = try await model.performClarificationAnswer(
+          mutation, request: request, draftKey: storageKey)
+      } else {
+        _ = try await model.perform(mutation, draftKey: storageKey)
+      }
       finished = true
       try await model.privateStore.deleteDraft(key: storageKey, binding: binding)
       if request.kind == .signInRequest {
@@ -992,13 +1047,34 @@ struct EditorView: View {
         )
       }
       dismiss()
+    } catch let fault as CLIFailure where fault.code == "conflict" && request.kind == .taskStatus {
+      failure = fault.message
+      if !hasUnresolvedDraft { await compareCurrent() }
     } catch { failure = error.localizedDescription }
     saving = false
   }
   private func compareCurrent() async {
-    do { compared = try await model.inspectBasis(draft.mutation(for: request)) } catch {
+    do {
+      let latest = try await model.inspectBasis(draft.mutation(for: request))
+      if request.kind == .taskStatus {
+        guard let latest, latest.id == request.target, latest != request.basis else { return }
+        failure = nil
+      }
+      compared = latest
+    } catch {
       failure = error.localizedDescription
     }
+  }
+
+  private func adoptStatusBasis(_ current: JSONValue) {
+    guard !hasUnresolvedDraft, current.id == request.target else { return }
+    if !TaskStatusChange.availableStatuses(for: current).contains(draft.choice) {
+      draft.choice = ""
+    }
+    request.basis = current
+    model.editor?.basis = current
+    compared = nil
+    failure = nil
   }
 
   private func requestCancellation() {
