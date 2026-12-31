@@ -8,7 +8,7 @@
     func fleet() async throws -> FoundationFleetStatus
     func status() async throws -> FoundationUpdateSnapshot?
     func start(_ approved: FoundationUpdateSnapshot) async throws -> FoundationUpdateSnapshot
-    func retryServerWait(_ approved: FoundationUpdateSnapshot) async throws
+    func retryServer(_ approved: FoundationUpdateSnapshot) async throws
       -> FoundationUpdateSnapshot
     func advance() async throws -> FoundationUpdateSnapshot?
     func recover(_ approved: FoundationUpdateSnapshot) async throws -> FoundationUpdateSnapshot
@@ -97,7 +97,7 @@
         s.state != .running
       else { return false }
       if s.state == .blocked {
-        return s.founder.mode == "manual" && (s.mayRecover || s.canRetryServerWait)
+        return s.founder.mode == "manual" && (s.mayRecover || s.canRetryServer)
       }
       if isSecondaryFounderDevice { return s.canStart }
       return s.canStart
@@ -367,11 +367,10 @@
         stage = "Checking the selected release…"
         var value = try await source.check(requireAutomatic: approved.automaticWorkers == true)
         try requireSameApproval(approved, value)
-        if approved.canRetryServerWait {
-          guard value.canRetryServerWait, let original = approved.expiredServerPlanID,
-            value.expiredServerPlanID == original
+        if approved.canRetryServer {
+          guard value.canRetryServer, value.serverRetry == approved.serverRetry
           else {
-            throw CLIFailure.invalid("The expired request changed. Refresh before retrying.")
+            throw CLIFailure.invalid("The original request changed. Refresh before retrying.")
           }
         } else if value.state == .running || value.state == .blocked {
           present(value)
@@ -402,11 +401,11 @@
         }
         var submitted = false
         var founderConfirmed = false
-        // Only the explicit retry action can replace a confirmed, unstarted request.
+        // Only an explicit retry can replace a request confirmed to have stopped before installation.
         // The replacement is observed through the ordinary server and Founder flow.
-        if approved.canRetryServerWait {
+        if approved.canRetryServer {
           stage = "Requesting a new server update…"
-          value = try await source.retryServerWait(approved)
+          value = try await source.retryServer(approved)
         }
         while true {
           try requireSameScope(approved, value)
@@ -502,7 +501,7 @@
             }
             break
           }
-          guard !approved.canRetryServerWait, value.state == .ready, value.canStart else {
+          guard !approved.canRetryServer, value.state == .ready, value.canStart else {
             throw CLIFailure.protocolError(
               "Foundation has no eligible next step. Check the saved request.")
           }

@@ -334,11 +334,18 @@ holds new task starts during the wait. **Start by** shows the deadline for start
 installation. If the wait expires, new tasks can start again. Check active
 work in **Agent diagnostics** and close any control sessions you have finished.
 
-When Foundation confirms the wait expired before installation, **Retry Update**
-requests a fresh approval for the same release. The app keeps the previous
-plan and recovery key. Refreshing or reopening the app only checks progress.
-If the server cannot confirm what happened, the app leaves the request in
-place for inspection.
+**Retry Update** requests fresh approval for the same release after a
+confirmed wait expiry or a confirmed server backup-space failure before
+shutdown. For a space failure, first free space on the Foundation server’s
+backup volume. Allow room to stage another download and unpack it. The
+displayed shortfall was measured after staging the previous attempt.
+The server checks space again during the new request.
+
+Only an explicit retry can replace the failed server-only request. The app
+rechecks the original outcome, source, identity, and policy, then uses a
+fresh challenge, plan, and recovery key. It keeps the previous plan and key.
+Refreshing or reopening the app only checks progress. If Foundation cannot
+confirm what happened, the app leaves the request in place for inspection.
 
 After the local installer exits, the app checks its receipt and verifies the
 server and Founder against the original request. If the app was interrupted,
