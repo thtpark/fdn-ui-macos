@@ -29,6 +29,6 @@ let package = Package(
     .testTarget(name: "FoundationCoreTests", dependencies: ["FoundationCore"]),
     .testTarget(
       name: "FoundationMediaTests", dependencies: ["FoundationMedia", "FoundationCore"]),
-    .testTarget(name: "FoundationUITests", dependencies: ["FoundationUI", "FoundationCore"]),
+    .testTarget(name: "FoundationUITests", dependencies: ["FoundationUI", "FoundationMedia", "FoundationCore"]),
   ]
 )
