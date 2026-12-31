@@ -40,9 +40,11 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   public var publicationKind: String?
   public var start: String?
   public var end: String?
+  public var view: FoundationVersionHistory.View?
+  public var search: String?
   enum CodingKeys: String, CodingKey {
     case kind, id, scope, project, assignee, status, cursor, archived, urgent, folder, state, peer,
-      limit, offset, start, end
+      limit, offset, start, end, view, search
     case publicationKind = "publication_kind"
   }
 
@@ -50,7 +52,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     _ kind: Kind, id: String = "", scope: String = "", project: String = "", assignee: String = "",
     status: String = "", cursor: String = "", archived: Bool = false, urgent: Bool = false,
     folder: String = "received", state: String = "all", peer: String = "", limit: Int = 50,
-    offset: Int64? = nil, publicationKind: String? = nil, start: String? = nil, end: String? = nil
+    offset: Int64? = nil, publicationKind: String? = nil, start: String? = nil, end: String? = nil,
+    view: FoundationVersionHistory.View? = nil, search: String? = nil
   ) {
     self.kind = kind
     self.id = id
@@ -69,6 +72,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     self.publicationKind = publicationKind
     self.start = start
     self.end = end
+    self.view = view
+    self.search = search
   }
 
   public var isPaged: Bool {
@@ -103,7 +108,9 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       folder: value["folder"]?.string ?? "received", state: value["state"]?.string ?? "all",
       peer: value["peer"]?.string ?? "", limit: Int(value["limit"]?.integer ?? 50),
       offset: value["offset"]?.integer, publicationKind: value["publication_kind"]?.string,
-      start: value["start"]?.string, end: value["end"]?.string)
+      start: value["start"]?.string, end: value["end"]?.string,
+      view: value["view"]?.string.flatMap(FoundationVersionHistory.View.init(rawValue:)),
+      search: value["search"]?.string)
   }
 
   public func arguments() throws -> [String] {
@@ -142,7 +149,16 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       if let end, !end.isEmpty {
         args += ["--to", try FoundationVersionHistory.version(end)]
       }
-      return args
+      guard limit <= 100, cursor.isEmpty || FoundationVersionHistory.validCursor(cursor) else {
+        throw CLIFailure.invalid("Invalid history page or size.")
+      }
+      if let view { args += ["--view", view.rawValue] }
+      if let search, !search.isEmpty {
+        guard search.utf8.count <= 64, search.wholeMatch(of: /[0-9][0-9.]*/) != nil else {
+          throw CLIFailure.invalid("Enter the first digits of a version.")
+        }
+        args += ["--search", search]
+      }
     case .help: return ["help"]
     case .status: return ["status"]
     case .identity: return ["agent", "identity"]
@@ -272,12 +288,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
 
   public func validate(_ data: JSONValue) throws {
     if kind == .foundationHistory || kind == .serverHistory {
-      let report = try FoundationVersionHistory(data: data)
-      let first = try FoundationVersionHistory.version(start ?? "")
-      let last = try FoundationVersionHistory.version(end ?? "")
-      guard report.from == first, last.isEmpty || report.to == last else {
-        throw CLIFailure.protocolError("The history response covers a different version range.")
-      }
+      try FoundationVersionHistory(data: data).validate(self)
       return
     }
     if kind == .diagnostics { _ = try AgentDiagnosticsRecord(data, agentID: id) }

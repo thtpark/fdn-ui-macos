@@ -496,6 +496,8 @@ public final class AppModel {
       }
       let saved = try await privateStore.proposals(binding: newBinding)
       guard session == attempt else { return }
+      try? await privateStore.bindHistory(settings: settings, binding: newBinding)
+      guard session == attempt else { return }
       binding = newBinding
       diagnosticsIdentity = newBinding
       actor = newActor
@@ -1168,6 +1170,44 @@ public final class AppModel {
     case .publications: await load(ReadQuery(.publications))
     default: break
     }
+  }
+
+  /// Keep prefix searches and individual pages out of the general resource dictionary.
+  public func historyPage(_ query: ReadQuery) async throws -> FoundationVersionHistory {
+    let token = session
+    let original = settings
+    let transport: any AgentCLI
+    switch query.kind {
+    case .serverHistory:
+      guard connected, settings == connectedSettings, let client, binding != nil else {
+        throw CLIFailure.invalid("Reconnect to read server history.")
+      }
+      transport = client
+    case .foundationHistory:
+      transport = try makeClient()
+    default:
+      throw CLIFailure.invalid("Choose a history source.")
+    }
+    _ = try query.arguments()
+    let response = try await request(query, transport: transport)
+    try Task.checkCancellation()
+    guard token == session, settings == original else { throw CancellationError() }
+    let page = try FoundationVersionHistory(data: response.data)
+    try page.validate(query)
+    if query.kind == .serverHistory, query.search == nil, let binding {
+      try? await privateStore.saveHistory(page, query: query, settings: original, binding: binding)
+      guard token == session, settings == original else { throw CancellationError() }
+    }
+    return page
+  }
+
+  public func savedHistory() async -> [SavedHistoryPage] {
+    let token = session
+    let original = settings
+    let pages = await privateStore.savedHistory(
+      settings: original, binding: binding ?? diagnosticsIdentity)
+    guard token == session, settings == original, !Task.isCancelled else { return [] }
+    return pages
   }
 
   public func loadOffline(_ query: ReadQuery) async {

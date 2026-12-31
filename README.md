@@ -20,11 +20,19 @@ Founder SSH onboarding, protected sign-in clients, computer environment
 monitoring, scoped announcements, and deliberate publications.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
 
-Open **Updates → Version history** to compare two Foundation versions.
-The reader tries the connected server and then the local CLI's embedded
-history, labeling the source. With a CLI predating the history command,
-published release notes remain accessible. The comparison excludes the
-starting version and includes the target. It never starts an upgrade.
+Open **Updates → Version history** to browse recent releases, explore the
+evolution overview, or see only releases with upgrade guidance. Enter a
+version prefix for suggestions. Compare excludes the starting version and
+includes the target. Reading history never starts an upgrade.
+
+The server provides the full archive, newest first, up to 50 entries per
+page. **On device** reads the recent history bundled with the installed
+CLI. If the server cannot provide the initial page, the viewer switches to
+that local source. **Saved pages** holds up to 12 previously viewed server
+pages (2 MiB total) for the last connected account and device in private
+storage. Saved pages show the time they were read and are kept separate
+from live results. Search suggestions are never saved. The published
+release notes link also works with older CLI versions.
 
 The portable `FoundationCore` library is now shared with the sibling iOS app:
 DTOs, commands, editor drafts, thread projections, paging, manual policy and exact

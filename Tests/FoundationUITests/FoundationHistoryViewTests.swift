@@ -6,30 +6,22 @@ import XCTest
 
 @MainActor
 final class FoundationHistoryViewTests: XCTestCase {
-  func testDefaultComparisonIncludesChangesFoldedIntoThePublishedRelease() throws {
-    let notes = ["published", "unpublished", "published", "unreleased"]
+  func testCompareRangeIncludesUnpublishedChanges() throws {
+    let notes = ["published", "unpublished"]
     let entries = notes.enumerated().map { index, status in
       JSONValue.object([
-        "version": .string("0.3.\(96 + index)"), "summary": .string("Change \(index)"),
+        "version": .string("0.3.\(98 - index)"), "summary": .string("Change \(index)"),
         "status": .string(status),
       ])
     }
-    let report = try FoundationVersionHistory(
-      data: .object([
-        "from": .string(""), "to": .string("0.3.99"), "summary": .string("History"),
-        "entries": .array(entries),
-      ]))
-    let range = FoundationHistoryComparison.initialRange(
-      report: report, running: "0.3.98", available: "0.3.98")
-    XCTAssertEqual(range.after, "0.3.96")
-    XCTAssertEqual(range.through, "0.3.98")
-    let newerServer = FoundationHistoryComparison.initialRange(
-      report: report, running: "0.3.99", available: "0.3.98")
-    XCTAssertEqual(newerServer.after, "0.3.98")
-    XCTAssertEqual(newerServer.through, "0.3.99")
-    XCTAssertEqual(
-      try report.entries(after: range.after, through: range.through).map(\.version),
-      ["0.3.97", "0.3.98"])
+    let raw = JSONValue.object([
+      "from": .string("0.3.96"), "to": .string("0.3.98"), "summary": .string("History"),
+      "entries": .array(entries), "total": .integer(2), "view": .string("releases"),
+      "earliest": .string("0.1.0"), "latest": .string("0.3.99"), "partial": .bool(false),
+    ])
+    try ReadQuery(.serverHistory, start: "0.3.96", end: "0.3.98").validate(raw)
+    let report = try FoundationVersionHistory(data: raw)
+    XCTAssertEqual(report.entries.map(\.version), ["0.3.98", "0.3.97"])
   }
 
   func testHistorySheetReadsWithoutApprovingAnUpdate() async throws {
@@ -51,11 +43,13 @@ final class FoundationHistoryViewTests: XCTestCase {
       window.orderOut(nil)
       window.contentViewController = nil
     }
-    let remote = model.resource(ReadQuery(.serverHistory))
-    for _ in 0..<100 where remote.value == nil {
+    for _ in 0..<100 {
+      if !(await model.savedHistory()).isEmpty { break }
       try await Task.sleep(for: .milliseconds(10))
     }
-    XCTAssertNotNil(remote.value)
+    let pages = await model.savedHistory()
+    XCTAssertEqual(pages.first?.report.view, .releases)
+    XCTAssertEqual(pages.first?.report.entries.map(\.version), ["0.3.95", "0.3.94", "0.3.93"])
     XCTAssertEqual(initial, updates.snapshot)
     XCTAssertFalse(updates.busy)
     controller.view.layoutSubtreeIfNeeded()
