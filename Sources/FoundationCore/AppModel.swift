@@ -1172,9 +1172,9 @@ public final class AppModel {
 
   public func loadOffline(_ query: ReadQuery) async {
     let state = resource(query)
-    guard [.version, .help, .guides, .guide].contains(query.kind) else {
+    guard [.version, .help, .guides, .guide, .foundationHistory].contains(query.kind) else {
       state.failure =
-        "Only offline version, help and guide queries are available without a connection."
+        "Only local version, history, help and guide queries are available without a connection."
       return
     }
     guard !state.loading else { return }

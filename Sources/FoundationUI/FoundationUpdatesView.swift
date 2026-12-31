@@ -39,6 +39,7 @@ struct FoundationUpdatesSheet: View {
   let model: AppModel
   let updates: FoundationUpdates
   @Environment(\.dismiss) private var dismiss
+  @State private var showingHistory = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -161,6 +162,13 @@ struct FoundationUpdatesSheet: View {
       }
       Divider()
       HStack(spacing: 12) {
+        Button {
+          showingHistory = true
+        } label: {
+          Label("Version history", systemImage: "clock.arrow.circlepath")
+        }
+        .font(.callout).buttonStyle(.link)
+        .accessibilityIdentifier("foundation-version-history")
         Link("Release notes", destination: releaseURL).font(.callout)
         Spacer()
         Button(updates.busy ? "Hide" : "Close") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -178,6 +186,9 @@ struct FoundationUpdatesSheet: View {
       }.controlSize(.large).padding(.horizontal, 24).padding(.vertical, 16)
     }
     .frame(width: 586, height: sheetHeight).background(Color.workspaceCanvas)
+    .sheet(isPresented: $showingHistory) {
+      FoundationHistorySheet(model: model, updates: updates)
+    }
     .onAppear { if !updates.busy && !updates.checking { updates.refresh() } }
     .onDisappear { updates.showAgentProgress(false) }
   }

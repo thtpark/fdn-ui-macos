@@ -2,6 +2,7 @@ import Foundation
 
 public struct ReadQuery: Codable, Hashable, Sendable {
   public enum Kind: String, Codable, CaseIterable, Sendable {
+    case foundationHistory, serverHistory
     case responsibilities, responsibility
     case version, help, status, identity, work, agents, agent, projects, project, tasks,
       taskSummary,
@@ -80,6 +81,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
 
   public var subscribable: Bool {
     ![
+      .foundationHistory, .serverHistory,
       .responsibilities, .responsibility, .provider, .inventoryRefresh, .doctor, .version, .help,
       .additionStatus, .assistanceStatus,
       .announcementAudience,
@@ -132,6 +134,15 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .publicationVersion: return try entity(["publication", "version"])
     case .publicationVersions: args = try entity(["publication", "versions"])
     case .version: return ["--version"]
+    case .foundationHistory, .serverHistory:
+      args = kind == .serverHistory ? ["history", "--server"] : ["history"]
+      if let start, !start.isEmpty {
+        args += ["--from", try FoundationVersionHistory.version(start)]
+      }
+      if let end, !end.isEmpty {
+        args += ["--to", try FoundationVersionHistory.version(end)]
+      }
+      return args
     case .help: return ["help"]
     case .status: return ["status"]
     case .identity: return ["agent", "identity"]
@@ -260,6 +271,15 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   }
 
   public func validate(_ data: JSONValue) throws {
+    if kind == .foundationHistory || kind == .serverHistory {
+      let report = try FoundationVersionHistory(data: data)
+      let first = try FoundationVersionHistory.version(start ?? "")
+      let last = try FoundationVersionHistory.version(end ?? "")
+      guard report.from == first, last.isEmpty || report.to == last else {
+        throw CLIFailure.protocolError("The history response covers a different version range.")
+      }
+      return
+    }
     if kind == .diagnostics { _ = try AgentDiagnosticsRecord(data, agentID: id) }
     if kind == .usage { _ = try AgentCreditUsageRecord(data, expectedAgentID: id) }
     if kind == .usageQuery { _ = try UsageQueryResultRecord(data) }

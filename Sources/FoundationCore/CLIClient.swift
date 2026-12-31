@@ -67,7 +67,7 @@ private actor PermitPool {
       let direct = [
         .additionStatus, .assistanceStatus, .sharingStatus, .responsibility, .responsibilities,
       ].contains(query.kind)
-      let offline = [.version, .help, .guides, .guide].contains(query.kind)
+      let offline = [.version, .help, .guides, .guide, .foundationHistory].contains(query.kind)
       let started = await observer.started
       if !direct && (!offline || started) {
         do {

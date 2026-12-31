@@ -20,6 +20,12 @@ Founder SSH onboarding, protected sign-in clients, computer environment
 monitoring, scoped announcements, and deliberate publications.
 It does not replace Foundation's CLI, identity proxy, service, authority or database.
 
+Open **Updates → Version history** to compare two Foundation versions.
+The reader tries the connected server and then the local CLI's embedded
+history, labeling the source. With a CLI predating the history command,
+published release notes remain accessible. The comparison excludes the
+starting version and includes the target. It never starts an upgrade.
+
 The portable `FoundationCore` library is now shared with the sibling iOS app:
 DTOs, commands, editor drafts, thread projections, paging, manual policy and exact
 proposal storage have one implementation. macOS process adapters remain
