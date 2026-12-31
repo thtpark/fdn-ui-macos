@@ -40,6 +40,7 @@ struct FoundationUpdatesSheet: View {
   let updates: FoundationUpdates
   @Environment(\.dismiss) private var dismiss
   @State private var showingHistory = false
+  @State private var showingAgents = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -375,6 +376,9 @@ struct FoundationUpdatesSheet: View {
         .font(.callout).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
       if updates.showingAgentProgress {
+        Button("Agent details") { showingAgents = true }
+          .buttonStyle(.link).disabled(model.operationsSession == nil)
+          .sheet(isPresented: $showingAgents) { OperationsView(model: model, fromUpdates: true) }
         agentProgress.padding(.leading, 34)
           .task(id: updates.fleetObservationID) { await updates.observeFleet() }
       }

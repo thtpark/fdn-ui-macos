@@ -4,6 +4,7 @@ import SwiftUI
 
 struct OverviewView: View {
   let model: AppModel
+  @State private var operations = false
   private var tasksQuery: ReadQuery { ReadQuery(.tasks, assignee: model.actor?.id ?? "") }
   private var tasks: [JSONValue] { model.resource(tasksQuery).items }
 
@@ -12,6 +13,11 @@ struct OverviewView: View {
       VStack(alignment: .leading, spacing: 22) {
         PageHeading(title: "Overview") {
           if model.actor?.founder == true {
+            Button { operations = true } label: {
+              Label("Operations", systemImage: "rectangle.3.group")
+            }
+            .disabled(model.operationsSession == nil)
+            .accessibilityIdentifier("overview-open-operations")
             Button {
               model.openCreditUsage()
             } label: {
@@ -50,6 +56,7 @@ struct OverviewView: View {
       }.padding(32).background(NativeScrollMemory(model: model, key: "overview"))
         .frame(maxWidth: 1500, alignment: .leading).frame(maxWidth: .infinity)
     }
+    .sheet(isPresented: $operations) { OperationsView(model: model) }
     .task(id: model.actor?.id) {
       await model.refreshOverview()
     }
