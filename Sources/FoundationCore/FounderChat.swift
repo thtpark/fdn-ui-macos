@@ -299,6 +299,9 @@ public enum DirectCLICommand {
       )
     }
     switch pair {
+    case "device register":
+      return .protectedUI(
+        "Choose the signed public request and profile destination in Founder devices.")
     case "agent add":
       return .protectedUI(
         "Adding an agent requires SSH host-key and credential prompts in the protected human terminal. Use ui_open_sheet with sheet='add_agent'."

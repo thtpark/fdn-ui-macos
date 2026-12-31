@@ -155,6 +155,10 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var allowProjectEdits: Bool?
   public var catalogBinding: JSONValue?
   public var relatedTaskID: String?
+  public var parentTaskID: String?
+  public var taskCoordination: TaskCoordination?
+  public var inputFileIDs: [String]?
+  public var publicationVersionIDs: [String]?
   public var responsibility: ResponsibilitySettings?
   public var repetitive = false
   public var skipVerification: Bool?
@@ -185,6 +189,10 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     description = basis?["description"]?.string ?? ""
     criteria = basis?["acceptance_criteria"]?.string ?? ""
     relatedTaskID = basis?["related_task_id"]?.string
+    if request.kind == .taskEdit {
+      inputFileIDs = basis?["input_files"]?.array?.compactMap(\.id)
+      publicationVersionIDs = basis?["publication_pins"]?.array?.compactMap { $0["version_id"]?.string }
+    }
     body =
       basis?["content"]?.string
       ?? ([.commentEdit, .publicationEdit].contains(request.kind)
@@ -398,6 +406,16 @@ public struct EditorDraft: Codable, Hashable, Sendable {
           fields["provider"] = .string(provider)
           fields["model"] = .string(model)
         }
+        if let parentTaskID { fields["parent_id"] = .string(parentTaskID) }
+        if let taskCoordination, !taskCoordination.isEmpty {
+          fields["coordination"] = try taskCoordination.fields()
+        }
+        if let inputFileIDs, !inputFileIDs.isEmpty {
+          fields["input_file_ids"] = .array(inputFileIDs.map(JSONValue.string))
+        }
+        if let publicationVersionIDs, !publicationVersionIDs.isEmpty {
+          fields["publication_version_ids"] = .array(publicationVersionIDs.map(JSONValue.string))
+        }
         if let skipVerification {
           fields["skip_verification"] = .bool(skipVerification)
         }
@@ -427,6 +445,14 @@ public struct EditorDraft: Codable, Hashable, Sendable {
           }
           if (attachmentIDs ?? []) != (basis["attachments"]?.array?.compactMap(\.id) ?? []) {
             fields["attachment_ids"] = .array((attachmentIDs ?? []).map(JSONValue.string))
+          }
+          if let inputFileIDs, inputFileIDs != (basis["input_files"]?.array?.compactMap(\.id) ?? []) {
+            fields["input_file_ids"] = .array(inputFileIDs.map(JSONValue.string))
+          }
+          if let publicationVersionIDs,
+            publicationVersionIDs != (basis["publication_pins"]?.array?.compactMap { $0["version_id"]?.string } ?? [])
+          {
+            fields["publication_version_ids"] = .array(publicationVersionIDs.map(JSONValue.string))
           }
         } else {
           fields["title"] = .string(title)

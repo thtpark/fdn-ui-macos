@@ -7,10 +7,15 @@ public protocol AgentCLI: Sendable {
   func observations() async -> AsyncThrowingStream<ObservationEvent, any Error>
   func setSubscriptions(_ queries: [ReadQuery]) async throws
   func close() async
+  func readOperations(_ request: OperationsRead) async throws -> CLIResponse
   func runRead(arguments: [String]) async throws -> CLIResponse
 }
 
 extension AgentCLI {
+  public func readOperations(_ request: OperationsRead) async throws -> CLIResponse {
+    try await runRead(arguments: request.arguments())
+  }
+
   public func runRead(arguments: [String]) async throws -> CLIResponse {
     throw CLIFailure(
       code: "prerequisite",
@@ -106,6 +111,14 @@ private actor PermitPool {
       guard try DirectCLICommand.classify(arguments: arguments) == .read else {
         throw CLIFailure.invalid("Only bounded read-only agent-cli commands may use runRead.")
       }
+      return try await executeRead(arguments)
+    }
+
+    public func readOperations(_ request: OperationsRead) async throws -> CLIResponse {
+      try await executeRead(request.arguments())
+    }
+
+    private func executeRead(_ arguments: [String]) async throws -> CLIResponse {
       let invocation = try Invocation(settings: settings, command: arguments)
       try await readers.acquire()
       do {

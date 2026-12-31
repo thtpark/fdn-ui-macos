@@ -211,6 +211,20 @@ private struct TaskMainColumn: View {
         AttachmentContent(
           model: model, record: task, field: "acceptance_criteria", showFiles: false)
       }
+      if model.supportsTaskCoordination, task["project_id"]?.string != "project_adhoc",
+        task["repetitive"]?.boolean != true
+      {
+        TaskCoordinationSection(model: model, task: task, actionsEnabled: actionsEnabled)
+          .id("task-coordination-" + id)
+      }
+      if let files = task["input_files"]?.array, !files.isEmpty {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Input files").font(.headline)
+          ForEach(files, id: \.id) { file in
+            EntityLink(file.id, title: file["name"]?.string ?? "Input file")
+          }
+        }
+      }
       if let pins = task["publication_pins"]?.array, !pins.isEmpty {
         TaskPinnedPublicationsSection(pins: pins)
       }
@@ -298,6 +312,7 @@ private struct TaskMetadataInspector: View {
         label: task["repetitive"]?.boolean == true ? "Template updated" : "Updated")
       TaskTimestamp(seconds: task["created_at"]?.integer, label: "Created")
       Divider()
+      TaskWorkRequestButton(model: model, task: task, enabled: actionsEnabled)
       TaskInspectorActions(model: model, task: task, id: id, enabled: actionsEnabled)
     }.frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("task-metadata")
   }
@@ -328,7 +343,11 @@ private struct TaskInspectorActions: View {
   let enabled: Bool
 
   var body: some View {
-    EmptyView()
+    #if os(macOS)
+      TaskRecoveryControls(model: model, task: task, enabled: enabled)
+    #else
+      EmptyView()
+    #endif
   }
 }
 

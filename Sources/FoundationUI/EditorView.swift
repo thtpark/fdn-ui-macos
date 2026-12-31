@@ -579,10 +579,17 @@ struct EditorView: View {
       Picker("Trigger", selection: settings.trigger) {
         Text("Schedule").tag("schedule")
         Text("Project activity").tag("project")
+        Text("Local readers").tag("tools")
         Text("GitHub pull requests").tag("github")
       }.pickerStyle(.segmented)
       if settings.wrappedValue.trigger == "github" {
         field("GitHub repository (owner/repository)", text: settings.repository)
+      } else if settings.wrappedValue.trigger == "tools" {
+        field("Reader names, separated by commas", text: Binding(
+          get: { settings.wrappedValue.readerNames ?? "" },
+          set: { settings.wrappedValue.readerNames = $0 }))
+        Text("Use up to four read-only tools already bound on this agent for this project.")
+          .font(.callout).foregroundStyle(.secondary)
       }
       HStack {
         Text("Check interval")
@@ -606,6 +613,8 @@ struct EditorView: View {
             set: {
               draft.project = $0
               draft.skipVerification = nil
+              draft.taskCoordination = nil
+              draft.parentTaskID = nil
             }
           )
         ) {
@@ -631,6 +640,7 @@ struct EditorView: View {
             set: {
               draft.repetitive = $0
               draft.skipVerification = nil
+              if $0 { draft.taskCoordination = nil }
             }
           ))
         if model.supportsVerificationFeatures,
@@ -653,6 +663,9 @@ struct EditorView: View {
           }
         }
         DisclosureGroup("Preferred provider & model (optional)") { providerFields }
+      }
+      if !draft.project.isEmpty {
+        TaskPlanningFields(model: model, draft: $draft, request: request)
       }
       HStack {
         Picker("Priority", selection: $draft.priority) {

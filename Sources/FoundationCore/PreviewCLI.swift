@@ -672,6 +672,7 @@ public actor PreviewCLI: AgentCLI {
       "spec_generation": .integer(7),
       "result_generation": .integer(2), "discussion_generation": .integer(1),
       "attempts": .integer(1),
+      "failures": .integer(0), "unsafe_retry": .bool(false),
       "policy": .object([
         "required_actors": .array([]), "independent_readiness": .bool(true),
         "independent_verification": .bool(true),
@@ -684,6 +685,15 @@ public actor PreviewCLI: AgentCLI {
         ]),
       ]),
     ]
+    if id == PreviewIDs.projectBrief {
+      task["attempts"] = .integer(0)
+      task["result"] = nil
+      task["coordination"] = .object([
+        "owner_id": .string(PreviewIDs.mira),
+        "depends_on": .array([.string(PreviewIDs.reviewChecklist)]),
+      ])
+      task["pending_dependencies"] = .array([.string(PreviewIDs.reviewChecklist)])
+    }
     if id == PreviewIDs.reviewChecklist {
       task["assignee_id"] = .string(PreviewIDs.ember)
       task["waiting"] = .object([
@@ -994,6 +1004,7 @@ public actor PreviewCLI: AgentCLI {
           (query.project.isEmpty || $0["project_id"]?.string == query.project)
             && (query.assignee.isEmpty || $0["assignee_id"]?.string == query.assignee)
             && (query.status.isEmpty || $0["status"]?.string == query.status)
+            && query.matchesCoordination($0)
         })
     case .taskSummary:
       let filtered = tasks.filter {
@@ -1245,6 +1256,35 @@ public actor PreviewCLI: AgentCLI {
     return CLIResponse(data: data, operationID: nil, warnings: [])
   }
 
+  private func applyCoordination(_ task: inout [String: JSONValue], previous: JSONValue? = nil) throws {
+    guard var fields = task["coordination"]?.object else { return }
+    let current = JSONValue.object(task)
+    let policy = TaskCoordination(current)
+    let previousPolicy = TaskCoordination(previous)
+    if policy.isEmpty {
+      task["coordination"] = nil
+    } else {
+      if policy.owner.isEmpty {
+        fields["owner_id"] = .string(previousPolicy.owner.isEmpty ? PreviewIDs.mira : previousPolicy.owner)
+      }
+      task["coordination"] = .object(fields)
+    }
+    if previous != nil, Set(previousPolicy.dependencies) != Set(policy.dependencies) {
+      task["clarity"] = nil
+      task["readiness"] = nil
+      task["spec_generation"] = .integer((task["spec_generation"]?.integer ?? 0) + 1)
+    }
+    let project = task["project_id"]?.string ?? ""
+    var pending: [JSONValue] = []
+    for id in policy.dependencies {
+      guard let dependency = tasks.first(where: { $0.id == id }),
+        TaskCoordination.canSelect(dependency, project: project, excluding: current.id)
+      else { throw CLIFailure.invalid("Choose an eligible prerequisite in the same project.") }
+      if dependency["status"]?.string != "done" { pending.append(.string(id)) }
+    }
+    task["pending_dependencies"] = pending.isEmpty ? nil : .array(pending)
+  }
+
   public func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
     try mutation.validate()
     if let receipt = receipts[operationID] {
@@ -1387,6 +1427,7 @@ public actor PreviewCLI: AgentCLI {
       object["status"] = .string("draft")
       object["revision"] = .integer(1)
       object["spec_generation"] = .integer(1)
+      try applyCoordination(&object)
       tasks.insert(.object(object), at: 0)
       result = .object(object)
     case .taskChange:
@@ -1396,6 +1437,16 @@ public actor PreviewCLI: AgentCLI {
         task[key == "agent_id" ? "assignee_id" : key] = value
       }
       task["revision"] = .integer((task["revision"]?.integer ?? 0) + 1)
+      if object["kind"]?.string == "coordinate" {
+        let previous = tasks[index]
+        guard mutation.revision == previous["revision"]?.integer else {
+          throw CLIFailure(code: "conflict", message: "Task changed. Review it again.")
+        }
+        _ = try TaskCoordination(.object(task)).mutation(
+          task: previous, reason: mutation.body["reason"]?.string ?? "")
+        task["project_epoch"] = nil
+        try applyCoordination(&task, previous: previous)
+      }
       if object["kind"]?.string == "verification-policy" {
         guard mutation.revision == tasks[index]["revision"]?.integer,
           TaskVerificationPolicy.editable(tasks[index])
@@ -1403,6 +1454,30 @@ public actor PreviewCLI: AgentCLI {
         task["spec_generation"] = .integer((task["spec_generation"]?.integer ?? 0) + 1)
         task["readiness"] = nil
         task["clarity"] = nil
+      }
+      if let decision = TaskRecovery.Action(rawValue: object["kind"]?.string ?? "") {
+        guard mutation.revision == tasks[index]["revision"]?.integer,
+          decision == .policy || decision == .retryPolicy
+        else {
+          throw CLIFailure.prerequisite("Recovery decisions require live run and history records.")
+        }
+        task["spec_generation"] = .integer((task["spec_generation"]?.integer ?? 0) + 1)
+        for key in [
+          "readiness", "verification", "retry_approval", "clarity", "next_attempt_at",
+          "recovery_run_id", "recovery_attempts",
+        ] { task[key] = nil }
+        task["attempts"] = .integer(0)
+        task["failures"] = .integer(0)
+        task["unsafe_retry"] = .bool(false)
+        if !["clarification", "direction"].contains(task["waiting"]?["kind"]?.string) {
+          task["waiting"] = nil
+        }
+        if ["completed", "done"].contains(task["status"]?.string) {
+          task["status"] = .string("todo")
+        }
+        if decision == .policy && !TaskVerificationPolicy.canSkip(.object(task)) {
+          task["skip_verification"] = .bool(false)
+        }
       }
       if object["kind"]?.string == "verify" {
         task["status"] = .string(object["decision"]?.string == "accept" ? "done" : "todo")
@@ -1416,6 +1491,9 @@ public actor PreviewCLI: AgentCLI {
       object["id"] = .string(
         "message_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
       object["sender_id"] = .string(PreviewIDs.mira)
+      if let action = object["request"] {
+        object["request"] = .object(["action": action, "state": .string("queued")])
+      }
       if let reply = object["reply_to_id"]?.string,
         let parent = messages.first(where: { $0.id == reply })
       {
@@ -1731,6 +1809,8 @@ public actor PreviewCLI: AgentCLI {
       ])
     case .preferences, .mentionAcknowledge, .workspaceBind, .workspaceEnable, .workspaceDisable:
       result = mutation.body
+    case .deviceRegister, .deviceRevoke, .retentionPrune:
+      throw CLIFailure.prerequisite("Device and retention changes need a connected Foundation.")
     case .cliCommand:
       result = .object([
         "arguments": mutation.body["arguments"] ?? .array([]),

@@ -1673,6 +1673,34 @@ public final class AppModel {
     resubscribe()
   }
 
+  public var operationsSession: UUID? {
+    guard connected, settings == connectedSettings, binding != nil,
+      actor?.active == true, actor?.founder == true else { return nil }
+    return session
+  }
+
+  public func operationsRead(_ request: OperationsRead) async throws -> JSONValue {
+    guard let token = operationsSession, let client else {
+      throw CLIFailure.invalid("Connect as Founder to inspect operations.")
+    }
+    let response = try await client.readOperations(request)
+    try Task.checkCancellation()
+    guard token == operationsSession else { throw CancellationError() }
+    try request.validate(response.data)
+    return response.data
+  }
+
+  public func operationsPage(_ query: ReadQuery) async throws -> JSONValue {
+    guard let token = operationsSession, let client,
+      [.tasks, .responsibilities, .environment, .agents, .projects].contains(query.kind)
+    else { throw CLIFailure.invalid("Connect as Founder to inspect work.") }
+    let response = try await client.query(query)
+    try Task.checkCancellation()
+    guard token == operationsSession else { throw CancellationError() }
+    try query.validate(response.data)
+    return response.data
+  }
+
   public func readForHuman(_ query: ReadQuery) async throws -> JSONValue {
     guard manualAvailable || (connected && actor?.founder == true), let client,
       [.message, .grants, .grant, .agent].contains(query.kind), settings == connectedSettings
@@ -2011,6 +2039,7 @@ public final class AppModel {
     if mutation.isSharing || mutation.isAgentControl
       || [
         .projectDelegate, .responsibilitySet, .agentAdd, .signInRequest, .usageReset, .usageReport,
+        .deviceRegister, .deviceRevoke, .retentionPrune,
         .assistanceGrant,
         .assistanceRevoke,
         .assistanceOpen,
@@ -2064,6 +2093,10 @@ public final class AppModel {
     guard
       !unresolved.contains(where: {
         $0.mutation == mutation || (draftKey != nil && $0.draftKey == draftKey)
+          || (mutation.kind == .deviceRegister && $0.mutation.kind == .deviceRegister)
+          || (mutation.kind == .retentionPrune && $0.mutation.kind == .retentionPrune)
+          || (mutation.kind == .deviceRevoke && $0.mutation.kind == .deviceRevoke
+            && mutation.target == $0.mutation.target)
           || (mutation.kind == .commentAdd && $0.mutation.kind == .commentAdd
             && mutation.body["parent_id"]?.string != nil
             && mutation.body["parent_id"] == $0.mutation.body["parent_id"]
@@ -2131,6 +2164,7 @@ public final class AppModel {
       }
     }
     try VerificationFeatures.validate(mutation, supported: supportsVerificationFeatures)
+    try TaskCoordination.validate(mutation, supported: supportsTaskCoordination)
     guard !Task.isCancelled else {
       throw CLIFailure(
         code: "cancelled", message: "The request was cancelled before dispatch; no write was sent.")
@@ -2160,6 +2194,10 @@ public final class AppModel {
     }
     try HumanWritePolicy.check(
       proposed, actor: fresh, binding: originalBinding, basis: basis, project: project)
+    if proposed.kind == .retentionPrune {
+      try FounderMaintenance.checkPreview(
+        proposed, proposals: proposals, binding: originalBinding, settings: settings)
+    }
     if mutation.kind == .sessionRepair {
       if let token = inFlightRecoveryConfirmations[mutation.target],
         cancelledRecoveryTokens.contains(token)
@@ -2235,6 +2273,7 @@ public final class AppModel {
         code: "prerequisite", message: "Confirm manual mode before reconciling this human action.")
     }
     try VerificationFeatures.validate(original.mutation, supported: supportsVerificationFeatures)
+    try TaskCoordination.validate(original.mutation, supported: supportsTaskCoordination)
     var proposal = original
     proposal.state = .sending
     try await privateStore.save(proposal)
@@ -2500,6 +2539,8 @@ public final class AppModel {
     }
     let query: ReadQuery?
     switch mutation.kind {
+    case .deviceRegister, .deviceRevoke: query = ReadQuery(.devices)
+    case .retentionPrune: query = ReadQuery(.retention)
     case .diagnosticRefresh, .runtimeReset, .nativeRestart, .localModelInit:
       query = ReadQuery(.agent, id: mutation.target)
     case .sharingOpen, .sharingSelect: query = ReadQuery(.sharing, id: mutation.target)
@@ -2509,6 +2550,8 @@ public final class AppModel {
       query = ReadQuery(.file, id: mutation.target)
     case .publicationChange:
       query = ReadQuery(.publication, id: mutation.target)
+    case .messageSend where mutation.body["kind"]?.string == "request":
+      query = ReadQuery(.task, id: mutation.target)
     case .taskChange: query = ReadQuery(.task, id: mutation.target)
     case .projectChange, .projectDelegate: query = ReadQuery(.project, id: mutation.target)
     case .mode, .agentPreferences: query = ReadQuery(.agent, id: mutation.target)
@@ -2722,7 +2765,8 @@ public final class AppModel {
         setResource(ReadQuery(.operation, id: operation.id), response: result)
       }
       proposal.state = .accepted
-      proposal.result = result.data
+      proposal.result = try FounderMaintenance.receipt(
+        result.data, mutation: mutation, binding: proposal.binding)
       proposal.failure = nil
       proposal.warnings = result.warnings
       try await privateStore.save(proposal)
@@ -2744,7 +2788,9 @@ public final class AppModel {
     } catch {
       let fault =
         (error as? CLIFailure) ?? CLIFailure(code: "internal", message: error.localizedDescription)
-      proposal.state = fault.outcomeMayBeUnknown ? .uncertain : .rejected
+      // Registration can commit before the CLI exports its profile.
+      proposal.state = fault.outcomeMayBeUnknown || proposal.mutation.kind == .deviceRegister
+        ? .uncertain : .rejected
       proposal.failure = fault
       do {
         try await privateStore.save(proposal)
@@ -2874,6 +2920,8 @@ public final class AppModel {
 
     let relatedKinds: Set<ReadQuery.Kind>
     switch mutation.kind {
+    case .deviceRegister, .deviceRevoke: relatedKinds = [.devices]
+    case .retentionPrune: relatedKinds = [.retention, .events]
     case .taskCreate, .taskChange:
       relatedKinds = [
         .tasks, .taskSummary, .task, .taskRecurrence, .taskOccurrences, .taskHistory, .runs,
@@ -3972,6 +4020,15 @@ extension AppModel {
   }
 
   func requireChatWriteAuthority(for mutation: Mutation? = nil) async throws -> AgentSnapshot {
+    if let mutation,
+      mutation.kind == .deviceRegister || mutation.kind == .deviceRevoke
+        || mutation.kind == .retentionPrune
+        || (mutation.kind == .taskChange
+          && TaskRecovery.Action(rawValue: mutation.body["kind"]?.string ?? "") != nil)
+    {
+      throw CLIFailure.prerequisite(
+        "Use the dedicated controls to inspect and confirm this action.")
+    }
     guard connected, let client, let binding, settings == connectedSettings else {
       throw CLIFailure.invalid("Connect first before executing chat writes.")
     }

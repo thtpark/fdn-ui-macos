@@ -71,8 +71,10 @@ struct InformationWorkspace: View {
               }
               ResourceContent(state: model.resource(query)) { value in
                 specialized(query, value)
-                JSONInspector(
-                  value: value, title: "Expand complete \(label(query.kind).lowercased())")
+                if query.kind != .devices {
+                  JSONInspector(
+                    value: value, title: "Expand complete \(label(query.kind).lowercased())")
+                }
                 if model.resource(query).nextCursor != nil {
                   Button("Load more") { Task { await model.load(query, more: true) } }
                 }
@@ -116,6 +118,9 @@ struct InformationWorkspace: View {
     }
   }
   @ViewBuilder private func specialized(_ query: ReadQuery, _ value: JSONValue) -> some View {
+    if query.kind == .devices || query.kind == .retention {
+      FounderMaintenancePanel(model: model, query: query, value: value)
+    }
     if query.kind == .version {
       if let version = value["version"]?.string, !version.isEmpty {
         Text(version).font(.title3.monospacedDigit()).textSelection(.enabled)

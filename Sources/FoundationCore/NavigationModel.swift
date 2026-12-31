@@ -97,6 +97,9 @@ extension WorkspaceSection {
 
 public struct TaskFilters: Codable, Hashable, Sendable {
   public var project = ""
+  public var owner: String?
+  public var dependsOn: String?
+  public var hasCoordinationFilter: Bool { owner != nil || dependsOn != nil }
   public var status = ""
   public var assignee = ""
   public var mine = true
@@ -104,16 +107,21 @@ public struct TaskFilters: Codable, Hashable, Sendable {
   public var search = ""
   public init() {}
 
+  public mutating func selectProject(_ id: String) {
+    if id != project, !id.isEmpty { dependsOn = nil }
+    project = id
+  }
+
   public func query(actorID: String?) -> ReadQuery {
     ReadQuery(
       .tasks, project: project, assignee: mine ? actorID ?? "" : assignee,
-      status: status, archived: archived)
+      status: status, archived: archived, owner: owner, dependsOn: dependsOn)
   }
 
   public func boardQuery(actorID: String?) -> ReadQuery {
     ReadQuery(
       .tasks, project: project, assignee: assignee,
-      status: status, archived: archived, limit: 200)
+      status: status, archived: archived, limit: 200, owner: owner, dependsOn: dependsOn)
   }
 
   public func summaryQuery(actorID: String?, includeAssignee: Bool) -> ReadQuery {

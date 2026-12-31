@@ -268,6 +268,9 @@ public struct EntityRecordContent: View {
       LabeledContent("Project") { EntityLink(project) }
     }
     LabeledContent("Trigger", value: responsibilityTriggerLabel(value))
+    if value["trigger"]?.string == "tools", let readers = value["tools"]?.array {
+      LabeledContent("Readers", value: readers.compactMap(\.string).joined(separator: ", "))
+    }
     if value["trigger"]?.string == "github",
       let repository = value["repository"]?.string, !repository.isEmpty
     {
@@ -330,7 +333,9 @@ public struct EntityRecordContent: View {
     switch value["trigger"]?.string {
     case "project": "Project activity"
     case "github": "GitHub"
-    default: "Schedule"
+    case "tools": "Local readers"
+    case "schedule": "Schedule"
+    default: "Unsupported trigger"
     }
   }
 

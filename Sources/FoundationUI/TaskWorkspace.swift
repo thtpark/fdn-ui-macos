@@ -29,8 +29,8 @@ struct TaskWorkspace: View {
   private var listQueries: [ReadQuery] {
     switch resolvedMode {
     case .focus: [awaitingQuery, assignedQuery, ReadQuery(.mentions), summaryQuery]
-    case .board: [boardQuery, summaryQuery]
-    case .list: [listQuery, summaryQuery]
+    case .board: model.taskFilters.hasCoordinationFilter ? [boardQuery] : [boardQuery, summaryQuery]
+    case .list: model.taskFilters.hasCoordinationFilter ? [listQuery] : [listQuery, summaryQuery]
     }
   }
 
@@ -52,7 +52,10 @@ struct TaskWorkspace: View {
   }
 
   private var currentSummary: TaskSummaryRecord {
-    if let raw = model.resource(summaryQuery).value {
+    // Foundation's task summary cannot filter by owner or prerequisite.
+    if resolvedMode == .focus || !model.taskFilters.hasCoordinationFilter,
+      let raw = model.resource(summaryQuery).value
+    {
       return TaskSummaryRecord(raw)
     }
     let fallbackItems: [JSONValue] =
@@ -60,7 +63,8 @@ struct TaskWorkspace: View {
       ? model.resource(boardQuery).items
       : model.resource(listQuery).items
     return TaskSummaryRecord.fromLoadedTasks(
-      fallbackItems, projectID: model.taskFilters.project,
+      model.taskFilters.hasCoordinationFilter ? model.taskFilters.matching(fallbackItems) : fallbackItems,
+      projectID: model.taskFilters.project,
       assigneeID: resolvedMode == .list && model.taskFilters.mine
         ? (model.actor?.id ?? "") : model.taskFilters.assignee,
       includeArchived: model.taskFilters.archived)
@@ -79,7 +83,7 @@ struct TaskWorkspace: View {
           Text("Tasks").font(.title2.bold())
           Menu {
             Button {
-              model.taskFilters.project = ""
+              model.taskFilters.selectProject("")
             } label: {
               Label(
                 "All projects",
@@ -90,7 +94,7 @@ struct TaskWorkspace: View {
               ForEach(model.projects, id: \.id) { project in
                 let projectID = project.id ?? ""
                 Button {
-                  model.taskFilters.project = projectID
+                  model.taskFilters.selectProject(projectID)
                 } label: {
                   Label(
                     project["name"]?.string ?? projectID,
@@ -151,6 +155,14 @@ struct TaskWorkspace: View {
           }
         }
 
+        if resolvedMode != .focus && model.taskFilters.hasCoordinationFilter {
+          Text("Counts reflect loaded tasks matching the selected filters.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        if resolvedMode == .board && model.supportsTaskCoordination {
+          HStack { TaskCoordinationFilters(model: model, filters: $model.taskFilters) }
+            .controlSize(.small)
+        }
         if resolvedMode == .list {
           TaskFilterToolbar(model: model, filters: $model.taskFilters)
         }

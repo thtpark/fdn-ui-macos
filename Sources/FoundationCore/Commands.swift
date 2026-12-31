@@ -42,10 +42,14 @@ public struct ReadQuery: Codable, Hashable, Sendable {
   public var end: String?
   public var view: FoundationVersionHistory.View?
   public var search: String?
+  public var owner: String?
+  public var dependsOn: String?
   enum CodingKeys: String, CodingKey {
     case kind, id, scope, project, assignee, status, cursor, archived, urgent, folder, state, peer,
       limit, offset, start, end, view, search
     case publicationKind = "publication_kind"
+    case owner
+    case dependsOn = "depends_on"
   }
 
   public init(
@@ -53,7 +57,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     status: String = "", cursor: String = "", archived: Bool = false, urgent: Bool = false,
     folder: String = "received", state: String = "all", peer: String = "", limit: Int = 50,
     offset: Int64? = nil, publicationKind: String? = nil, start: String? = nil, end: String? = nil,
-    view: FoundationVersionHistory.View? = nil, search: String? = nil
+    view: FoundationVersionHistory.View? = nil, search: String? = nil,
+    owner: String? = nil, dependsOn: String? = nil
   ) {
     self.kind = kind
     self.id = id
@@ -74,6 +79,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     self.end = end
     self.view = view
     self.search = search
+    self.owner = owner
+    self.dependsOn = dependsOn
   }
 
   public var isPaged: Bool {
@@ -111,7 +118,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       offset: value["offset"]?.integer, publicationKind: value["publication_kind"]?.string,
       start: value["start"]?.string, end: value["end"]?.string,
       view: value["view"]?.string.flatMap(FoundationVersionHistory.View.init(rawValue:)),
-      search: value["search"]?.string)
+      search: value["search"]?.string, owner: value["owner"]?.string,
+      dependsOn: value["depends_on"]?.string)
   }
 
   public func arguments() throws -> [String] {
@@ -122,6 +130,9 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       return prefix + [id]
     }
     var args: [String]
+    if kind != .tasks && (owner != nil || dependsOn != nil) {
+      throw CLIFailure.invalid("Outcome and prerequisite filters apply to task lists only.")
+    }
     guard (1...200).contains(limit) else { throw CLIFailure.invalid("Page size must be 1-200.") }
     switch kind {
     case .files:
@@ -206,6 +217,18 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       args = ["task", "list"]
       if !project.isEmpty { args += ["--project", project] }
       if !assignee.isEmpty { args += ["--assignee", assignee] }
+      if let owner {
+        guard EntityReference(id: owner)?.kind == .agent else {
+          throw CLIFailure.invalid("Choose an outcome owner.")
+        }
+        args += ["--owner", owner]
+      }
+      if let dependsOn {
+        guard EntityReference(id: dependsOn)?.kind == .task else {
+          throw CLIFailure.invalid("Choose a prerequisite task.")
+        }
+        args += ["--depends-on", dependsOn]
+      }
       if !status.isEmpty { args += ["--status", status] }
       if archived { args += ["--include-archived"] }
     case .taskSummary:
@@ -398,6 +421,9 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     }
     let records = isPaged ? data["items"]?.array ?? [] : data.array ?? [data]
     for record in records {
+      if kind == .tasks, !matchesCoordination(record) {
+        throw CLIFailure.protocolError("Foundation returned tasks outside the selected filters.")
+      }
       if [.responsibilities, .responsibility].contains(kind) {
         try ResponsibilitySettings.validateRecord(record, query: self)
       }
@@ -510,6 +536,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     case workspaceBind, workspaceEnable, workspaceDisable
     case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
     case diagnosticRefresh, sessionRepair, runtimeReset, nativeRestart, localModelInit
+    case deviceRegister, deviceRevoke, retentionPrune
     case announcementSend
     case fileBegin, filePutChunk, fileFinalize, filePublish, fileGrant, fileDelete, fileDownloaded
     case publicationCreate, publicationChange
@@ -523,10 +550,12 @@ public struct Mutation: Codable, Hashable, Sendable {
   public let revision: Int64?
   public let localFilePath: String?
   public let inspectionID: String?
+  /// Local preflight for a new work request. Message creation has no wire revision.
+  public let reviewedTaskRevision: Int64?
 
   public init(
     _ kind: Kind, target: String = "", body: JSONValue = .object([:]), revision: Int64? = nil,
-    localFilePath: String? = nil, inspectionID: String? = nil
+    localFilePath: String? = nil, inspectionID: String? = nil, reviewedTaskRevision: Int64? = nil
   ) {
     self.kind = kind
     self.target = target
@@ -534,6 +563,7 @@ public struct Mutation: Codable, Hashable, Sendable {
     self.revision = revision
     self.localFilePath = localFilePath
     self.inspectionID = inspectionID
+    self.reviewedTaskRevision = reviewedTaskRevision
   }
 
   public static func cliCommand(
@@ -581,6 +611,15 @@ public struct Mutation: Codable, Hashable, Sendable {
     var needsTarget = false
     var input = true
     switch kind {
+    case .deviceRegister:
+      try FounderMaintenance.Registration.checkOutput(self, fresh: false)
+      _ = try FounderMaintenance.Registration(body)
+      return ["device", "register", "--output", localFilePath ?? "", "--input", "-"]
+    case .deviceRevoke:
+      prefix = ["device", "revoke"]
+      needsTarget = true
+    case .retentionPrune:
+      prefix = ["retention", "prune"]
     case .diagnosticRefresh:
       guard EntityReference(id: target)?.kind == .agent else {
         throw CLIFailure.invalid("Choose an exact agent.")
@@ -885,6 +924,8 @@ public struct Mutation: Codable, Hashable, Sendable {
           throw CLIFailure.invalid("This agent control accepts only its exact non-secret reason.")
         }
       }
+    } else if kind == .deviceRevoke || kind == .retentionPrune {
+      try FounderMaintenance.validate(self)
     } else if inspectionID != nil {
       throw CLIFailure.invalid(
         "Diagnostic inspection references are only valid for exact session recovery.")
@@ -1022,9 +1063,12 @@ public struct Mutation: Codable, Hashable, Sendable {
       else {
         throw CLIFailure.invalid("Messages require 1-32,768 UTF-8 bytes without NUL.")
       }
-      guard body["origin"]?.string == "human", body["kind"]?.string == "direct" else {
-        throw CLIFailure.invalid(
-          "The human composer sends direct messages, not protected controls.")
+      if body["kind"]?.string == "request" {
+        try TaskWorkRequest.validate(self)
+      } else {
+        guard body["origin"]?.string == "human", body["kind"]?.string == "direct",
+          body["request"] == nil, reviewedTaskRevision == nil
+        else { throw CLIFailure.invalid("Use the human composer for direct messages.") }
       }
     }
     if kind == .status {
@@ -1062,16 +1106,21 @@ public struct Mutation: Codable, Hashable, Sendable {
         )
       }
     }
+    if kind == .taskChange || kind == .taskCreate {
+      try TaskCoordination.validate(self, supported: true)
+    }
     if kind == .taskChange {
       guard let change = body["kind"]?.string,
         [
           "edit", "recurrence", "recurrence-reconcile", "assign", "provider", "workspace", "status",
           "approve", "verify", "verification-policy", "stop",
-          "withdraw", "archive",
+          "withdraw", "archive", "coordinate", "policy", "retry-policy", "retry-approve",
+          "recovery-review", "requeue-verification", "release", "revert",
         ].contains(change)
       else {
         throw CLIFailure.invalid("Unsupported task action.")
       }
+      try TaskRecovery.validate(self)
       if change == "verification-policy" {
         guard EntityReference(id: target)?.kind == .task, (revision ?? 0) > 0,
           body.object?.count == 3, body["skip_verification"]?.boolean != nil

@@ -55,6 +55,11 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
+    case .deviceRegister, .deviceRevoke, .retentionPrune:
+      guard actor.founder, let basis else {
+        throw denied("Only Founder may manage enrolled devices or server retention.")
+      }
+      try FounderMaintenance.check(mutation, binding: binding, basis: basis)
     case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit:
       guard actor.founder else {
         throw denied(
@@ -80,6 +85,7 @@ public enum HumanWritePolicy {
       guard mutation.body["recipient_id"]?.string != actor.id else {
         throw CLIFailure.invalid("Messages to yourself are not allowed. Choose another recipient.")
       }
+      try TaskWorkRequest.check(mutation, actor: actor, basis: basis, project: project)
     case .roomCreate:
       let roomKind = mutation.body["kind"]?.string ?? ""
       if roomKind == "direct" {
@@ -173,6 +179,18 @@ public enum HumanWritePolicy {
         throw denied("Only Founder or this agent itself may change its preferred defaults.")
       }
     case .taskCreate:
+      if let coordination = mutation.body["coordination"] {
+        guard project?.id == mutation.body["project_id"]?.string,
+          project?["archived"]?.boolean == false,
+          projectAuthority
+            || ((coordination["owner_id"]?.string ?? actor.id) == actor.id
+              && coordination["escalate_to"] == nil
+              && coordination["escalate_after_minutes"] == nil)
+        else {
+          throw denied(
+            "Assigning another owner or configuring escalation requires project authority.")
+        }
+      }
       if mutation.body["skip_verification"]?.boolean == true {
         guard projectAuthority, project?.id == mutation.body["project_id"]?.string,
           project?["archived"]?.boolean == false, TaskVerificationPolicy.canSkip(mutation.body)
@@ -216,6 +234,19 @@ public enum HumanWritePolicy {
       }
     case .taskChange:
       let change = mutation.body["kind"]?.string ?? ""
+      if change == "coordinate" {
+        guard projectAuthority, let basis, let project, basis.id == mutation.target,
+          project.id == basis["project_id"]?.string, project["archived"]?.boolean == false,
+          TaskCoordination.canEdit(basis)
+        else { throw denied("Changing coordination requires authority on an open project task.") }
+        try TaskCoordination.checkReplacement(mutation, task: basis, project: project)
+      }
+      if TaskRecovery.Action(rawValue: change) != nil {
+        guard let basis, let project else {
+          throw denied("Review the current task and project first.")
+        }
+        try TaskRecovery.authorize(mutation, task: basis, project: project, actor: actor)
+      }
       if change == "verification-policy" {
         guard projectAuthority, let basis, basis.id == mutation.target,
           project?.id == basis["project_id"]?.string, project?["archived"]?.boolean == false,
@@ -229,7 +260,8 @@ public enum HumanWritePolicy {
         && basis?["created_by"]?.string == actor.id
         && basis?["assignee_id"]?.string == actor.id
       let verifier =
-        change == "verify" && project?.id == basis?["project_id"]?.string
+        (change == "verify" || change == "requeue-verification")
+        && project?.id == basis?["project_id"]?.string
         && project?["archived"]?.boolean == false && basis?["assignee_id"]?.string != actor.id
         && project?["verifiers"]?.array?.contains(.string(actor.id)) == true
       if basis?["project_id"]?.string == "project_adhoc" && !ownAdhoc && !projectAuthority
