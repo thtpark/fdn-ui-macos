@@ -25,6 +25,10 @@ evolution overview, or see only releases with upgrade guidance. Enter a
 version prefix for suggestions. Compare excludes the starting version and
 includes the target. Reading history never starts an upgrade.
 
+Version history requires an installed `agent-cli` from Foundation 0.3.99 or
+later. The full archive also requires a history-enabled server. The pinned
+SDK builds only the Founder update helper.
+
 The server provides the full archive, newest first, up to 50 entries per
 page. **On device** reads the recent history bundled with the installed
 CLI. If the server cannot provide the initial page, the viewer switches to
