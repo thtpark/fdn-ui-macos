@@ -368,3 +368,74 @@ public actor PrivateStore {
     .init(code: "storage", message: "\(action) failed: \(String(cString: strerror(errno))).")
   }
 }
+
+extension PrivateStore {
+  private struct HistoryScope: Codable, Equatable {
+    let settings: ConnectionSettings
+    let binding: IdentityBinding
+  }
+
+  private struct HistoryCache: Codable {
+    let scope: HistoryScope
+    var pages: [SavedHistoryPage]
+  }
+
+  private static let historyScopeFile = "version-history-scope.json"
+  private static let historyFile = "version-history.json"
+  private static let historyBytes = 2 * 1024 * 1024
+
+  // Connection setup checks only this small identity record, never the saved archive.
+  private func activeHistoryScope() -> HistoryScope? {
+    guard let data = try? read(root.appendingPathComponent(Self.historyScopeFile), maxBytes: 16384)
+    else { return nil }
+    return try? JSONDecoder().decode(HistoryScope.self, from: data)
+  }
+
+  private func readHistoryCache() -> HistoryCache? {
+    guard let data = try? read(root.appendingPathComponent(Self.historyFile), maxBytes: Self.historyBytes),
+      let cache = try? JSONDecoder().decode(HistoryCache.self, from: data),
+      cache.pages.count <= 12 else { return nil }
+    return cache
+  }
+
+  // Retain only the last authenticated device/account for this private app root.
+  // A changed identity invalidates pages even if the profile path stayed the same.
+  func bindHistory(settings: ConnectionSettings, binding: IdentityBinding) throws {
+    try ensureDirectory()
+    let scope = HistoryScope(settings: settings, binding: binding)
+    guard activeHistoryScope() != scope else { return }
+    try write(JSONEncoder().encode(scope), name: Self.historyScopeFile, maxBytes: 16384)
+  }
+
+  func saveHistory(_ page: FoundationVersionHistory, query: ReadQuery,
+    settings: ConnectionSettings, binding: IdentityBinding) throws {
+    try ensureDirectory()
+    guard query.kind == .serverHistory, query.search == nil, !page.entries.isEmpty,
+      let scope = activeHistoryScope(), scope.settings == settings, scope.binding == binding
+    else { return }
+    try page.validate(query)
+    let old = readHistoryCache()
+    var cache = HistoryCache(scope: scope, pages: old?.scope == scope ? old?.pages ?? [] : [])
+    cache.pages.removeAll { $0.query == query }
+    cache.pages.insert(.init(id: UUID(), savedAt: Date(), report: page, query: query), at: 0)
+    cache.pages = Array(cache.pages.prefix(12))
+    while !cache.pages.isEmpty {
+      let data = try JSONEncoder().encode(cache)
+      if data.count <= Self.historyBytes {
+        try write(data, name: Self.historyFile, maxBytes: Self.historyBytes)
+        break
+      }
+      cache.pages.removeLast()
+    }
+  }
+
+  func savedHistory(settings: ConnectionSettings, binding: IdentityBinding?) -> [SavedHistoryPage] {
+    guard (try? ensureDirectory()) != nil,
+      let scope = activeHistoryScope(), scope.settings == settings,
+      binding == nil || binding == scope.binding, let cache = readHistoryCache(),
+      cache.scope == scope else { return [] }
+    return cache.pages.filter {
+      $0.query.kind == .serverHistory && (try? $0.report.validate($0.query)) != nil
+    }
+  }
+}

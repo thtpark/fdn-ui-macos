@@ -691,6 +691,8 @@ public actor PreviewCLI: AgentCLI {
   public func query(_ query: ReadQuery) async throws -> CLIResponse {
     let data: JSONValue
     switch query.kind {
+    case .foundationHistory, .serverHistory:
+      data = try FoundationVersionHistory.preview(query)
     case .sharingSessions: data = .array([])
     case .sharing, .sharingStatus:
       throw CLIFailure.invalid("Live sharing is not emulated by Preview.")

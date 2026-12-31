@@ -2,6 +2,7 @@
 
 ## Foundation for macOS 0.4.42 (development)
 
+- Browse **Updates → Version history** with Foundation CLI 0.3.99 or later. Compare versions, review upgrade guidance and revisit saved pages offline.
 - Finish reading the local installer receipt when the installer exits, even if a separate process still holds the progress pipe open.
 - Show when the app is verifying the local Founder. Confirm the installation against the saved server request without an extra release lookup.
 
