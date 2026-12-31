@@ -306,6 +306,7 @@ final class TaskRecurrenceSectionTests: XCTestCase {
     approveDraft.reason = "Approve recurring template under fixed clock"
     let approveMutation = try approveDraft.mutation(for: approveReq)
     _ = try await model.perform(approveMutation)
+    try await waitForFailedScheduleRead(model, taskID: taskID)
 
     let signedOffTask = try XCTUnwrap(model.resource(ReadQuery(.task, id: taskID)).value)
     XCTAssertEqual(signedOffTask["readiness"]?["at"]?.integer, fixedClock)
@@ -443,8 +444,21 @@ final class TaskRecurrenceSectionTests: XCTestCase {
     XCTAssertFalse(snapshot.localizedCaseInsensitiveContains("Schedule status unavailable"))
   }
 
-  func testRetryClearsStaleBlockerShowsNextDueOrDueNowOrNoInventedTimeReadOnly()
-    async throws
+  // Signoff queues a background invalidation. Keep the failure fixture in
+  // place until that read completes, even if the read has not started yet.
+  private func waitForFailedScheduleRead(_ model: AppModel, taskID: String) async throws {
+    let state = model.resource(ReadQuery(.taskRecurrence, id: taskID))
+    let deadline = ContinuousClock.now + .seconds(3)
+    while state.failure == nil || state.loading {
+      guard ContinuousClock.now < deadline else {
+        throw CLIFailure.invalid("Timed out waiting for the failed post-signoff recurrence read.")
+      }
+      try await Task.sleep(for: .milliseconds(1))
+    }
+  }
+
+  private func signedOffWithFailedScheduleRead() async throws
+    -> (AppModel, FixedClockRecurrenceFixtureCLI)
   {
     let fixture = FixedClockRecurrenceFixtureCLI(
       fixedClock: fixedClock, nextDueAt: fixedNextDueAt)
@@ -464,6 +478,33 @@ final class TaskRecurrenceSectionTests: XCTestCase {
     approveDraft.reason = "Initial signoff"
     let approveMutation = try approveDraft.mutation(for: approveReq)
     _ = try await model.perform(approveMutation)
+    try await waitForFailedScheduleRead(model, taskID: taskID)
+    XCTAssertTrue(
+      model.resource(ReadQuery(.taskRecurrence, id: taskID)).failure?
+        .contains("Transient schedule read timeout.") == true)
+    return (model, fixture)
+  }
+
+  func testManualRetryAfterSignoffReadsScheduleAndOccurrencesExactlyOnce() async throws {
+    let (model, fixture) = try await signedOffWithFailedScheduleRead()
+    let taskID = fixture.taskID
+    let reads = await fixture.recurrenceReads
+    XCTAssertEqual(reads, 2, "Signoff must reload the cached schedule once.")
+    await fixture.setRecurrenceMode(
+      .fail(code: "unavailable", message: "Manual retry failed."))
+    try await triggerRefreshAction(model: model, taskID: taskID, fixture: fixture)
+    XCTAssertTrue(
+      model.resource(ReadQuery(.taskRecurrence, id: taskID)).failure?
+        .contains("Manual retry failed.") == true)
+    let writes = await fixture.recordedMutations.count
+    XCTAssertEqual(writes, 1)
+  }
+
+  func testRetryClearsStaleBlockerShowsNextDueOrDueNowOrNoInventedTimeReadOnly()
+    async throws
+  {
+    let (model, fixture) = try await signedOffWithFailedScheduleRead()
+    let taskID = fixture.taskID
 
     let mutationsAfterSignoff = await fixture.recordedMutations.count
     let proposalsAfterSignoff = model.proposals.count

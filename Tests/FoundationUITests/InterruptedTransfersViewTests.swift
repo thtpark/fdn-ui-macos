@@ -535,8 +535,21 @@ final class InterruptedTransfersViewTests: XCTestCase {
       longEntry.presentation.reason.count,
       InterruptedTransferPresentation.maxReasonCharacters
     )
-    XCTAssertTrue(longEntry.presentation.reason.contains("bytes/offset"))
-    XCTAssertTrue(longEntry.presentation.reason.contains("HTTP/1.1"))
+    XCTAssertEqual(longEntry.presentation.reason, InterruptedTransferPresentation.SafeReasonCategory.verification.rawValue)
+    for direction in ["upload", "download"] {
+      let secret = FileTransferJournal(
+        id: "ui_credential", binding: binding, settings: settings, direction: direction,
+        declaration: .object(["name": .string("passcode=123456.pdf")]),
+        failure: "Relay rejected otp=123456")
+      for failure in [nil, "Custom failure 123456"] as [String?] {
+        let row = InterruptedTransferPresentation(journal: secret, retryFailureOverride: failure)
+        XCTAssertEqual(row.fullFileName, "Unnamed file")
+        for label in [row.fullFileName, row.displayTitle, row.reason, row.accessibilitySummaryLabel,
+          row.reconcileAccessibilityLabel] {
+          XCTAssertFalse(label.contains("123456"))
+        }
+      }
+    }
 
     let forbidden = [
       "ui_11111111", "ui_22222222", "ui_33333333", "ui_44444444", "ui_55555555", "ui_66666666",
@@ -1011,7 +1024,7 @@ final class InterruptedTransfersViewTests: XCTestCase {
     await cli.failNextTransferMutation(
       code: "unavailable",
       message:
-        "Relay retry write failed for /Users/alice/Quarterly Plans/retry-notes.txt on \(uploadJournalID) with Bearer retrysecret999"
+        "Relay retry write failed otp=123456 for /Users/alice/Quarterly Plans/retry-notes.txt on \(uploadJournalID) with Bearer retrysecret999"
     )
     do {
       let uploadButton = try XCTUnwrap(
@@ -1042,7 +1055,7 @@ final class InterruptedTransfersViewTests: XCTestCase {
     assertNoLeakedIdentifiersPathsOrSecrets(
       axNodes: retryFailAX,
       ocrText: retryFailOCR,
-      extraForbidden: [uploadJournalID, downloadJournalID, "retry-notes.txt", "retrysecret999"],
+      extraForbidden: [uploadJournalID, downloadJournalID, "retry-notes.txt", "retrysecret999", "otp=123456"],
       context: "\(prefix) retry failure state"
     )
     let retrySpoken = retryFailAX.map { [$0.label, $0.value].joined(separator: " ") }.joined(
@@ -1156,7 +1169,7 @@ final class InterruptedTransfersViewTests: XCTestCase {
     assertNoLeakedIdentifiersPathsOrSecrets(
       axNodes: clearedAX,
       ocrText: clearedOCR,
-      extraForbidden: [uploadJournalID, downloadJournalID, "retry-notes.txt", "retrysecret999"],
+      extraForbidden: [uploadJournalID, downloadJournalID, "retry-notes.txt", "retrysecret999", "otp=123456"],
       context: "\(prefix) cleared state"
     )
 

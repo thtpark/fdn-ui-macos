@@ -449,10 +449,8 @@ struct InterruptedTransferPresentation: Equatable, Sendable {
     if SafeReasonCategory(rawValue: flattened) != nil || flattened == safeErrorFallback {
       return (flattened, true)
     }
-    if containsUnsafeDiagnosticContent(in: flattened) {
-      return (categorizedSafeReason(for: flattened).rawValue, true)
-    }
-    return (truncateReason(flattened, limit: maxReasonCharacters), true)
+    // Diagnostic text comes from arbitrary peers and tools. Only emit a local category.
+    return (categorizedSafeReason(for: flattened).rawValue, true)
   }
 
   static func categorizedSafeReason(for raw: String) -> SafeReasonCategory {
@@ -521,22 +519,6 @@ struct InterruptedTransferPresentation: Equatable, Sendable {
     return .fallback
   }
 
-  private static func truncateReason(_ text: String, limit: Int) -> String {
-    guard text.count > limit, limit > 8 else { return text }
-    let budget = limit - 1
-    let prefix = String(text.prefix(budget))
-    if let spaceIdx = prefix.lastIndex(of: " "),
-      prefix.distance(from: prefix.startIndex, to: spaceIdx) >= max(16, budget - 28)
-    {
-      let candidate = String(prefix[..<spaceIdx])
-        .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ",;:")))
-      if !candidate.isEmpty {
-        return candidate + "…"
-      }
-    }
-    return prefix.trimmingCharacters(in: .whitespaces) + "…"
-  }
-
   private static func collapseWhitespace(_ raw: String) -> String {
     var scalars = String.UnicodeScalarView()
     scalars.reserveCapacity(raw.unicodeScalars.count)
@@ -557,11 +539,6 @@ struct InterruptedTransferPresentation: Equatable, Sendable {
     return String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  private static let allowedSlashTermsRegex: NSRegularExpression? = try? NSRegularExpression(
-    pattern: #"\b(?:bytes/offset|size/sha-256|http/(?:1\.[01]|2(?:\.0)?|3)|tcp/ip|tls/ssl|i/o)\b"#,
-    options: [.caseInsensitive]
-  )
-
   private static let httpAuthDeniedRegex: NSRegularExpression? = try? NSRegularExpression(
     pattern: #"\b(?:http(?:/\d(?:\.\d)?)?\s+|status\s*[:=]?\s*)(?:401|403)\b"#,
     options: [.caseInsensitive]
@@ -574,6 +551,8 @@ struct InterruptedTransferPresentation: Equatable, Sendable {
 
   private static let explicitCredentialAndIdentifierRegexes: [NSRegularExpression] = {
     let specs: [(String, NSRegularExpression.Options)] = [
+      (#"(?i)(?:pass[ _-]?code|otp|one[ _-]?time[ _-]?(?:password|code)|pin)\s*(?:=|:|%3d|%3a)"#, []),
+      (#"[a-zA-Z][a-zA-Z0-9_-]*\s*(?:=|%3[dD])\s*[^\s]"#, []),
       (#"-----BEGIN [A-Z0-9 ]*KEY-----"#, []),
       (
         #"(?<![A-Za-z0-9])(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp\d+)(?![A-Za-z0-9])"#,
@@ -643,24 +622,6 @@ struct InterruptedTransferPresentation: Equatable, Sendable {
     options: []
   )
 
-  private static let diagnosticPathAndFileRegexes: [NSRegularExpression] = {
-    let specs: [(String, NSRegularExpression.Options)] = [
-      (#"(?:^|[\s"'“(])~"#, []),
-      (#"%(?:2[fF]|5[cC])"#, []),
-      (#"\b[A-Za-z]:(?=[\\/]|[A-Za-z])"#, []),
-      (
-        #"(?:"[^"]*"|“[^”]*”|`[^`]*`|(?<![A-Za-z0-9])‘[^’]*’|(?<![A-Za-z0-9])'[^']*'(?![A-Za-z0-9]))"#,
-        []
-      ),
-      (#"(?:[A-Za-z0-9_-]\.[A-Za-z]{2,10}\b|(?:^|[\s([<{])\.[A-Za-z][A-Za-z0-9._-]*)"#, []),
-      (
-        #"(?:\$(?:HOME|TMPDIR)\b|%(?:USERPROFILE|APPDATA|LOCALAPPDATA)%|\b(?:CoreSimulator|Application Support|Group Containers|Mobile Documents|TemporaryItems)\b)"#,
-        [.caseInsensitive]
-      ),
-    ]
-    return specs.compactMap { try? NSRegularExpression(pattern: $0.0, options: $0.1) }
-  }()
-
   private static func matchesRegex(_ regex: NSRegularExpression?, in text: String) -> Bool {
     guard let regex else { return false }
     let range = NSRange(text.startIndex..<text.endIndex, in: text)
@@ -669,26 +630,5 @@ struct InterruptedTransferPresentation: Equatable, Sendable {
 
   static func containsExplicitCredentialOrInternalIdentifier(in text: String) -> Bool {
     explicitCredentialAndIdentifierRegexes.contains { matchesRegex($0, in: text) }
-  }
-
-  private static func containsUnsafeDiagnosticContent(in flattened: String) -> Bool {
-    if flattened.contains("\\") {
-      return true
-    }
-    if flattened.contains("/") {
-      var stripped = flattened
-      if let allowedSlashTermsRegex {
-        let range = NSRange(stripped.startIndex..<stripped.endIndex, in: stripped)
-        stripped = allowedSlashTermsRegex.stringByReplacingMatches(
-          in: stripped, options: [], range: range, withTemplate: " ")
-      }
-      if stripped.contains("/") {
-        return true
-      }
-    }
-    if containsExplicitCredentialOrInternalIdentifier(in: flattened) {
-      return true
-    }
-    return diagnosticPathAndFileRegexes.contains { matchesRegex($0, in: flattened) }
   }
 }
