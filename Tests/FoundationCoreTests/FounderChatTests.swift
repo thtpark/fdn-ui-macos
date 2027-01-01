@@ -648,6 +648,7 @@ final class FounderChatTests: XCTestCase {
       actor: actor, uiSnapshot: .object([:]), availableCommands: ["status", "task list"],
       conversation: conversation, currentPrompt: "Inspect all agent logs",
       stepObservations: observations, providerID: "gemini", model: "gemini-2.5-pro")
+    XCTAssertTrue(geminiPrompt.contains("P1=4, P2=3, P3=2, P4=1"))
     XCTAssertGreaterThan(geminiPrompt.utf8.count, 512 * 1024)
     XCTAssertLessThanOrEqual(geminiPrompt.utf8.count, gemini25.targetPromptBytes)
 

@@ -190,7 +190,7 @@ struct TaskWorkspace: View {
   }
 
   @ViewBuilder private var focusContent: some View {
-    let awaiting = model.resource(awaitingQuery).items
+    let awaiting = TaskPriorityLevel.sorted(model.resource(awaitingQuery).items)
     let mentions = model.resource(ReadQuery(.mentions)).items
     let assigned = model.resource(assignedQuery).items.filter { task in
       let status = task["status"]?.string ?? ""
@@ -237,7 +237,7 @@ struct TaskWorkspace: View {
             }
             if !assigned.isEmpty {
               focusSection("Assigned to me", count: assigned.count) {
-                ForEach(assigned, id: \.id) { task in
+                ForEach(TaskPriorityLevel.sorted(assigned), id: \.id) { task in
                   focusTaskButton(task)
                 }
               }

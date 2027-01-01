@@ -125,15 +125,12 @@ public struct TaskFilters: Codable, Hashable, Sendable {
 
   public func matching(_ tasks: [JSONValue]) -> [JSONValue] {
     let text = search.trimmingCharacters(in: .whitespacesAndNewlines)
-    return tasks.filter {
+    let matches = tasks.filter {
       text.isEmpty
         || ($0["title"]?.string ?? "").localizedCaseInsensitiveContains(text)
         || ($0.id ?? "").localizedCaseInsensitiveContains(text)
-    }.sorted {
-      let first = $0["updated_at"]?.integer ?? 0
-      let second = $1["updated_at"]?.integer ?? 0
-      return first == second ? ($0.id ?? "") < ($1.id ?? "") : first > second
     }
+    return TaskPriorityLevel.sorted(matches)
   }
 }
 

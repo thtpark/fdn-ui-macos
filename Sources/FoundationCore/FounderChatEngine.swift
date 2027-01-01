@@ -59,6 +59,10 @@ public enum FounderChatPrompt {
       "In human-facing Markdown inside 'reply', prefix complete Foundation entity IDs with @ (e.g. @task_..., @agent_..., @project_..., @message_..., @run_..., @entry_...) outside code blocks so the UI renders named links."
     )
 
+    let ranks = TaskPriorityLevel.allCases.map { "\($0.label)=\($0.rawValue)" }
+    lines.append(
+      "Describe task priorities as P1 (highest) through P4 (lowest). Use the stored rank in JSON reads and writes, \(ranks.joined(separator: ", ")). Importance is independent."
+    )
     lines.append("\nACTION_SCHEMA")
     var schema = """
       1. {"type":"ui_navigate","section":"overview|chat|messages|tasks|projects|agents|usage|notes|files|publications|activity|knowledge|workspaces|providers|sessions|devices|diagnostics|help|connection","entity_id":"optional ID","task_id":"...","task_tab":"Overview|Activity|Comments|Worklogs|Runs & result|History|Technical","room_id":"...","room_filter":"all|direct|group|project","message_id":"...","agent_id":"...","project_id":"...","diagnostics_agent_id":"...","note_scope":"company|project|agent","note_target":"...","back":false,"refresh":false}
