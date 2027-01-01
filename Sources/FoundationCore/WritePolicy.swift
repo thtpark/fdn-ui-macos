@@ -173,6 +173,9 @@ public enum HumanWritePolicy {
         throw denied("Only Founder or this agent itself may change its preferred defaults.")
       }
     case .taskCreate:
+      if mutation.body["completion_mode"] != nil && !projectAuthority {
+        throw denied("Only project leadership can set a completion mode.")
+      }
       if mutation.body["skip_verification"]?.boolean == true {
         guard projectAuthority, project?.id == mutation.body["project_id"]?.string,
           project?["archived"]?.boolean == false, TaskVerificationPolicy.canSkip(mutation.body)
@@ -216,6 +219,16 @@ public enum HumanWritePolicy {
       }
     case .taskChange:
       let change = mutation.body["kind"]?.string ?? ""
+      if ["completion-mode", "dismiss-support", "inherit-priority"].contains(change)
+        && !projectAuthority
+      {
+        throw denied("Only project leadership can change ownership or support policy.")
+      }
+      if change == "request-support" && !projectAuthority
+        && basis?["coordination"]?["owner_id"]?.string != actor.id
+      {
+        throw denied("Only the accountable owner or project leadership can request support.")
+      }
       if change == "verification-policy" {
         guard projectAuthority, let basis, basis.id == mutation.target,
           project?.id == basis["project_id"]?.string, project?["archived"]?.boolean == false,

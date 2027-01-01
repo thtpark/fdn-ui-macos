@@ -296,6 +296,7 @@ struct RegistryWorkspace: View {
         {
           FullTextSection(title: "Description", text: description)
         }
+        ProjectSupportRoutes(model: model, project: value)
         if let id = value.id {
           HStack(spacing: 12) {
             Button("Project tasks", systemImage: "checklist") {

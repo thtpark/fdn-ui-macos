@@ -649,6 +649,11 @@ final class FounderChatTests: XCTestCase {
       conversation: conversation, currentPrompt: "Inspect all agent logs",
       stepObservations: observations, providerID: "gemini", model: "gemini-2.5-pro")
     XCTAssertTrue(geminiPrompt.contains("P1=4, P2=3, P3=2, P4=1"))
+    for action in [
+      "completion-mode", "finish-it", "review-only", "request-support", "support_routes",
+    ] {
+      XCTAssertTrue(geminiPrompt.contains(action))
+    }
     XCTAssertGreaterThan(geminiPrompt.utf8.count, 512 * 1024)
     XCTAssertLessThanOrEqual(geminiPrompt.utf8.count, gemini25.targetPromptBytes)
 

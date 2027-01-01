@@ -209,9 +209,12 @@ public enum ChatCommandPolicy {
     case .projectDelegate:
       return .requiresConfirmation(
         ProjectDelegation.Role(input: mutation.body).warning(revoke: mutation.body["revoke"]?.boolean == true))
+    case .projectChange where mutation.body["support_routes"] != nil:
+      return .requiresConfirmation("Changes which agents can receive requests for project support.")
     case .taskChange:
       let changeKind = (mutation.body["kind"]?.string ?? "").lowercased()
       let status = (mutation.body["status"]?.string ?? "").lowercased()
+      if let risk = ownershipRisk(changeKind) { return risk }
       if changeKind == "verification-policy" {
         return .requiresConfirmation("Changes verification and invalidates task approval.")
       }
@@ -228,6 +231,16 @@ public enum ChatCommandPolicy {
       return classifyCLIWrite(arguments: args, input: mutation.body["input"])
     default:
       return .nonDestructive
+    }
+  }
+
+  private static func ownershipRisk(_ kind: String) -> ChatCommandRisk? {
+    switch kind {
+    case "completion-mode":
+      .requiresConfirmation("Changes completion mode and requires renewed readiness approval.")
+    case "dismiss-support":
+      .requiresConfirmation("Removes the support dependency and closes any outstanding request.")
+    default: nil
     }
   }
 
@@ -256,10 +269,13 @@ public enum ChatCommandPolicy {
     case "upgrade apply", "software rollout", "software activate":
       return .requiresConfirmation(
         "Applies a Foundation software or schema upgrade that cannot be downgraded.")
+    case "project change" where input?["support_routes"] != nil:
+      return .requiresConfirmation("Changes which agents can receive requests for project support.")
     case "task change":
       if let obj = input {
         let kind = (obj["kind"]?.string ?? "").lowercased()
         let status = (obj["status"]?.string ?? "").lowercased()
+        if let risk = ownershipRisk(kind) { return risk }
         if kind == "verification-policy" {
           return .requiresConfirmation("Changes verification and invalidates task approval.")
         }

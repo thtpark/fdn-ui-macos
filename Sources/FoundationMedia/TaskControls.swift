@@ -153,6 +153,7 @@ public struct TaskIssueRow: View {
   let project: String
   let assignee: String
   let priority: TaskPriorityLevel?
+  let taskKind: String
   let updatedAt: Int64?
 
   public init(task: JSONValue, project: String, assignee: String) {
@@ -160,6 +161,16 @@ public struct TaskIssueRow: View {
     key = task.id ?? "Unknown key"
     status = task["status"]?.string ?? ""
     priority = TaskPriorityLevel(task: task)
+    let ownership = TaskOwnership(task)
+    if ownership.isSupport {
+      taskKind = "Support"
+    } else if !ownership.pending.isEmpty {
+      taskKind = "Waiting for help"
+    } else if ownership.mode == .collaborative {
+      taskKind = "Task"
+    } else {
+      taskKind = ownership.mode?.title ?? "Task"
+    }
     updatedAt = task["updated_at"]?.integer
     self.project = project
     self.assignee = assignee
@@ -168,8 +179,8 @@ public struct TaskIssueRow: View {
   public var body: some View {
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 12) {
-        Text("Task").font(.caption).foregroundStyle(.secondary)
-          .lineLimit(1).truncationMode(.middle).frame(width: 100, alignment: .leading)
+        Text(taskKind).font(.caption).foregroundStyle(.secondary)
+          .lineLimit(2).frame(width: 100, alignment: .leading)
         EntityText(title).font(.subheadline.weight(.semibold)).lineLimit(1)
           .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
         TaskStateLabel(status: status).frame(width: 150, alignment: .leading)
@@ -192,7 +203,7 @@ public struct TaskIssueRow: View {
       }.frame(minWidth: 900, minHeight: 44)
       VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-          Text("Task").font(.caption).foregroundStyle(.secondary)
+          Text(taskKind).font(.caption).foregroundStyle(.secondary)
             .lineLimit(1).truncationMode(.middle)
           Spacer(minLength: 0)
           priorityFlag

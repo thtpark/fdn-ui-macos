@@ -24,6 +24,36 @@ final class ProjectGovernanceTests: XCTestCase {
     return model
   }
 
+  func testOwnerCanRequestSupportWithoutChangingProjectPolicy() async throws {
+    let model = try await model(founder: false)
+    defer { model.disconnect() }
+    let actor = try XCTUnwrap(model.actor)
+    let binding = try XCTUnwrap(model.binding)
+    let project = try XCTUnwrap(model.projects.first { $0.id == PreviewIDs.project })
+    let task: JSONValue = .object([
+      "id": .string(PreviewIDs.task), "project_id": .string(PreviewIDs.project),
+      "revision": .integer(3), "status": .string("todo"), "assignee_id": .string(actor.id),
+      "coordination": .object(["owner_id": .string(actor.id)]),
+      "completion_mode": .string("finish-it"),
+    ])
+    let state = TaskOwnership(task)
+    let request = try state.request(
+      capability: "Review", outcome: "Measure results", acceptance: "Supply evidence")
+    XCTAssertNoThrow(
+      try HumanWritePolicy.check(
+        request, actor: actor, binding: binding, basis: task, project: project))
+    let mode = try state.changeMode(.collaborative, owner: "")
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        mode, actor: actor, binding: binding, basis: task, project: project))
+    let routes = try SupportRoutes.change(
+      project: project, replacing: nil, capability: "Review", agents: [PreviewIDs.atlas],
+      automatic: true)
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        routes, actor: actor, binding: binding, basis: project, project: project))
+  }
+
   func testGrantAndRemoveUseExactProjectAndAgent() async throws {
     let model = try await model()
     defer { model.disconnect() }

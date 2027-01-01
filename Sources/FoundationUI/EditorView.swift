@@ -305,7 +305,11 @@ struct EditorView: View {
     case .taskRecurrence: recurrenceFields
     case .taskRecurrenceReconcile: recurrenceReconcileFields
     case .taskAssign:
-      agentPicker("Assignee", selection: $draft.assignee)
+      if let task = request.basis, TaskOwnership(task).isSupport {
+        SupportAssigneePicker(model: model, task: task, agentID: $draft.assignee)
+      } else {
+        agentPicker("Assignee", selection: $draft.assignee)
+      }
       if let warning = model.assigneeAvailabilityWarning(for: draft.assignee) {
         Label(warning, systemImage: "exclamationmark.triangle.fill")
           .font(.callout)
@@ -589,15 +593,21 @@ struct EditorView: View {
           }
         }
       }
-      field("Title (up to 512 UTF-8 bytes)", text: $draft.title)
-      multiline("Instructions", text: $draft.description)
-      multiline("Acceptance criteria", text: $draft.criteria)
+      if request.basis?["support_for"]?["task_id"]?.string != nil {
+        Text("Support scope is fixed. Changing priority overrides the parent priority.")
+          .font(.callout).foregroundStyle(.secondary)
+      } else {
+        field("Title (up to 512 UTF-8 bytes)", text: $draft.title)
+        multiline("Instructions", text: $draft.description)
+        multiline("Acceptance criteria", text: $draft.criteria)
+      }
       if request.kind == .taskCreate {
         field(
           "Related task ID (optional)",
           text: Binding(
             get: { draft.relatedTaskID ?? "" },
             set: { draft.relatedTaskID = $0.isEmpty ? nil : $0 }))
+        CompletionCreationFields(model: model, draft: $draft)
         Toggle(
           "Recurring task",
           isOn: Binding(

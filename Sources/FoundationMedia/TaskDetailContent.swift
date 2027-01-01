@@ -38,6 +38,7 @@ public struct TaskDetailContent<ScrollBackground: View>: View {
             TaskReadStatus(state: state)
             if let task = state.value {
               TaskDetailHeading(model: model, task: task, id: id, actionsEnabled: actionsEnabled)
+              TaskOwnershipPanel(model: model, task: task, enabled: actionsEnabled)
               if geometry.size.width >= 700 && !typeSize.isAccessibilitySize {
                 HStack(alignment: .top, spacing: 24) {
                   TaskMainColumn(
@@ -136,7 +137,7 @@ private struct TaskOptionsMenu: View {
     Menu {
       action("Edit details…", .taskEdit)
       Divider()
-      action("Assign…", .taskAssign)
+      action("Assign…", .taskAssign, allowed: TaskOwnership(task).mode != .finishIt)
       action("Provider / model…", .taskProvider)
       #if os(macOS)
         if task["assignee_id"]?.string == model.actor?.id {

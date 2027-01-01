@@ -1365,13 +1365,26 @@ public actor PreviewCLI: AgentCLI {
       object["status"] = .string("draft")
       object["revision"] = .integer(1)
       object["spec_generation"] = .integer(1)
+      if object["completion_mode"]?.string == "finish-it" {
+        object["assignee_id"] = object["coordination"]?["owner_id"]
+      }
       tasks.insert(.object(object), at: 0)
       result = .object(object)
     case .taskChange:
       let index = try index(tasks, mutation.target)
       var task = tasks[index].object!
-      for (key, value) in object where !["kind", "reason"].contains(key) {
-        task[key == "agent_id" ? "assignee_id" : key] = value
+      let kind = object["kind"]?.string ?? ""
+      if ["completion-mode", "request-support", "dismiss-support", "inherit-priority"].contains(
+        kind)
+      {
+        guard mutation.revision == tasks[index]["revision"]?.integer else {
+          throw CLIFailure(code: "conflict", message: "Review the updated task.")
+        }
+        try previewOwnership(mutation, task: &task)
+      } else {
+        for (key, value) in object where !["kind", "reason"].contains(key) {
+          task[key == "agent_id" ? "assignee_id" : key] = value
+        }
       }
       task["revision"] = .integer((task["revision"]?.integer ?? 0) + 1)
       if object["kind"]?.string == "verification-policy" {
@@ -1735,6 +1748,78 @@ public actor PreviewCLI: AgentCLI {
       continuation.onTermination = { _ in Task { await self.removeWatcher(id) } }
     }
   }
+  // Preview never starts a helper. Materialize a draft and both links so reviewers
+  // can navigate between the outcome and the requested assistance.
+  private func previewOwnership(_ mutation: Mutation, task: inout [String: JSONValue]) throws {
+    let body = mutation.body
+    let state = TaskOwnership(.object(task))
+    switch body["kind"]?.string {
+    case "completion-mode":
+      guard let mode = CompletionMode(rawValue: body["completion_mode"]?.string ?? "") else {
+        throw CLIFailure.invalid("Select a completion mode.")
+      }
+      let owner = body["agent_id"]?.string ?? task["assignee_id"]?.string ?? ""
+      _ = try state.changeMode(mode, owner: owner)
+      task["completion_mode"] = .string(mode.rawValue)
+      if mode == .finishIt {
+        var coordination = task["coordination"]?.object ?? [:]
+        coordination["owner_id"] = .string(owner)
+        task["coordination"] = .object(coordination)
+        task["assignee_id"] = .string(owner)
+      }
+      task["readiness"] = nil
+      task["clarity"] = nil
+      task["spec_generation"] = .integer((task["spec_generation"]?.integer ?? 0) + 1)
+    case "request-support":
+      guard let request = body["support_request"], let capability = request["capability"],
+        let outcome = request["outcome"], let criteria = request["acceptance_criteria"],
+        let owner = state.owner, let project = task["project_id"], let rank = task["priority"]
+      else { throw CLIFailure.invalid("Complete the support request.") }
+      let id: JSONValue = .string(
+        "task_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+      let link: JSONValue = .object([
+        "task_id": .string(mutation.target), "owner_id": .string(owner), "capability": capability,
+      ])
+      let child: JSONValue = .object([
+        "id": id, "title": outcome, "description": outcome, "acceptance_criteria": criteria,
+        "status": .string("draft"), "project_id": project, "priority": rank,
+        "spec_generation": .integer(1), "revision": .integer(1), "support_for": link,
+        "parent_id": .string(mutation.target),
+      ])
+      tasks.append(child)
+      let summary: JSONValue = .object([
+        "task_id": id, "capability": capability, "outcome": outcome,
+        "status": .string("draft"), "priority": rank,
+      ])
+      task["support_requests"] = .array(state.requests + [summary])
+      task["pending_dependencies"] = .array((task["pending_dependencies"]?.array ?? []) + [id])
+    case "dismiss-support":
+      guard let id = body["support_task_id"]?.string else {
+        throw CLIFailure.invalid("Choose a support task.")
+      }
+      let index = try index(tasks, id)
+      guard var child = tasks[index].object,
+        child["support_for"]?["task_id"]?.string == mutation.target
+      else {
+        throw CLIFailure.invalid("Choose support linked to this task.")
+      }
+      child["status"] = .string("cancelled")
+      child["revision"] = .integer((child["revision"]?.integer ?? 0) + 1)
+      tasks[index] = .object(child)
+      task["support_requests"] = .array(state.requests.filter { $0["task_id"]?.string != id })
+      task["pending_dependencies"] = .array(
+        task["pending_dependencies"]?.array?.filter { $0.string != id } ?? [])
+    case "inherit-priority":
+      guard var link = task["support_for"]?.object, let id = link["task_id"]?.string else {
+        throw CLIFailure.invalid("Select a supporting task.")
+      }
+      task["priority"] = try find(tasks, id)["priority"]
+      link["priority_override"] = nil
+      task["support_for"] = .object(link)
+    default: break
+    }
+  }
+
   public func observations() -> AsyncThrowingStream<ObservationEvent, any Error> {
     let id = UUID()
     return AsyncThrowingStream { continuation in

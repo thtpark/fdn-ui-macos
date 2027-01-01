@@ -127,6 +127,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var recipient = ""
   public var project = ""
   public var assignee = ""
+  public var completionMode: CompletionMode?
   public var provider = "copilot"
   public var model = ""
   public var choice = ""
@@ -196,7 +197,8 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     assignee = basis?["assignee_id"]?.string ?? ""
     let remotePreferences = request.kind == .preferences && !request.target.isEmpty
     let preferenceBasis = remotePreferences ? basis?["preferences"] : basis
-    provider = preferenceBasis?["provider"]?.string ?? (remotePreferences ? "" : "copilot")
+    let usePreferences = remotePreferences || request.kind == .taskAssign
+    provider = preferenceBasis?["provider"]?.string ?? (usePreferences ? "" : "copilot")
     model = preferenceBasis?["model"]?.string ?? ""
     priority = Self.storedPriority(basis)
     importance = Int(basis?["importance"]?.integer ?? 2)
@@ -399,11 +401,32 @@ public struct EditorDraft: Codable, Hashable, Sendable {
             fields["recurrence"] = try buildRecurrenceRuleJSON()
           }
         }
+        if let completionMode, completionMode != .collaborative {
+          guard !repetitive, project != "project_adhoc" else {
+            throw CLIFailure.invalid(
+              "Choose Collaborative for templates and standalone Adhoc tasks.")
+          }
+          fields["completion_mode"] = .string(completionMode.rawValue)
+          if completionMode == .finishIt {
+            guard EntityReference(id: assignee)?.kind == .agent else {
+              throw CLIFailure.invalid("Choose an accountable owner.")
+            }
+            fields["coordination"] = .object(["owner_id": .string(assignee)])
+          }
+        }
         result = Mutation(.taskCreate, body: .object(fields))
       } else {
         try text(reason, "Reason", maximum: 8192)
         var fields: [String: JSONValue] = [:]
         if let basis = request.basis {
+          if basis["support_for"]?["task_id"]?.string != nil
+            && (title != (basis["title"]?.string ?? "")
+              || description != (basis["description"]?.string ?? "")
+              || criteria != (basis["acceptance_criteria"]?.string ?? ""))
+          {
+            throw CLIFailure.invalid(
+              "Support scope is fixed. Request new assistance for a different outcome.")
+          }
           if title != (basis["title"]?.string ?? "") { fields["title"] = .string(title) }
           if description != (basis["description"]?.string ?? "") {
             fields["description"] = .string(description)
