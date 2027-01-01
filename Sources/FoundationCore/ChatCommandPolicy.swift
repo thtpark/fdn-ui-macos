@@ -195,6 +195,8 @@ public enum ChatCommandPolicy {
 
   public static func classifyMutation(_ mutation: Mutation) -> ChatCommandRisk {
     switch mutation.kind {
+    case .workRecheck:
+      return .requiresConfirmation("Requests a recheck for the selected blocked operation.")
     case .fileDelete:
       return .requiresConfirmation("Permanently deletes a Foundation file and its stored content.")
     case .runtimeReset:
@@ -208,7 +210,8 @@ public enum ChatCommandPolicy {
         "Restarts native identity and worker services on the target computer.")
     case .projectDelegate:
       return .requiresConfirmation(
-        ProjectDelegation.Role(input: mutation.body).warning(revoke: mutation.body["revoke"]?.boolean == true))
+        ProjectDelegation.Role(input: mutation.body).warning(
+          revoke: mutation.body["revoke"]?.boolean == true))
     case .taskChange:
       let changeKind = (mutation.body["kind"]?.string ?? "").lowercased()
       let status = (mutation.body["status"]?.string ?? "").lowercased()
@@ -238,7 +241,8 @@ public enum ChatCommandPolicy {
     switch pair {
     case "project delegate":
       return .requiresConfirmation(
-        ProjectDelegation.Role(input: input ?? .null).warning(revoke: input?["revoke"]?.boolean == true))
+        ProjectDelegation.Role(input: input ?? .null).warning(
+          revoke: input?["revoke"]?.boolean == true))
     case "device revoke":
       return .requiresConfirmation(
         "Permanently revokes an enrolled Founder device and blocks its credentials.")

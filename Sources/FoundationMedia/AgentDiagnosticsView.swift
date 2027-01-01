@@ -116,6 +116,11 @@ public struct AgentDiagnosticsPanel: View {
         .foregroundStyle(.orange).accessibilityIdentifier("diagnostics-offline")
       }
       if model.canReadDiagnostics(agentID) {
+        if model.connected && model.availableCommands.contains("agent recovery") {
+          WorkRecoveryView(
+            model: model, agentID: agentID,
+            enabled: controlsAvailable && !unresolved && !pendingRestart)
+        }
         savedDiagnostics
         if model.actor?.founder == true { controls }
         operationHistory
@@ -222,6 +227,12 @@ public struct AgentDiagnosticsPanel: View {
         }
       }
       LabeledContent("Authoritative mode", value: value["mode"]?.string ?? "Unknown")
+      if model.connected, value["state"]?.string == "blocked",
+        !model.availableCommands.contains("agent recovery")
+      {
+        Text("Update the local CLI and reconnect to inspect individual operations.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
       if let reason = value["reason"]?.string, !reason.isEmpty {
         let state = value["state"]?.string ?? ""
         let formattedReason =
@@ -413,7 +424,17 @@ public struct AgentDiagnosticsPanel: View {
       }
       ForEach(actions) { proposal in
         VStack(alignment: .leading, spacing: 10) {
-          if let value = model.diagnosticOperation(proposal) {
+          if proposal.mutation.kind == .workRecheck {
+            Label("Work recheck", systemImage: "arrow.triangle.2.circlepath")
+              .font(.headline)
+            if let id = proposal.mutation.body["recovery_id"]?.string {
+              Text("Operation \(id.prefix(12)) · \(proposal.createdAt.formatted())")
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            if proposal.state == .accepted {
+              Text("Recheck queued. Check the latest worker report for progress.")
+            }
+          } else if let value = model.diagnosticOperation(proposal) {
             switch Result(catching: { try AgentControlOperation(value) }) {
             case .success(let operation):
               Text("\(operation.kind) - \(operation.state)").font(.headline)

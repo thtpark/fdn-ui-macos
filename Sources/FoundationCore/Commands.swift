@@ -14,8 +14,8 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       noteContext
     case knowledge, knowledgeItem, knowledgeHistory, workspaces, inventory, inventoryRefresh,
       preferences, provider
-    case sessions, session, grants, grant, screens, devices, diagnostics, operation, retention,
-      upgrade,
+    case sessions, session, grants, grant, screens, devices, diagnostics, workRecovery, operation,
+      retention, upgrade,
       configuration, guides, guide, doctor, events, additionStatus, assistanceStatus, environment,
       modelOptions, usage, usageQuery,
       announcementAudience
@@ -86,7 +86,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
 
   public var subscribable: Bool {
     ![
-      .foundationHistory, .serverHistory,
+      .foundationHistory, .serverHistory, .workRecovery,
       .responsibilities, .responsibility, .provider, .inventoryRefresh, .doctor, .version, .help,
       .additionStatus, .assistanceStatus,
       .announcementAudience,
@@ -270,6 +270,11 @@ public struct ReadQuery: Codable, Hashable, Sendable {
     case .screens: return ["screen", "list"]
     case .devices: return ["device", "list"]
     case .diagnostics: return try entity(["agent", "diagnose"])
+    case .workRecovery:
+      guard EntityReference(id: id)?.kind == .agent else {
+        throw CLIFailure.invalid("Choose an exact agent.")
+      }
+      return try entity(["agent", "recovery"])
     case .operation: return try entity(["agent", "operation"])
     case .retention: return ["retention", "status"]
     case .upgrade: return ["upgrade", "status"]
@@ -292,6 +297,7 @@ public struct ReadQuery: Codable, Hashable, Sendable {
       return
     }
     if kind == .diagnostics { _ = try AgentDiagnosticsRecord(data, agentID: id) }
+    if kind == .workRecovery { _ = try WorkRecovery(data, agentID: id) }
     if kind == .usage { _ = try AgentCreditUsageRecord(data, expectedAgentID: id) }
     if kind == .usageQuery { _ = try UsageQueryResultRecord(data) }
     if kind == .taskRecurrence {
@@ -506,7 +512,7 @@ public struct Mutation: Codable, Hashable, Sendable {
       mentionAcknowledge, requestReport
     case workspaceBind, workspaceEnable, workspaceDisable
     case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
-    case diagnosticRefresh, sessionRepair, runtimeReset, nativeRestart, localModelInit
+    case diagnosticRefresh, workRecheck, sessionRepair, runtimeReset, nativeRestart, localModelInit
     case announcementSend
     case fileBegin, filePutChunk, fileFinalize, filePublish, fileGrant, fileDelete, fileDownloaded
     case publicationCreate, publicationChange
@@ -569,6 +575,9 @@ public struct Mutation: Codable, Hashable, Sendable {
   }
   public var isPause: Bool { kind == .mode && body["mode"]?.string == "manual" }
   public var isAgentControl: Bool {
+    kind == .workRecheck || usesAgentOperation
+  }
+  var usesAgentOperation: Bool {
     [.diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit].contains(
       kind)
   }
@@ -583,6 +592,9 @@ public struct Mutation: Codable, Hashable, Sendable {
         throw CLIFailure.invalid("Choose an exact agent.")
       }
       return ["agent", "diagnose", target, "--refresh"]
+    case .workRecheck:
+      prefix = ["agent", "recheck"]
+      needsTarget = true
     case .sessionRepair:
       prefix = ["agent", "repair"]
       needsTarget = true
@@ -842,7 +854,11 @@ public struct Mutation: Codable, Hashable, Sendable {
         )
       }
       let keys = Set(body.object?.keys.map { $0 } ?? [])
-      if kind == .sessionRepair {
+      if kind == .workRecheck {
+        guard keys == ["reason", "recovery_id"], inspectionID == nil, reason.utf8.count <= 512,
+          let id = body["recovery_id"]?.string, WorkRecovery.validID(id)
+        else { throw CLIFailure.invalid("Choose a single operation from a fresh recovery report.") }
+      } else if kind == .sessionRepair {
         guard keys == ["reason", "session_id", "expected_fence"], inspectionID?.isEmpty == false,
           body["session_id"]?.string?.isEmpty == false,
           body["expected_fence"]?.string?.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression)

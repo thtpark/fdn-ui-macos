@@ -120,6 +120,18 @@ cooperation. Private snapshots remain available when disconnected, scoped to
 the original connection, identity/device and key generation. Stale, missing
 and offline observations are explicitly labelled, never called healthy.
 
+**Work recovery** lists individual operations reported by the selected worker.
+Inspect the reason, time blocked, attempts, planned retry, next action and any
+linked task. The count includes only the isolated operations shown in this report.
+Founder can choose **Recheck** on an eligible operation in a current report.
+Confirming asks the worker to check eligibility again. A queued request leaves
+approvals, existing holds and retry limits intact. Use the next report to verify
+progress.
+
+This view requires a compatible worker and server plus a local CLI advertising
+`agent recovery`. The control also requires `agent recheck`. Earlier installations
+retain the original diagnostic view. Rechecks require a live connection.
+
 Founder can request a fresh inspection, recover an exact proven closed-session
 fence, reset the responsive runtime, or request an independent native service
 restart. Recovery/reset/restart require a reviewed non-secret reason and explicit

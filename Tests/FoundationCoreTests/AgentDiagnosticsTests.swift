@@ -237,6 +237,148 @@ final class AgentDiagnosticsTests: XCTestCase {
     XCTAssertThrowsError(try ReadQuery(.operation, id: "different-request").validate(operation()))
   }
 
+  private func recheck(_ id: String) -> Mutation {
+    Mutation(
+      .workRecheck, target: PreviewIDs.atlas,
+      body: .object(["reason": .string("Check eligibility"), "recovery_id": .string(id)]))
+  }
+
+  func testRecoveryReadAndRecheckRequireExactCurrentFounderOffer() async throws {
+    let query = ReadQuery(.workRecovery, id: PreviewIDs.atlas)
+    XCTAssertFalse(query.subscribable)
+    XCTAssertEqual(try query.arguments(), ["agent", "recovery", PreviewIDs.atlas])
+    let data = try await PreviewCLI().query(query).data
+    try query.validate(data)
+    let report = try WorkRecovery(data, agentID: query.id)
+    let item = try XCTUnwrap(report.items.first)
+    XCTAssertEqual(item.taskID, PreviewIDs.task)
+    XCTAssertEqual(report.observedAt - item.blockedSince, 720)
+    XCTAssertEqual(item.attempts, 2)
+    XCTAssertEqual(item.waitingCount, 1)
+    let request = recheck(item.id)
+    XCTAssertTrue(request.exactReplaySupported)
+    XCTAssertFalse(request.usesAgentOperation)
+    XCTAssertEqual(try request.arguments(), ["agent", "recheck", query.id, "--input", "-"])
+    XCTAssertThrowsError(try ReadQuery(.workRecovery, id: PreviewIDs.ember).validate(data))
+    func check(_ basis: JSONValue, founder: Bool = true) throws {
+      try HumanWritePolicy.check(
+        request, actor: actor(founder: founder), binding: binding(), basis: basis)
+    }
+    try check(data)
+    XCTAssertThrowsError(try check(data, founder: false))
+    var snapshot = try XCTUnwrap(data.object)
+    let entry = try XCTUnwrap(data["items"]?.array?.first)
+    for (key, value) in [
+      ("stale", JSONValue.bool(true)), ("agent_id", .string(PreviewIDs.ember)),
+      ("items", .array([])), ("items", .array([entry, entry])), ("received_at", .integer(0)),
+    ] {
+      var invalid = snapshot
+      invalid[key] = value
+      XCTAssertThrowsError(try check(.object(invalid)))
+    }
+    for (key, value) in [
+      ("id", JSONValue.string(String(repeating: "c", count: 64))), ("can_recheck", .bool(false)),
+      ("attempts", .integer(-1)), ("state", .string("future-state")),
+      ("state", .string("blocked")), ("state", .string("retry-wait")),
+      ("next_retry_at", .integer(report.observedAt + 1)),
+      ("blocked_since_at", .integer(report.observedAt + 1)),
+    ] {
+      var changed = try XCTUnwrap(entry.object)
+      changed[key] = value
+      snapshot["items"] = .array([.object(changed)])
+      XCTAssertThrowsError(try check(.object(snapshot)))
+    }
+    // A worker that has never reported has zero clocks and no eligible operations.
+    snapshot["observed_at"] = .integer(0)
+    snapshot["received_at"] = .integer(0)
+    snapshot["stale"] = .bool(true)
+    snapshot["items"] = .array([])
+    try query.validate(.object(snapshot))
+    XCTAssertThrowsError(try check(.object(snapshot)))
+  }
+
+  func testRecoveryLimitsSnapshotsAndRespectsObservedRetryTime() async throws {
+    let query = ReadQuery(.workRecovery, id: PreviewIDs.atlas)
+    let data = try await PreviewCLI().query(query).data
+    var snapshot = try XCTUnwrap(data.object)
+    var entry = try XCTUnwrap(data["items"]?.array?.first?.object)
+    let observed = try data.requiredInteger("observed_at")
+    entry["state"] = .string("retry-wait")
+    func report(count: Int, retryAt: Int64) throws -> WorkRecovery {
+      entry["next_retry_at"] = .integer(retryAt)
+      entry["waiting_count"] = .integer(Int64(count))
+      snapshot["items"] = .array(
+        (0..<count).map { i in
+          entry["id"] = .string(String(format: "%064x", i))
+          return .object(entry)
+        })
+      return try WorkRecovery(.object(snapshot), agentID: query.id)
+    }
+    let due = try report(count: 32, retryAt: observed)
+    let id = try XCTUnwrap(due.items.first?.id)
+    XCTAssertTrue(due.permitsRecheck(of: id))
+    XCTAssertFalse(try report(count: 1, retryAt: observed + 1).permitsRecheck(of: id))
+    XCTAssertThrowsError(try report(count: 33, retryAt: observed))
+  }
+
+  func testRecheckRejectsExtraAuthorityAndUnrelatedReceipts() throws {
+    let id = String(repeating: "c", count: 64)
+    let request = recheck(id)
+    XCTAssertThrowsError(try recheck("invalid").validate())
+    for (key, value) in [
+      ("force", JSONValue.bool(true)), ("reason", .string(String(repeating: "x", count: 513))),
+      ("approval", .bool(true)), ("task_id", .string(PreviewIDs.task)),
+    ] {
+      var body = try XCTUnwrap(request.body.object)
+      body[key] = value
+      XCTAssertThrowsError(
+        try Mutation(.workRecheck, target: request.target, body: .object(body)).validate())
+    }
+    let receipt: [String: JSONValue] = [
+      "state": .string("queued"), "request_id": .string("request_example"),
+      "agent_id": .string(request.target), "recovery_id": .string(id),
+    ]
+    try WorkRecovery.validateReceipt(.object(receipt), for: request)
+    for value: JSONValue? in [nil, .string(""), .string("  ")] {
+      var wrong = receipt
+      wrong["request_id"] = value
+      XCTAssertThrowsError(try WorkRecovery.validateReceipt(.object(wrong), for: request))
+    }
+    for key in ["state", "agent_id", "recovery_id"] {
+      var wrong = receipt
+      wrong[key] = .string("other")
+      XCTAssertThrowsError(try WorkRecovery.validateReceipt(.object(wrong), for: request))
+    }
+    XCTAssertThrowsError(
+      try Mutation.cliCommand(
+        arguments: ["agent", "recheck", request.target], input: request.body
+      ).validate())
+  }
+
+  @MainActor
+  func testRecheckPreservesExactQueuedReceiptOutsideLegacyDiagnostics() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "WorkRecovery-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = AppModel(
+      preview: true, settings: .init(executable: "/preview"),
+      privateStore: PrivateStore(root: directory), client: PreviewCLI())
+    model.setVisible(true)
+    await model.connect()
+    defer { model.disconnect() }
+    let query = ReadQuery(.workRecovery, id: PreviewIDs.atlas)
+    await model.load(query)
+    let data = try XCTUnwrap(model.resource(query).value)
+    let id = try XCTUnwrap(try WorkRecovery(data, agentID: query.id).items.first?.id)
+    let proposal = try await model.perform(recheck(id))
+    XCTAssertEqual(proposal.state, .accepted)
+    XCTAssertEqual(proposal.result?["state"]?.string, "queued")
+    XCTAssertFalse(try XCTUnwrap(proposal.result?["request_id"]?.string).isEmpty)
+    XCTAssertEqual(proposal.result?["recovery_id"]?.string, id)
+    XCTAssertEqual(model.diagnosticActions(query.id).first?.id, proposal.id)
+    XCTAssertEqual(model.diagnosticOperation(proposal), proposal.result)
+  }
+
   func testCacheIsPrivateConnectionScopedAndRetainsOnlyPermittedAgentRecords() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "AgentDiagnosticCache-\(UUID().uuidString)")

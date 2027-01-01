@@ -299,6 +299,8 @@ public enum DirectCLICommand {
       )
     }
     switch pair {
+    case "agent recheck":
+      return .protectedUI("Choose the exact operation in Agent diagnostics to request a recheck.")
     case "agent add":
       return .protectedUI(
         "Adding an agent requires SSH host-key and credential prompts in the protected human terminal. Use ui_open_sheet with sheet='add_agent'."
@@ -328,6 +330,7 @@ public enum DirectCLICommand {
       "config show", "mode show", "preferences show", "inventory show",
       "agent list", "agent show", "agent identity", "agent operation", "agent add-status",
       "agent model-options", "agent environment", "agent usage", "agent usage-query",
+      "agent recovery",
       "project list", "project show", "device list", "announcement audience",
       "task list", "task show", "task history", "task runs", "task run",
       "discussion list", "discussion show", "mention list",
