@@ -245,4 +245,69 @@ final class EntityReferenceTests: XCTestCase {
           "body": .string("Wrong record"),
         ])))
   }
+
+  func testPublicationVersionValidatesExactSnapshotAndNeverMatchesCurrentMutableHead() throws {
+    let pubID = "publication_11111111111111111111111111111111"
+    let v1ID = "publication_version_11111111111111111111111111111111"
+    let v2ID = "publication_version_22222222222222222222222222222222"
+
+    let v1Publication: JSONValue = .object([
+      "id": .string(pubID),
+      "version_id": .string(v1ID),
+      "kind": .string("skill"),
+      "scope": .string("project"),
+      "target_id": .string(PreviewIDs.project),
+      "title": .string("Release Checklist v1"),
+      "body": .string("APPROVED_V1_CHECKLIST"),
+      "attachments": .array([]),
+      "created_by": .string(PreviewIDs.atlas),
+      "revision": .integer(1),
+    ])
+    let v2Publication: JSONValue = .object([
+      "id": .string(pubID),
+      "version_id": .string(v2ID),
+      "kind": .string("skill"),
+      "scope": .string("project"),
+      "target_id": .string(PreviewIDs.project),
+      "title": .string("Unapproved Draft v2"),
+      "body": .string("UNAPPROVED_V2_DRAFT"),
+      "attachments": .array([]),
+      "created_by": .string(PreviewIDs.atlas),
+      "revision": .integer(2),
+    ])
+    let validV1Wrapper: JSONValue = .object([
+      "id": .string(v1ID),
+      "publication_id": .string(pubID),
+      "publication": v1Publication,
+    ])
+    let substitutedV2Wrapper: JSONValue = .object([
+      "id": .string(v1ID),
+      "publication_id": .string(pubID),
+      "publication": v2Publication,
+    ])
+    let wrongVersionWrapper: JSONValue = .object([
+      "id": .string(v2ID),
+      "publication_id": .string(pubID),
+      "publication": v2Publication,
+    ])
+
+    let v1Ref = try XCTUnwrap(EntityReference(id: v1ID))
+    XCTAssertEqual(v1Ref.kind, .publicationVersion)
+    XCTAssertEqual(v1Ref.query, ReadQuery(.publicationVersion, id: v1ID))
+    XCTAssertEqual(v1Ref.record(in: validV1Wrapper), validV1Wrapper)
+    XCTAssertNil(v1Ref.record(in: v2Publication))
+    XCTAssertNil(v1Ref.record(in: substitutedV2Wrapper))
+    XCTAssertNil(v1Ref.record(in: wrongVersionWrapper))
+    XCTAssertNil(v1Ref.record(in: .object(["id": .string(v1ID), "body": .string("bare object")])))
+
+    XCTAssertNoThrow(try ReadQuery(.publicationVersion, id: v1ID).validate(validV1Wrapper))
+    XCTAssertThrowsError(
+      try ReadQuery(.publicationVersion, id: v1ID).validate(substitutedV2Wrapper))
+    XCTAssertThrowsError(try ReadQuery(.publicationVersion, id: v1ID).validate(wrongVersionWrapper))
+    XCTAssertThrowsError(try ReadQuery(.publicationVersion, id: v1ID).validate(v2Publication))
+    XCTAssertNoThrow(try ReadQuery(.publication, id: pubID).validate(v2Publication))
+    XCTAssertThrowsError(
+      try ReadQuery(.publication, id: "publication_99999999999999999999999999999999").validate(
+        v2Publication))
+  }
 }
