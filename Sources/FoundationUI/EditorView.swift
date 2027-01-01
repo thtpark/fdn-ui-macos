@@ -585,9 +585,11 @@ struct EditorView: View {
       if settings.wrappedValue.trigger == "github" {
         field("GitHub repository (owner/repository)", text: settings.repository)
       } else if settings.wrappedValue.trigger == "tools" {
-        field("Reader names, separated by commas", text: Binding(
-          get: { settings.wrappedValue.readerNames ?? "" },
-          set: { settings.wrappedValue.readerNames = $0 }))
+        field(
+          "Reader names, separated by commas",
+          text: Binding(
+            get: { settings.wrappedValue.readerNames ?? "" },
+            set: { settings.wrappedValue.readerNames = $0 }))
         Text("Use up to four read-only tools already bound on this agent for this project.")
           .font(.callout).foregroundStyle(.secondary)
       }

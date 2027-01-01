@@ -1256,7 +1256,9 @@ public actor PreviewCLI: AgentCLI {
     return CLIResponse(data: data, operationID: nil, warnings: [])
   }
 
-  private func applyCoordination(_ task: inout [String: JSONValue], previous: JSONValue? = nil) throws {
+  private func applyCoordination(_ task: inout [String: JSONValue], previous: JSONValue? = nil)
+    throws
+  {
     guard var fields = task["coordination"]?.object else { return }
     let current = JSONValue.object(task)
     let policy = TaskCoordination(current)
@@ -1265,7 +1267,8 @@ public actor PreviewCLI: AgentCLI {
       task["coordination"] = nil
     } else {
       if policy.owner.isEmpty {
-        fields["owner_id"] = .string(previousPolicy.owner.isEmpty ? PreviewIDs.mira : previousPolicy.owner)
+        fields["owner_id"] = .string(
+          previousPolicy.owner.isEmpty ? PreviewIDs.mira : previousPolicy.owner)
       }
       task["coordination"] = .object(fields)
     }

@@ -191,7 +191,9 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     relatedTaskID = basis?["related_task_id"]?.string
     if request.kind == .taskEdit {
       inputFileIDs = basis?["input_files"]?.array?.compactMap(\.id)
-      publicationVersionIDs = basis?["publication_pins"]?.array?.compactMap { $0["version_id"]?.string }
+      publicationVersionIDs = basis?["publication_pins"]?.array?.compactMap {
+        $0["version_id"]?.string
+      }
     }
     body =
       basis?["content"]?.string
@@ -446,11 +448,13 @@ public struct EditorDraft: Codable, Hashable, Sendable {
           if (attachmentIDs ?? []) != (basis["attachments"]?.array?.compactMap(\.id) ?? []) {
             fields["attachment_ids"] = .array((attachmentIDs ?? []).map(JSONValue.string))
           }
-          if let inputFileIDs, inputFileIDs != (basis["input_files"]?.array?.compactMap(\.id) ?? []) {
+          if let inputFileIDs, inputFileIDs != (basis["input_files"]?.array?.compactMap(\.id) ?? [])
+          {
             fields["input_file_ids"] = .array(inputFileIDs.map(JSONValue.string))
           }
           if let publicationVersionIDs,
-            publicationVersionIDs != (basis["publication_pins"]?.array?.compactMap { $0["version_id"]?.string } ?? [])
+            publicationVersionIDs
+              != (basis["publication_pins"]?.array?.compactMap { $0["version_id"]?.string } ?? [])
           {
             fields["publication_version_ids"] = .array(publicationVersionIDs.map(JSONValue.string))
           }

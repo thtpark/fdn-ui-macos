@@ -216,7 +216,8 @@ public enum ChatCommandPolicy {
     case .taskChange:
       let changeKind = (mutation.body["kind"]?.string ?? "").lowercased()
       if changeKind == "coordinate" {
-        return .requiresConfirmation("Changing prerequisites resets clarity and readiness decisions.")
+        return .requiresConfirmation(
+          "Changing prerequisites resets clarity and readiness decisions.")
       }
       if TaskRecovery.Action(rawValue: changeKind) != nil {
         return .requiresConfirmation("Review the task policy and recovery evidence first.")
@@ -250,7 +251,8 @@ public enum ChatCommandPolicy {
       return .requiresConfirmation(
         ProjectDelegation.Role(input: input ?? .null).warning(revoke: input?["revoke"]?.boolean == true))
     case "device register":
-      return .requiresConfirmation("Review the signed public request before adding a Founder computer.")
+      return .requiresConfirmation(
+        "Review the signed public request before adding a Founder computer.")
     case "device revoke":
       return .requiresConfirmation(
         "Permanently revokes an enrolled Founder device and blocks its credentials.")
@@ -276,7 +278,8 @@ public enum ChatCommandPolicy {
       if let obj = input {
         let kind = (obj["kind"]?.string ?? "").lowercased()
         if kind == "coordinate" {
-          return .requiresConfirmation("Changing prerequisites resets clarity and readiness decisions.")
+          return .requiresConfirmation(
+            "Changing prerequisites resets clarity and readiness decisions.")
         }
         if TaskRecovery.Action(rawValue: kind) != nil {
           return .requiresConfirmation("Review the task policy and recovery evidence first.")

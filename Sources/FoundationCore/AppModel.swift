@@ -760,7 +760,8 @@ public final class AppModel {
       guard session == attempt, !Task.isCancelled else { return }
       let value = response.data
       if [
-        .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment, .taskRecurrence,
+        .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment,
+        .taskRecurrence,
       ].contains(query.kind) {
         try actual.validate(value)
       }
@@ -1675,7 +1676,8 @@ public final class AppModel {
 
   public var operationsSession: UUID? {
     guard connected, settings == connectedSettings, binding != nil,
-      actor?.active == true, actor?.founder == true else { return nil }
+      actor?.active == true, actor?.founder == true
+    else { return nil }
     return session
   }
 
@@ -1913,7 +1915,8 @@ public final class AppModel {
   }
   private func receiveObservation(_ query: ReadQuery, response: CLIResponse) {
     if [
-      .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment, .taskRecurrence,
+      .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment,
+      .taskRecurrence,
     ].contains(query.kind) {
       do {
         try query.validate(response.data)
@@ -2789,7 +2792,8 @@ public final class AppModel {
       let fault =
         (error as? CLIFailure) ?? CLIFailure(code: "internal", message: error.localizedDescription)
       // Registration can commit before the CLI exports its profile.
-      proposal.state = fault.outcomeMayBeUnknown || proposal.mutation.kind == .deviceRegister
+      proposal.state =
+        fault.outcomeMayBeUnknown || proposal.mutation.kind == .deviceRegister
         ? .uncertain : .rejected
       proposal.failure = fault
       do {
@@ -2963,7 +2967,8 @@ public final class AppModel {
       guard query.cursor.isEmpty && relatedKinds.contains(query.kind) else { return false }
       // Responsibilities have no subscription and may be filtered by different owners.
       return query.kind == .responsibilities || visible.contains(query)
-        || (query.kind == .taskRecurrence && (resources[query]?.value != nil || resources[query]?.failure != nil))
+        || (query.kind == .taskRecurrence
+          && (resources[query]?.value != nil || resources[query]?.failure != nil))
         || (resources[query]?.value != nil && (query.id == mutation.target || query.id == data.id))
     }
     if mutation.kind == .responsibilitySet {

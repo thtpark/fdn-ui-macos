@@ -63,7 +63,8 @@ private struct ResponsibilityRow: View {
     switch record["trigger"]?.string {
     case "project": "Project activity"
     case "github": record["repository"]?.string ?? "GitHub"
-    case "tools": record["tools"]?.array?.compactMap(\.string).joined(separator: ", ") ?? "Local readers"
+    case "tools":
+      record["tools"]?.array?.compactMap(\.string).joined(separator: ", ") ?? "Local readers"
     case "schedule": "Schedule"
     default: "Unsupported trigger · update to edit"
     }

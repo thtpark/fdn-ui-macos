@@ -226,7 +226,8 @@ final class AdministrationViewTests: XCTestCase {
       mutation: Mutation(
         .assistanceOpen, target: "grant_fixture",
         body: .object([
-          "provider": .string("codex"), "mode": .string("tmux"), "purpose": .string("authentication"),
+          "provider": .string("codex"), "mode": .string("tmux"),
+          "purpose": .string("authentication"),
         ])), operationID: "op_fixture_signin")
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 900, height: 440), styleMask: [.titled, .closable],
@@ -265,7 +266,8 @@ final class AdministrationViewTests: XCTestCase {
     guard !session.running else { return XCTFail("The fixture did not receive the menu choice.") }
     let result = try await task.value
     XCTAssertEqual(result.data["state"]?.string, "closed")
-    XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("accepted").path))
+    XCTAssertTrue(
+      FileManager.default.fileExists(atPath: directory.appendingPathComponent("accepted").path))
   }
 
   func testProtectedCLIActuallyRunsWithPTYWithoutSavingTranscript() async throws {

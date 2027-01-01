@@ -1943,6 +1943,16 @@ private actor LatestOccurrenceFixtureCLI: AgentCLI {
       "child_task_id": .string(childID),
       "generated_at": .integer(1_798_297_200),
     ])
+    let rule: JSONValue = .object([
+      "cadence": .string("daily"),
+      "interval": .integer(1),
+      "timezone": .string("America/Los_Angeles"),
+      "hour": .integer(7),
+      "minute": .integer(0),
+      "missed_policy": .string("skip"),
+      "inherit_readiness": .bool(true),
+      "revision": .integer(1),
+    ])
     if query == ReadQuery(.task, id: parentID) {
       return CLIResponse(
         data: .object([
@@ -1953,6 +1963,7 @@ private actor LatestOccurrenceFixtureCLI: AgentCLI {
           "acceptance_criteria": .string("Deliver one concise report."),
           "status": .string("todo"),
           "repetitive": .bool(true),
+          "recurrence": rule,
           "assignee_id": .string(PreviewIDs.atlas),
           "priority": .integer(2),
           "importance": .integer(2),
@@ -1966,16 +1977,18 @@ private actor LatestOccurrenceFixtureCLI: AgentCLI {
       return CLIResponse(
         data: .object([
           "task_id": .string(parentID),
-          "rule": .object([
-            "cadence": .string("daily"),
-            "interval": .integer(1),
-            "timezone": .string("America/Los_Angeles"),
-            "hour": .integer(7),
-            "minute": .integer(0),
-            "missed_policy": .string("skip"),
-            "inherit_readiness": .bool(true),
-          ]),
+          "configured": .bool(true),
+          "eligible": .bool(true),
+          "spec_generation": .integer(1),
+          "schedule_revision": .integer(1),
+          "project_epoch": .integer(1),
+          "rule": rule,
+          "server_observed_at": .integer(1_798_297_260),
+          "next_due_at": .integer(1_798_383_600),
+          "pending_due_count": .integer(0),
+          "total_generated": .integer(1),
           "last_occurrence": occurrence,
+          "last_child_status": .string("done"),
         ]),
         operationID: nil, warnings: [])
     }

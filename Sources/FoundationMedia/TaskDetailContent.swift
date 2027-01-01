@@ -876,7 +876,9 @@ public struct TaskRecurrenceSection: View {
         Text("Generated children: \(totalGenerated)")
           .font(.caption).foregroundStyle(.secondary)
         if let last = viewState.lastOccurrence,
-          let occurrence = LatestTaskOccurrence(parentID: taskID, status: .object(["task_id": .string(taskID), "last_occurrence": last]))
+          let occurrence = LatestTaskOccurrence(
+            parentID: taskID,
+            status: .object(["task_id": .string(taskID), "last_occurrence": last]))
         {
           LatestOccurrenceResult(
             model: model, occurrence: occurrence, lastStatus: viewState.lastChildStatus
@@ -898,9 +900,11 @@ public struct TaskRecurrenceSection: View {
 
   @ViewBuilder
   private func ruleSummaryView(rule: JSONValue, scheduleRevision: String) -> some View {
-    if let text = TaskRecurrenceSummary.format(status: .object([
-      "rule": rule, "schedule_revision": .string(scheduleRevision),
-    ])) {
+    if let text = TaskRecurrenceSummary.format(
+      status: .object([
+        "rule": rule, "schedule_revision": .string(scheduleRevision),
+      ]))
+    {
       Text(text)
         .font(.callout).lineSpacing(4)
         .fixedSize(horizontal: false, vertical: true)

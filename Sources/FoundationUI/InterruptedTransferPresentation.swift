@@ -551,7 +551,10 @@ struct InterruptedTransferPresentation: Equatable, Sendable {
 
   private static let explicitCredentialAndIdentifierRegexes: [NSRegularExpression] = {
     let specs: [(String, NSRegularExpression.Options)] = [
-      (#"(?i)(?:pass[ _-]?code|otp|one[ _-]?time[ _-]?(?:password|code)|pin)\s*(?:=|:|%3d|%3a)"#, []),
+      (
+        #"(?i)(?:pass[ _-]?code|otp|one[ _-]?time[ _-]?(?:password|code)|pin)\s*(?:=|:|%3d|%3a)"#,
+        []
+      ),
       (#"[a-zA-Z][a-zA-Z0-9_-]*\s*(?:=|%3[dD])\s*[^\s]"#, []),
       (#"-----BEGIN [A-Z0-9 ]*KEY-----"#, []),
       (

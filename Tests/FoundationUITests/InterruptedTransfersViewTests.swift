@@ -535,7 +535,9 @@ final class InterruptedTransfersViewTests: XCTestCase {
       longEntry.presentation.reason.count,
       InterruptedTransferPresentation.maxReasonCharacters
     )
-    XCTAssertEqual(longEntry.presentation.reason, InterruptedTransferPresentation.SafeReasonCategory.verification.rawValue)
+    XCTAssertEqual(
+      longEntry.presentation.reason,
+      InterruptedTransferPresentation.SafeReasonCategory.verification.rawValue)
     for direction in ["upload", "download"] {
       let secret = FileTransferJournal(
         id: "ui_credential", binding: binding, settings: settings, direction: direction,
@@ -544,8 +546,10 @@ final class InterruptedTransfersViewTests: XCTestCase {
       for failure in [nil, "Custom failure 123456"] as [String?] {
         let row = InterruptedTransferPresentation(journal: secret, retryFailureOverride: failure)
         XCTAssertEqual(row.fullFileName, "Unnamed file")
-        for label in [row.fullFileName, row.displayTitle, row.reason, row.accessibilitySummaryLabel,
-          row.reconcileAccessibilityLabel] {
+        for label in [
+          row.fullFileName, row.displayTitle, row.reason, row.accessibilitySummaryLabel,
+          row.reconcileAccessibilityLabel,
+        ] {
           XCTAssertFalse(label.contains("123456"))
         }
       }
@@ -1055,7 +1059,9 @@ final class InterruptedTransfersViewTests: XCTestCase {
     assertNoLeakedIdentifiersPathsOrSecrets(
       axNodes: retryFailAX,
       ocrText: retryFailOCR,
-      extraForbidden: [uploadJournalID, downloadJournalID, "retry-notes.txt", "retrysecret999", "otp=123456"],
+      extraForbidden: [
+        uploadJournalID, downloadJournalID, "retry-notes.txt", "retrysecret999", "otp=123456",
+      ],
       context: "\(prefix) retry failure state"
     )
     let retrySpoken = retryFailAX.map { [$0.label, $0.value].joined(separator: " ") }.joined(
@@ -1169,7 +1175,9 @@ final class InterruptedTransfersViewTests: XCTestCase {
     assertNoLeakedIdentifiersPathsOrSecrets(
       axNodes: clearedAX,
       ocrText: clearedOCR,
-      extraForbidden: [uploadJournalID, downloadJournalID, "retry-notes.txt", "retrysecret999", "otp=123456"],
+      extraForbidden: [
+        uploadJournalID, downloadJournalID, "retry-notes.txt", "retrysecret999", "otp=123456",
+      ],
       context: "\(prefix) cleared state"
     )
 

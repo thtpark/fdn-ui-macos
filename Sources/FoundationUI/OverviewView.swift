@@ -13,7 +13,9 @@ struct OverviewView: View {
       VStack(alignment: .leading, spacing: 22) {
         PageHeading(title: "Overview") {
           if model.actor?.founder == true {
-            Button { operations = true } label: {
+            Button {
+              operations = true
+            } label: {
               Label("Operations", systemImage: "rectangle.3.group")
             }
             .disabled(model.operationsSession == nil)

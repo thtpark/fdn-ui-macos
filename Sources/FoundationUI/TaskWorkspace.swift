@@ -29,7 +29,8 @@ struct TaskWorkspace: View {
   private var listQueries: [ReadQuery] {
     switch resolvedMode {
     case .focus: [awaitingQuery, assignedQuery, ReadQuery(.mentions), summaryQuery]
-    case .board: model.taskFilters.hasCoordinationFilter ? [boardQuery] : [boardQuery, summaryQuery]
+    case .board:
+      model.taskFilters.hasCoordinationFilter ? [boardQuery] : [boardQuery, summaryQuery]
     case .list: model.taskFilters.hasCoordinationFilter ? [listQuery] : [listQuery, summaryQuery]
     }
   }
@@ -63,7 +64,8 @@ struct TaskWorkspace: View {
       ? model.resource(boardQuery).items
       : model.resource(listQuery).items
     return TaskSummaryRecord.fromLoadedTasks(
-      model.taskFilters.hasCoordinationFilter ? model.taskFilters.matching(fallbackItems) : fallbackItems,
+      model.taskFilters.hasCoordinationFilter
+        ? model.taskFilters.matching(fallbackItems) : fallbackItems,
       projectID: model.taskFilters.project,
       assigneeID: resolvedMode == .list && model.taskFilters.mine
         ? (model.actor?.id ?? "") : model.taskFilters.assignee,
