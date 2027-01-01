@@ -100,10 +100,97 @@ private final class HumanTerminalDelegate: NSObject, @preconcurrency TerminalVie
 
 @MainActor
 final class HumanTerminalView: LocalProcessTerminalView {
+  // SwiftTerm 1.10.1 seals NSResponder.scrollWheel(with:) as public rather than open.
+  // Registering scrollWheel: on HumanTerminalView forwards unhandled remote gestures.
+  private static let superScrollWheelIMP: IMP? = {
+    let selector = #selector(NSResponder.scrollWheel(with:))
+    guard let superMethod = class_getInstanceMethod(LocalProcessTerminalView.self, selector) else {
+      return nil
+    }
+    return method_getImplementation(superMethod)
+  }()
+
+  private static let scrollWheelForwardingInstalled: Void = {
+    let selector = #selector(NSResponder.scrollWheel(with:))
+    guard
+      let superMethod = class_getInstanceMethod(LocalProcessTerminalView.self, selector),
+      superScrollWheelIMP != nil
+    else {
+      return
+    }
+    let impFunction: @convention(c) (AnyObject, Selector, NSEvent) -> Void = {
+      receiver, sel, event in
+      let receiverBits = UInt(bitPattern: Unmanaged.passUnretained(receiver).toOpaque())
+      let eventBits = UInt(bitPattern: Unmanaged.passUnretained(event).toOpaque())
+      MainActor.assumeIsolated {
+        guard
+          let receiverPtr = UnsafeMutableRawPointer(bitPattern: receiverBits),
+          let eventPtr = UnsafeMutableRawPointer(bitPattern: eventBits),
+          let view = Unmanaged<AnyObject>.fromOpaque(receiverPtr).takeUnretainedValue()
+            as? HumanTerminalView
+        else {
+          return
+        }
+        let nsEvent = Unmanaged<NSEvent>.fromOpaque(eventPtr).takeUnretainedValue()
+        view.handleScrollWheel(nsEvent, selector: sel)
+      }
+    }
+    _ = class_addMethod(
+      HumanTerminalView.self,
+      selector,
+      unsafeBitCast(impFunction, to: IMP.self),
+      method_getTypeEncoding(superMethod))
+  }()
+
+  static func installScrollWheelForwarding() {
+    _ = scrollWheelForwardingInstalled
+  }
+
   var protectedOutput: ((ArraySlice<UInt8>) -> Void)?
+  private(set) var relaySize: NSSize?
+
+  func prepareForRemoteTerminal() {
+    Self.installScrollWheelForwarding()
+    // The worker opens tmux with a 120 x 40 PTY (internal/remote/native.go).
+    // The byte relay does not forward window resizes. A shorter local grid
+    // scrolls the prompt away when tmux repaints the remaining blank rows.
+    guard relaySize == nil else { return }
+    getTerminal().resize(cols: 120, rows: 40)
+    let size = getOptimalFrameSize().size
+    let frameSize = NSSize(width: ceil(size.width), height: ceil(size.height))
+    relaySize = frameSize
+    setFrameSize(frameSize)
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
   override func dataReceived(slice: ArraySlice<UInt8>) {
     super.dataReceived(slice: slice)
     protectedOutput?(slice)
+  }
+
+  private func callSuperScrollWheel(_ event: NSEvent, selector: Selector) {
+    guard let superIMP = Self.superScrollWheelIMP else { return }
+    typealias SuperScrollWheel = @convention(c) (AnyObject, Selector, NSEvent) -> Void
+    let callSuper = unsafeBitCast(superIMP, to: SuperScrollWheel.self)
+    callSuper(self, selector, event)
+  }
+
+  private func handleScrollWheel(_ event: NSEvent, selector: Selector) {
+    guard relaySize != nil else {
+      callSuperScrollWheel(event, selector: selector)
+      return
+    }
+    if canScroll, event.deltaY != 0, abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) {
+      let topRow = getTerminal().getTopVisibleRow()
+      callSuperScrollWheel(event, selector: selector)
+      if getTerminal().getTopVisibleRow() != topRow,
+        event.scrollingDeltaX == 0, event.deltaX == 0
+      {
+        return
+      }
+    }
+    nextResponder?.scrollWheel(with: event)
   }
 }
 
@@ -127,6 +214,7 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
 
   override init() {
     super.init()
+    HumanTerminalView.installScrollWheelForwarding()
     terminal.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
     terminal.processDelegate = self
     humanDelegate.terminal = terminal
@@ -857,6 +945,7 @@ final class ProtectedTerminalViewport: NSView {
 
   override func layout() {
     super.layout()
+    guard terminal.relaySize == nil else { return }
     // A transient ScrollView measurement can give tmux a collapsed grid,
     // moving the sign-in prompt off its visible screen even after expansion.
     guard bounds.width >= 480, bounds.height >= 240 else { return }
@@ -1071,8 +1160,18 @@ struct ProtectedSessionContent: View {
         ProtectedBrowser(url: url, loopbackOnly: false, failed: session.browserFailed)
           .id(url).frame(minHeight: 420)
       }
-      ProtectedTerminal(session: session).frame(maxWidth: .infinity).frame(height: 320)
-        .accessibilityLabel("Protected interactive terminal")
+      if let size = session.terminal.relaySize {
+        // AssistanceViewer already provides vertical scrolling.
+        ScrollView(.horizontal) {
+          ProtectedTerminal(session: session)
+            .frame(width: size.width, height: size.height)
+            .accessibilityLabel("Protected interactive terminal")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        ProtectedTerminal(session: session).frame(maxWidth: .infinity).frame(height: 320)
+          .accessibilityLabel("Protected interactive terminal")
+      }
     }
   }
 }

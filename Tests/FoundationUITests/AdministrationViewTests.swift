@@ -154,6 +154,954 @@ final class AdministrationViewTests: XCTestCase {
     return try recognized + "\n" + nativeLabelText(in: view)
   }
 
+  func testRemoteTerminalKeepsMenuAfterFullScreenRedrawAndResize() {
+    let session = ProtectedTerminalSession()
+    session.terminal.prepareForRemoteTerminal()
+    let viewport = ProtectedTerminalViewport(terminal: session.terminal)
+    let emulator = session.terminal.getTerminal()
+    // A tmux alternate-screen refresh paints every row, including the empty
+    // lines below a short menu. The cursor returns to the prompt at the end.
+    let prompt = [
+      "Test screen", "First choice", "Second choice", "Third choice", "Select option> ",
+    ]
+    let rows = prompt + Array(repeating: "", count: 39 - prompt.count)
+    let redraw =
+      "\u{1B}[H" + rows.map { $0 + "\u{1B}[K" }.joined(separator: "\r\n")
+      + "\r\n" + String(repeating: "=", count: 120) + "\u{1B}[5;16H"
+    session.terminal.dataReceived(slice: Array("\u{1B}[?1049h\u{1B}[1;40r".utf8)[...])
+    for size in [
+      NSSize(width: 900, height: 420), NSSize(width: 720, height: 320),
+      NSSize(width: 20, height: 20), NSSize(width: 1300, height: 900),
+    ] {
+      viewport.setFrameSize(size)
+      viewport.layoutSubtreeIfNeeded()
+      session.terminal.dataReceived(slice: Array(redraw.utf8)[...])
+      for (row, line) in prompt.enumerated() {
+        XCTAssertEqual(
+          String((0..<line.count).compactMap { emulator.getCharacter(col: $0, row: row) }), line)
+      }
+      XCTAssertEqual(emulator.cols, 120)
+      XCTAssertEqual(emulator.rows, 40)
+      XCTAssertEqual(emulator.getCursorLocation().x, 15)
+      XCTAssertEqual(emulator.getCursorLocation().y, 4)
+    }
+  }
+
+  func testRemoteTerminalShowsFirstRowInNarrowAssistanceSheet() async throws {
+    let session = ProtectedTerminalSession()
+    session.terminal.prepareForRemoteTerminal()
+    let host = NSHostingView(rootView: ScrollView { ProtectedSessionContent(session: session) })
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 750, height: 440), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    window.contentView = host
+    for size in [NSSize(width: 750, height: 440), NSSize(width: 1180, height: 830)] {
+      window.setContentSize(size)
+      host.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(80))
+      let terminal = session.terminal
+      let grid = terminal.getWindowSize()
+      XCTAssertEqual(grid.ws_row, 40)
+      XCTAssertEqual(grid.ws_col, 120)
+      let firstCell = NSPoint(x: 4, y: terminal.isFlipped ? 4 : terminal.bounds.maxY - 4)
+      XCTAssertTrue(terminal.visibleRect.contains(firstCell), "The menu should start in view.")
+      XCTAssertTrue(window.firstResponder === terminal)
+    }
+  }
+
+  func testAssistanceViewerRemoteTerminalScrollsViaWheelAndTrackpadAndPreservesInputAndProtections()
+    async throws
+  {
+    final class UnconstrainedWindow: NSWindow {
+      override var canBecomeKey: Bool { true }
+      override var isKeyWindow: Bool { true }
+      override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+      }
+    }
+
+    actor SyntheticAssistanceGrantCLI: AgentCLI {
+      let preview = PreviewCLI()
+      let grants: [String: JSONValue]
+      init(grants: [String: JSONValue]) { self.grants = grants }
+      func query(_ query: ReadQuery) async throws -> CLIResponse {
+        if query.kind == .grant, let item = grants[query.id] {
+          return CLIResponse(data: item, operationID: nil, warnings: [])
+        }
+        return try await preview.query(query)
+      }
+      func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+        try await preview.mutate(mutation, operationID: operationID)
+      }
+      func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+        await preview.watch(since: since)
+      }
+      func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+        await preview.observations()
+      }
+      func setSubscriptions(_ queries: [ReadQuery]) async throws {
+        try await preview.setSubscriptions(queries)
+      }
+      func close() async { await preview.close() }
+    }
+
+    let executable = directory.appendingPathComponent("fixture-assistance-cli")
+    let script = #"""
+      #!/usr/bin/python3
+      import json, os, pathlib, select, sys, termios, tty
+
+      args = " ".join(sys.argv[1:])
+      base = pathlib.Path(__file__).resolve().parent
+
+      if "assistance status" in args:
+          op = sys.argv[-1]
+          grant = "grant_ctrl_fixture" if "ctrl" in (base / "active_grant.txt").read_text() else "grant_scroll_fixture"
+          print(json.dumps({
+              "ok": True,
+              "data": {"id": f"session_{op}", "grant_id": grant, "state": "closed"},
+              "warnings": [],
+          }))
+          sys.exit(0)
+
+      if "assistance open" not in args:
+          sys.exit(12)
+
+      if not (os.isatty(0) and os.isatty(1) and os.isatty(2)):
+          sys.exit(9)
+
+      grant_id = "grant_ctrl_fixture" if "grant_ctrl_fixture" in args else "grant_scroll_fixture"
+      (base / "active_grant.txt").write_text(grant_id)
+
+      forbidden = [
+          k for k in os.environ
+          if "ASKPASS" in k.upper()
+          or k.upper() in ("DISPLAY", "OPENAI_API_KEY", "CODEX_API_KEY")
+          or k.upper().startswith("VSCODE_")
+      ]
+      (base / "env_audit.json").write_text(json.dumps({
+          "is_tty": True,
+          "term": os.environ.get("TERM", ""),
+          "forbidden": forbidden,
+      }))
+
+      def paint_screen(tag):
+          row1 = f"ROW01_MENU SYNTHETIC SIGN-IN ({tag})"
+          row1 = row1 + " " * (120 - len(row1) - 12) + "<<COL120_R01"
+          lines = [
+              row1,
+              "1) Synthetic Option One (DeviceFixture)",
+              "2) Synthetic Option Two (LoopbackFixture)",
+              "3) Synthetic Option Three (CancelFixture)",
+              "Select option> ",
+          ]
+          for r in range(6, 40):
+              body = f"ROW{r:02d}_SYNTHETIC_BODY " + ("-" * 80)
+              lines.append(body[:108].ljust(108) + f"<<COL120_R{r:02d}")
+          row40 = "ROW40_FOOTER SYNTHETIC BOTTOM"
+          row40 = row40 + "=" * (120 - len(row40) - 12) + "<<COL120_R40"
+          out = "\x1b[?1049h\x1b[1;40r\x1b[H"
+          out += "\r\n".join(line + "\x1b[K" for line in lines)
+          out += "\r\n" + row40 + "\x1b[5;16H"
+          os.write(1, out.encode("utf-8"))
+
+      fd = sys.stdin.fileno()
+      old = termios.tcgetattr(fd)
+      buf = bytearray()
+      chunks = []
+      redraws = 2
+      handled_mouse_on = False
+      handled_mouse_off = False
+      handled_redraw = False
+      try:
+          tty.setraw(fd)
+          paint_screen("REDRAW_1")
+          paint_screen("REDRAW_2")
+          (base / f"ready_{grant_id}").write_text("ok")
+          while True:
+              r, _, _ = select.select([fd], [], [], 10.0)
+              if not r:
+                  break
+              data = os.read(fd, 1024)
+              if not data:
+                  break
+              buf.extend(data)
+              chunks.append(data.hex())
+              (base / f"input_{grant_id}.json").write_text(json.dumps({
+                  "hex": bytes(buf).hex(),
+                  "chunks": chunks,
+              }))
+              if not handled_mouse_on and b"MOUSE_ON\r" in buf:
+                  handled_mouse_on = True
+                  os.write(1, b"\x1b[?1000h\x1b[?1006h")
+                  (base / "mouse_on").write_text("1")
+              if not handled_mouse_off and b"MOUSE_OFF\r" in buf:
+                  handled_mouse_off = True
+                  os.write(1, b"\x1b[?1000l\x1b[?1006l")
+                  (base / "mouse_off").write_text("1")
+              if not handled_redraw and b"REDRAW\r" in buf:
+                  handled_redraw = True
+                  redraws += 1
+                  paint_screen(f"REDRAW_{redraws}")
+                  (base / f"redraw_{redraws}").write_text("1")
+              if 0x1D in data:
+                  break
+      finally:
+          termios.tcsetattr(fd, termios.TCSADRAIN, old)
+      """#
+    try Data(script.utf8).write(to: executable)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+
+    let storeRoot = directory.appendingPathComponent("private-store")
+    let grantsByID: [String: JSONValue] = [
+      "grant_scroll_fixture": .object([
+        "id": .string("grant_scroll_fixture"),
+        "requester_id": .string(PreviewIDs.mira),
+        "target_id": .string(PreviewIDs.atlas),
+        "provider": .string("codex"),
+        "mode": .string("tmux"),
+        "purpose": .string("authentication"),
+        "active": .bool(true),
+      ]),
+      "grant_ctrl_fixture": .object([
+        "id": .string("grant_ctrl_fixture"),
+        "requester_id": .string(PreviewIDs.mira),
+        "target_id": .string(PreviewIDs.atlas),
+        "provider": .string("codex"),
+        "mode": .string("tmux"),
+        "purpose": .string("authentication"),
+        "active": .bool(true),
+      ]),
+    ]
+    let model = AppModel(
+      preview: false,
+      settings: .init(executable: executable.path),
+      privateStore: PrivateStore(root: storeRoot),
+      client: SyntheticAssistanceGrantCLI(grants: grantsByID))
+    model.setVisible(true)
+    await model.connect()
+    XCTAssertTrue(model.manualAvailable)
+
+    let savedPasteboard = NSPasteboard.general.string(forType: .string)
+    defer {
+      NSPasteboard.general.clearContents()
+      if let savedPasteboard {
+        NSPasteboard.general.setString(savedPasteboard, forType: .string)
+      }
+    }
+
+    func findTerminal(in root: NSView) -> HumanTerminalView? {
+      if let terminal = root as? HumanTerminalView { return terminal }
+      for sub in root.subviews {
+        if let found = findTerminal(in: sub) { return found }
+      }
+      return nil
+    }
+
+    func clickButton(titled title: String, in root: NSView, window: NSWindow) throws {
+      func search(_ node: Any) -> (any NSAccessibilityButton)? {
+        if let button = node as? any NSAccessibilityButton,
+          button.accessibilityLabel() == title
+        {
+          return button
+        }
+        var kids: [Any] = []
+        if let view = node as? NSView {
+          kids.append(contentsOf: view.subviews)
+          kids.append(contentsOf: view.accessibilityChildren() ?? [])
+        } else if let obj = node as? NSObject,
+          obj.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren)),
+          let children = (obj as? any NSAccessibilityProtocol)?.accessibilityChildren()
+        {
+          kids.append(contentsOf: children)
+        }
+        for kid in kids {
+          if let hit = search(kid) { return hit }
+        }
+        return nil
+      }
+      if let axButton = search(root), axButton.accessibilityPerformPress() {
+        return
+      }
+      let bitmap = try captureRetinaBitmap(root)
+      let cgImage = try XCTUnwrap(bitmap.cgImage)
+      let request = VNRecognizeTextRequest()
+      request.recognitionLevel = .accurate
+      request.usesLanguageCorrection = false
+      try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+      let match = try XCTUnwrap(
+        (request.results ?? []).first {
+          ($0.topCandidates(1).first?.string ?? "").localizedCaseInsensitiveContains(title)
+        },
+        "Could not locate button '\(title)' in AssistanceViewer")
+      let box = match.boundingBox
+      let localPoint = NSPoint(
+        x: box.midX * root.bounds.width,
+        y: root.isFlipped
+          ? (1.0 - box.midY) * root.bounds.height
+          : box.midY * root.bounds.height)
+      let winPoint = root.convert(localPoint, to: nil)
+      for type: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+        let ev = try XCTUnwrap(
+          NSEvent.mouseEvent(
+            with: type, location: winPoint, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 9, clickCount: 1,
+            pressure: type == .leftMouseDown ? 1.0 : 0.0))
+        window.sendEvent(ev)
+      }
+    }
+
+    func enclosingScrollViews(from view: NSView) -> (
+      horizontal: NSScrollView, vertical: NSScrollView
+    )? {
+      var found: [NSScrollView] = []
+      var cursor: NSView? = view.superview
+      while let current = cursor {
+        if let scroll = current as? NSScrollView { found.append(scroll) }
+        cursor = current.superview
+      }
+      guard found.count >= 2 else { return nil }
+      return (found[0], found[1])
+    }
+
+    func cellRect(col: Int, row: Int, in terminal: HumanTerminalView) -> NSRect {
+      let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+      let optimal = terminal.getOptimalFrameSize().size
+      let cellW = (optimal.width - scrollerWidth) / 120.0
+      let cellH = optimal.height / 40.0
+      let x = CGFloat(col) * cellW
+      let y =
+        terminal.isFlipped
+        ? CGFloat(row) * cellH
+        : terminal.bounds.height - CGFloat(row + 1) * cellH
+      return NSRect(x: x + 1, y: y + 1, width: max(1, cellW - 2), height: max(1, cellH - 2))
+    }
+
+    func visibleTerminalRect(
+      _ terminal: HumanTerminalView, in window: NSWindow
+    ) -> NSRect {
+      guard let content = window.contentView else { return .zero }
+      let windowBoundsInTerminal = terminal.convert(content.bounds, from: content)
+      return terminal.visibleRect.intersection(windowBoundsInTerminal)
+    }
+
+    func hitTestedTerminal(
+      _ terminal: HumanTerminalView, in window: NSWindow
+    ) throws -> (view: NSView, windowPoint: NSPoint) {
+      let visible = visibleTerminalRect(terminal, in: window)
+      XCTAssertFalse(visible.isEmpty, "Terminal visible rect should not be empty.")
+      let localCenter = NSPoint(x: visible.midX, y: visible.midY)
+      let windowPoint = terminal.convert(localCenter, to: nil)
+      let root = try XCTUnwrap(window.contentView?.superview ?? window.contentView)
+      let hit = try XCTUnwrap(root.hitTest(windowPoint))
+      XCTAssertTrue(
+        hit === terminal,
+        "Expected HumanTerminalView under cursor, got \(type(of: hit))")
+      return (hit, windowPoint)
+    }
+
+    func makeScrollEvent(
+      dx: Int32, dy: Int32, continuous: Bool, phase: UInt64 = 0,
+      at windowPoint: NSPoint = .zero, in window: NSWindow? = nil
+    ) throws -> NSEvent {
+      let cg = try XCTUnwrap(
+        CGEvent(
+          scrollWheelEvent2Source: nil,
+          units: continuous ? .pixel : .line,
+          wheelCount: 2,
+          wheel1: dy, wheel2: dx, wheel3: 0))
+      if let window {
+        let screenPoint = window.convertPoint(toScreen: windowPoint)
+        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+        cg.location = CGPoint(x: screenPoint.x, y: mainHeight - screenPoint.y)
+        if window.windowNumber > 0 {
+          cg.setIntegerValueField(
+            .mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
+          cg.setIntegerValueField(
+            .mouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+            value: Int64(window.windowNumber))
+        }
+      }
+      cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: continuous ? 1 : 0)
+      if phase != 0 {
+        cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase))
+      }
+      return try XCTUnwrap(NSEvent(cgEvent: cg))
+    }
+
+    func sendWheelSteps(
+      dx: Int32, dy: Int32, steps: Int,
+      over terminal: HumanTerminalView, in window: NSWindow
+    ) async throws {
+      let (hit, winPoint) = try hitTestedTerminal(terminal, in: window)
+      let stepX: Int32 = dx == 0 ? 0 : (dx < 0 ? -8 : 8)
+      let stepY: Int32 = dy == 0 ? 0 : (dy < 0 ? -8 : 8)
+      for _ in 0..<steps {
+        let event = try makeScrollEvent(
+          dx: stepX, dy: stepY, continuous: false, at: winPoint, in: window)
+        XCTAssertEqual(event.phase, [])
+        hit.scrollWheel(with: event)
+      }
+      try await Task.sleep(for: .milliseconds(120))
+      window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    func sendTrackpadGesture(
+      dx: Int32, dy: Int32, steps: Int,
+      over terminal: HumanTerminalView, in window: NSWindow
+    ) async throws {
+      let (hit, winPoint) = try hitTestedTerminal(terminal, in: window)
+      // Verify phased trackpad (.mayBegin -> .began -> .changed -> .ended) and momentum events
+      // forward untouched through HumanTerminalView to the enclosing responder chain.
+      final class PhaseRecorder: NSResponder {
+        var phases: [NSEvent.Phase] = []
+        var momentumPhases: [NSEvent.Phase] = []
+        override func scrollWheel(with event: NSEvent) {
+          phases.append(event.phase)
+          momentumPhases.append(event.momentumPhase)
+          super.scrollWheel(with: event)
+        }
+      }
+      if let viewport = terminal.superview {
+        let originalNext = viewport.nextResponder
+        let recorder = PhaseRecorder()
+        recorder.nextResponder = originalNext
+        viewport.nextResponder = recorder
+        defer { viewport.nextResponder = originalNext }
+        for rawPhase: UInt64 in [128, 1, 2, 4] {
+          let phased = try makeScrollEvent(
+            dx: dx, dy: dy, continuous: true, phase: rawPhase, at: winPoint, in: window)
+          XCTAssertTrue(phased.hasPreciseScrollingDeltas)
+          hit.scrollWheel(with: phased)
+        }
+        XCTAssertEqual(recorder.phases, [.mayBegin, .began, .changed, .ended])
+      }
+      // Deliver continuous pixel-precise trackpad deltas to physically scroll HostingScrollView.
+      // Allow AppKit's predominant-axis filter between orthogonal gestures to settle first.
+      try await Task.sleep(for: .milliseconds(220))
+      for _ in 0..<steps {
+        let continuousEvent = try makeScrollEvent(
+          dx: dx, dy: dy, continuous: true, at: winPoint, in: window)
+        XCTAssertTrue(continuousEvent.hasPreciseScrollingDeltas)
+        hit.scrollWheel(with: continuousEvent)
+      }
+      try await Task.sleep(for: .milliseconds(120))
+      window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    let evidenceDir = ProcessInfo.processInfo.environment["FOUNDATION_PR38_EVIDENCE_DIR"]
+      .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+    if let evidenceDir {
+      try FileManager.default.createDirectory(at: evidenceDir, withIntermediateDirectories: true)
+    }
+    func maybeCapture(_ view: NSView, name: String) throws -> String? {
+      guard let evidenceDir else { return nil }
+      let bitmap = try captureRetinaBitmap(view)
+      let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+      try png.write(to: evidenceDir.appendingPathComponent("\(name).png"), options: .atomic)
+      return try renderedText(view)
+    }
+
+    let grant = try XCTUnwrap(grantsByID["grant_scroll_fixture"])
+
+    let window = UnconstrainedWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 850, height: 650),
+      styleMask: [.titled, .closable, .resizable],
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+
+    let viewer = NSHostingView(
+      rootView: AssistanceViewer(model: model, grant: grant, provider: "codex", autoConnect: true)
+        .background(Color.workspaceCanvas).environment(\.colorScheme, .light))
+    window.appearance = NSAppearance(named: .aqua)
+    viewer.appearance = window.appearance
+    window.contentView = viewer
+    viewer.frame = NSRect(x: 0, y: 0, width: 850, height: 650)
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+    viewer.layoutSubtreeIfNeeded()
+
+    let readyPath = directory.appendingPathComponent("ready_grant_scroll_fixture").path
+    var mountedTerminal: HumanTerminalView?
+    for _ in 0..<250 {
+      viewer.layoutSubtreeIfNeeded()
+      if let found = findTerminal(in: viewer),
+        FileManager.default.fileExists(atPath: readyPath),
+        window.firstResponder === found
+      {
+        mountedTerminal = found
+        break
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+
+    let terminal = try XCTUnwrap(mountedTerminal, "AssistanceViewer did not mount remote terminal.")
+    defer {
+      terminal.terminate()
+      window.contentView = nil
+      window.close()
+    }
+
+    let emulator = terminal.getTerminal()
+    let relaySize = try XCTUnwrap(terminal.relaySize)
+    XCTAssertEqual(emulator.cols, 120)
+    XCTAssertEqual(emulator.rows, 40)
+    XCTAssertEqual(terminal.getWindowSize().ws_col, 120)
+    XCTAssertEqual(terminal.getWindowSize().ws_row, 40)
+    XCTAssertTrue(window.firstResponder === terminal)
+    let loggingChild = Mirror(reflecting: terminal.process as Any).children.first {
+      $0.label == "loggingDir"
+    }
+    if let loggingChild {
+      let mirror = Mirror(reflecting: loggingChild.value)
+      XCTAssertEqual(mirror.displayStyle, .optional)
+      XCTAssertEqual(mirror.children.count, 0, "Host logging directory must remain nil.")
+    }
+
+    var sizeMetrics: [[String: Any]] = []
+
+    // 1. 850x650 production minimum sheet: both wheel and trackpad reach col 120 & row 40 and return to 1/1.
+    window.setContentSize(NSSize(width: 850, height: 650))
+    viewer.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(80))
+    viewer.layoutSubtreeIfNeeded()
+    XCTAssertEqual(window.contentView?.bounds.size, NSSize(width: 850, height: 650))
+    let scrolls850 = try XCTUnwrap(enclosingScrollViews(from: terminal))
+    let initialVis850 = visibleTerminalRect(terminal, in: window)
+    XCTAssertTrue(initialVis850.contains(cellRect(col: 0, row: 0, in: terminal)))
+    XCTAssertFalse(initialVis850.contains(cellRect(col: 119, row: 0, in: terminal)))
+    XCTAssertFalse(initialVis850.contains(cellRect(col: 0, row: 39, in: terminal)))
+    let ocr850Initial = try maybeCapture(viewer, name: "repaired_850x650_initial")
+
+    try await sendWheelSteps(dx: -40, dy: 0, steps: 12, over: terminal, in: window)
+    XCTAssertTrue(
+      visibleTerminalRect(terminal, in: window).contains(cellRect(col: 119, row: 0, in: terminal)),
+      "Wheel horizontal scroll at 850x650 must reach column 120.")
+    try await sendWheelSteps(dx: 0, dy: -40, steps: 14, over: terminal, in: window)
+    let wheelBottomRight850 = visibleTerminalRect(terminal, in: window)
+    XCTAssertTrue(
+      wheelBottomRight850.contains(cellRect(col: 119, row: 39, in: terminal)),
+      "Wheel vertical+horizontal scroll at 850x650 must reach column 120 and row 40.")
+    try await sendWheelSteps(dx: 40, dy: 0, steps: 14, over: terminal, in: window)
+    try await sendWheelSteps(dx: 0, dy: 40, steps: 16, over: terminal, in: window)
+    XCTAssertTrue(
+      visibleTerminalRect(terminal, in: window).contains(cellRect(col: 0, row: 0, in: terminal)),
+      "Wheel reverse scroll at 850x650 must return to row 1 / column 1.")
+    XCTAssertEqual(scrolls850.horizontal.contentView.bounds.origin.x, 0, accuracy: 0.5)
+    XCTAssertEqual(scrolls850.vertical.contentView.bounds.origin.y, 0, accuracy: 0.5)
+
+    try await sendTrackpadGesture(dx: -40, dy: 0, steps: 12, over: terminal, in: window)
+    XCTAssertTrue(
+      visibleTerminalRect(terminal, in: window).contains(cellRect(col: 119, row: 0, in: terminal)),
+      "Trackpad horizontal gesture at 850x650 must reach column 120.")
+    try await sendTrackpadGesture(dx: 0, dy: -40, steps: 14, over: terminal, in: window)
+    let trackpadBottomRight850 = visibleTerminalRect(terminal, in: window)
+    XCTAssertTrue(
+      trackpadBottomRight850.contains(cellRect(col: 119, row: 39, in: terminal)),
+      "Trackpad vertical gesture at 850x650 must reach column 120 and row 40.")
+    let horizMax850 = scrolls850.horizontal.contentView.bounds.origin.x
+    let vertMax850 = scrolls850.vertical.contentView.bounds.origin.y
+    let ocr850Scrolled = try maybeCapture(viewer, name: "repaired_850x650_scrolled_col120_row40")
+
+    // Verify SGR terminal mouse reporting at scrolled (col 120, row 40) coordinate.
+    terminal.send(txt: "MOUSE_ON\r")
+    let mouseOnPath = directory.appendingPathComponent("mouse_on").path
+    for _ in 0..<100 where !FileManager.default.fileExists(atPath: mouseOnPath) {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: mouseOnPath))
+    let cell120x40 = cellRect(col: 119, row: 39, in: terminal)
+    let clickPointInWindow = terminal.convert(
+      NSPoint(x: cell120x40.midX, y: cell120x40.midY), to: nil)
+    for eventType: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
+      let mouseEvent = try XCTUnwrap(
+        NSEvent.mouseEvent(
+          with: eventType, location: clickPointInWindow, modifierFlags: [], timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+          pressure: eventType == .leftMouseDown ? 1.0 : 0.0))
+      if eventType == .leftMouseDown {
+        terminal.mouseDown(with: mouseEvent)
+      } else {
+        terminal.mouseUp(with: mouseEvent)
+      }
+    }
+    terminal.send(txt: "MOUSE_OFF\r")
+    let mouseOffPath = directory.appendingPathComponent("mouse_off").path
+    for _ in 0..<100 where !FileManager.default.fileExists(atPath: mouseOffPath) {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: mouseOffPath))
+
+    try await sendTrackpadGesture(dx: 40, dy: 0, steps: 12, over: terminal, in: window)
+    try await sendTrackpadGesture(dx: 0, dy: 40, steps: 14, over: terminal, in: window)
+    XCTAssertTrue(
+      visibleTerminalRect(terminal, in: window).contains(cellRect(col: 0, row: 0, in: terminal)),
+      "Trackpad reverse gesture at 850x650 must return to row 1 / column 1.")
+    XCTAssertEqual(scrolls850.horizontal.contentView.bounds.origin.x, 0, accuracy: 0.5)
+    XCTAssertEqual(scrolls850.vertical.contentView.bounds.origin.y, 0, accuracy: 0.5)
+    XCTAssertEqual(emulator.cols, 120)
+    XCTAssertEqual(emulator.rows, 40)
+    XCTAssertTrue(window.firstResponder === terminal)
+    let ocr850Returned = try maybeCapture(viewer, name: "repaired_850x650_returned_row1_col1")
+
+    sizeMetrics.append([
+      "case": "850x650_production_minimum",
+      "requested_size": "850x650",
+      "actual_content_size": "850x650",
+      "below_production_minimum": false,
+      "relay_size": "\(Int(relaySize.width))x\(Int(relaySize.height))",
+      "horiz_scroll_max_x": horizMax850,
+      "vert_scroll_max_y": vertMax850,
+      "reached_col120_row40": true,
+      "returned_row1_col1": true,
+      "ocr_initial": ocr850Initial ?? "",
+      "ocr_scrolled": ocr850Scrolled ?? "",
+      "ocr_returned": ocr850Returned ?? "",
+    ])
+
+    // 2. 1180x830 wide sheet: cols 1..120 fit horizontally; wheel & trackpad reach row 40 and return to row 1.
+    window.setContentSize(NSSize(width: 1180, height: 830))
+    viewer.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(80))
+    viewer.layoutSubtreeIfNeeded()
+    XCTAssertEqual(window.contentView?.bounds.size, NSSize(width: 1180, height: 830))
+    let scrolls1180 = try XCTUnwrap(enclosingScrollViews(from: terminal))
+    let initialVis1180 = visibleTerminalRect(terminal, in: window)
+    XCTAssertTrue(initialVis1180.contains(cellRect(col: 0, row: 0, in: terminal)))
+    XCTAssertTrue(
+      initialVis1180.contains(cellRect(col: 119, row: 0, in: terminal)),
+      "Wide 1180x830 sheet should fit all 120 columns horizontally.")
+    XCTAssertFalse(
+      initialVis1180.contains(cellRect(col: 0, row: 39, in: terminal)),
+      "Row 40 starts below fold at 1180x830 before vertical scrolling.")
+    let ocr1180Initial = try maybeCapture(viewer, name: "repaired_1180x830_initial")
+
+    try await sendWheelSteps(dx: 0, dy: -40, steps: 10, over: terminal, in: window)
+    XCTAssertTrue(
+      visibleTerminalRect(terminal, in: window).contains(cellRect(col: 119, row: 39, in: terminal)),
+      "Wheel vertical scroll at 1180x830 must reach row 40 and column 120.")
+    try await sendWheelSteps(dx: 0, dy: 40, steps: 10, over: terminal, in: window)
+    XCTAssertTrue(
+      visibleTerminalRect(terminal, in: window).contains(cellRect(col: 0, row: 0, in: terminal)))
+    XCTAssertEqual(scrolls1180.vertical.contentView.bounds.origin.y, 0, accuracy: 0.5)
+
+    try await sendTrackpadGesture(dx: 0, dy: -40, steps: 10, over: terminal, in: window)
+    XCTAssertTrue(
+      visibleTerminalRect(terminal, in: window).contains(cellRect(col: 119, row: 39, in: terminal)),
+      "Trackpad vertical gesture at 1180x830 must reach row 40 and column 120.")
+    let vertMax1180 = scrolls1180.vertical.contentView.bounds.origin.y
+    let ocr1180Scrolled = try maybeCapture(viewer, name: "repaired_1180x830_scrolled_row40")
+
+    try await sendTrackpadGesture(dx: 0, dy: 40, steps: 10, over: terminal, in: window)
+    XCTAssertTrue(
+      visibleTerminalRect(terminal, in: window).contains(cellRect(col: 0, row: 0, in: terminal)))
+    XCTAssertEqual(scrolls1180.vertical.contentView.bounds.origin.y, 0, accuracy: 0.5)
+    XCTAssertEqual(emulator.cols, 120)
+    XCTAssertEqual(emulator.rows, 40)
+    let ocr1180Returned = try maybeCapture(viewer, name: "repaired_1180x830_returned_row1")
+
+    sizeMetrics.append([
+      "case": "1180x830_wide_sheet",
+      "requested_size": "1180x830",
+      "actual_content_size": "1180x830",
+      "below_production_minimum": false,
+      "relay_size": "\(Int(relaySize.width))x\(Int(relaySize.height))",
+      "horiz_scroll_max_x": scrolls1180.horizontal.contentView.bounds.origin.x,
+      "vert_scroll_max_y": vertMax1180,
+      "reached_col120_row40": true,
+      "returned_row1_col1": true,
+      "ocr_initial": ocr1180Initial ?? "",
+      "ocr_scrolled": ocr1180Scrolled ?? "",
+      "ocr_returned": ocr1180Returned ?? "",
+    ])
+
+    // 3. 750x440 constrained harness (below AssistanceViewer's 850x650 production minimum):
+    // Confirm AssistanceViewer's fittingSize and window.contentMinSize enforce 850x650 in interactive
+    // window resizing, then test the programmatic 750x440 constrained harness explicitly.
+    let fittingSize = viewer.fittingSize
+    XCTAssertGreaterThanOrEqual(fittingSize.width, 850)
+    XCTAssertGreaterThanOrEqual(fittingSize.height, 650)
+    XCTAssertGreaterThanOrEqual(window.contentMinSize.width, 850)
+    XCTAssertGreaterThanOrEqual(window.contentMinSize.height, 650)
+    let defaultSizingOptions = viewer.sizingOptions
+    viewer.sizingOptions = []
+    window.setContentSize(NSSize(width: 750, height: 440))
+    viewer.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(80))
+    viewer.layoutSubtreeIfNeeded()
+    XCTAssertEqual(window.contentView?.bounds.size, NSSize(width: 750, height: 440))
+    let scrolls750 = try XCTUnwrap(enclosingScrollViews(from: terminal))
+    XCTAssertGreaterThan(
+      scrolls750.horizontal.frame.width, 750,
+      "AssistanceViewer retains its 850x650 minimum layout inside a 750x440 constrained window.")
+    try await sendTrackpadGesture(dx: -40, dy: 0, steps: 12, over: terminal, in: window)
+    try await sendTrackpadGesture(dx: 0, dy: -40, steps: 14, over: terminal, in: window)
+    let horizMax750 = scrolls750.horizontal.contentView.bounds.origin.x
+    let vertMax750 = scrolls750.vertical.contentView.bounds.origin.y
+    XCTAssertGreaterThan(horizMax750, 150)
+    XCTAssertGreaterThan(vertMax750, 200)
+    let ocr750Scrolled = try maybeCapture(viewer, name: "repaired_750x440_constrained_scrolled")
+    try await sendTrackpadGesture(dx: 40, dy: 0, steps: 12, over: terminal, in: window)
+    try await sendTrackpadGesture(dx: 0, dy: 40, steps: 14, over: terminal, in: window)
+    XCTAssertEqual(scrolls750.horizontal.contentView.bounds.origin.x, 0, accuracy: 0.5)
+    XCTAssertEqual(scrolls750.vertical.contentView.bounds.origin.y, 0, accuracy: 0.5)
+    viewer.sizingOptions = defaultSizingOptions
+
+    sizeMetrics.append([
+      "case": "750x440_constrained_below_850x650_minimum",
+      "requested_size": "750x440",
+      "actual_content_size": "750x440",
+      "assistance_viewer_min_fitting_size": "\(Int(fittingSize.width))x\(Int(fittingSize.height))",
+      "below_production_minimum": true,
+      "horiz_scroll_max_x": horizMax750,
+      "vert_scroll_max_y": vertMax750,
+      "scrollviews_moved_full_range": true,
+      "ocr_scrolled": ocr750Scrolled ?? "",
+    ])
+
+    // 4. Return to 850x650 production minimum, trigger another full 40-row redraw, verify menu,
+    // live keyboard input (digit+Return, arrow keys, paste), post-scroll/post-click focus, and Disconnect.
+    window.setContentSize(NSSize(width: 850, height: 650))
+    viewer.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(80))
+    viewer.layoutSubtreeIfNeeded()
+
+    terminal.send(txt: "REDRAW\r")
+    let redraw3Path = directory.appendingPathComponent("redraw_3").path
+    for _ in 0..<100 where !FileManager.default.fileExists(atPath: redraw3Path) {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertTrue(FileManager.default.fileExists(atPath: redraw3Path))
+    let expectedMenuPrefix = [
+      "ROW01_MENU SYNTHETIC SIGN-IN (REDRAW_3)",
+      "1) Synthetic Option One (DeviceFixture)",
+      "2) Synthetic Option Two (LoopbackFixture)",
+      "3) Synthetic Option Three (CancelFixture)",
+      "Select option> ",
+    ]
+    for (row, prefix) in expectedMenuPrefix.enumerated() {
+      let actual = String(
+        (0..<prefix.count).compactMap { emulator.getCharacter(col: $0, row: row) })
+      XCTAssertEqual(actual, prefix)
+    }
+    XCTAssertEqual(emulator.cols, 120)
+    XCTAssertEqual(emulator.rows, 40)
+    XCTAssertEqual(emulator.getCursorLocation().x, 15)
+    XCTAssertEqual(emulator.getCursorLocation().y, 4)
+
+    for (chars, code, flags) in [
+      ("2", UInt16(19), NSEvent.ModifierFlags()),
+      ("\r", UInt16(36), NSEvent.ModifierFlags()),
+      (String(UnicodeScalar(NSUpArrowFunctionKey)!), UInt16(126), [.numericPad, .function]),
+      (String(UnicodeScalar(NSDownArrowFunctionKey)!), UInt16(125), [.numericPad, .function]),
+      (String(UnicodeScalar(NSRightArrowFunctionKey)!), UInt16(124), [.numericPad, .function]),
+      (String(UnicodeScalar(NSLeftArrowFunctionKey)!), UInt16(123), [.numericPad, .function]),
+    ] {
+      let key = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, characters: chars,
+          charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+      window.firstResponder?.keyDown(with: key)
+    }
+
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString("SYNTH_PASTE_OK", forType: .string)
+    terminal.paste(self)
+
+    // Clear focus, scroll via trackpad, click terminal to restore focus, and type "3\r".
+    window.makeFirstResponder(nil)
+    XCTAssertFalse(window.firstResponder === terminal)
+    try await sendTrackpadGesture(dx: 0, dy: -30, steps: 4, over: terminal, in: window)
+    try await sendTrackpadGesture(dx: 0, dy: 30, steps: 4, over: terminal, in: window)
+    let (_, clickTargetPoint) = try hitTestedTerminal(terminal, in: window)
+    let downFocus = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .leftMouseDown, location: clickTargetPoint, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1,
+        pressure: 1.0))
+    let upFocus = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .leftMouseUp, location: clickTargetPoint, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1,
+        pressure: 0.0))
+    window.sendEvent(downFocus)
+    window.sendEvent(upFocus)
+    XCTAssertTrue(
+      window.firstResponder === terminal,
+      "Clicking HumanTerminalView after scrolling must restore keyboard focus.")
+    for (chars, code) in [("3", UInt16(20)), ("\r", UInt16(36))] {
+      let key = try XCTUnwrap(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+          windowNumber: window.windowNumber, context: nil, characters: chars,
+          charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+      window.firstResponder?.keyDown(with: key)
+    }
+
+    try clickButton(titled: "Disconnect", in: viewer, window: window)
+
+    var closeObserved = false
+    for _ in 0..<250 {
+      viewer.layoutSubtreeIfNeeded()
+      if !terminal.process.running && !model.writing {
+        let text = (try? renderedText(viewer).lowercased()) ?? ""
+        if text.contains("observed session closure") {
+          closeObserved = true
+          break
+        }
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertTrue(closeObserved, "Disconnect button must close and reconcile the remote session.")
+
+    let inputData = try Data(
+      contentsOf: directory.appendingPathComponent("input_grant_scroll_fixture.json"))
+    let inputObj = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: inputData) as? [String: Any])
+    let receivedHex = try XCTUnwrap(inputObj["hex"] as? String)
+    for expectedBytes in [
+      Data("\u{1B}[<0;120;40M".utf8).map { String(format: "%02x", $0) }.joined(),
+      Data("\u{1B}[<0;120;40m".utf8).map { String(format: "%02x", $0) }.joined(),
+      "320d1b5b411b5b421b5b431b5b44",
+      Data("SYNTH_PASTE_OK".utf8).map { String(format: "%02x", $0) }.joined(),
+      "330d1d",
+    ] {
+      XCTAssertTrue(
+        receivedHex.contains(expectedBytes),
+        "Expected PTY byte sequence \(expectedBytes) in \(receivedHex)")
+    }
+
+    let envData = try Data(contentsOf: directory.appendingPathComponent("env_audit.json"))
+    let envObj = try XCTUnwrap(JSONSerialization.jsonObject(with: envData) as? [String: Any])
+    XCTAssertEqual(envObj["term"] as? String, "xterm-256color")
+    XCTAssertEqual((envObj["forbidden"] as? [String])?.isEmpty, true)
+
+    // 5. Verify direct Ctrl-] (0x1d) also closes and reconciles AssistanceViewer.
+    let ctrlGrant = try XCTUnwrap(grantsByID["grant_ctrl_fixture"])
+    let ctrlViewer = host(
+      AssistanceViewer(model: model, grant: ctrlGrant, provider: "codex", autoConnect: true),
+      in: window)
+    ctrlViewer.frame = NSRect(x: 0, y: 0, width: 850, height: 650)
+    ctrlViewer.layoutSubtreeIfNeeded()
+    let ctrlReadyPath = directory.appendingPathComponent("ready_grant_ctrl_fixture").path
+    var ctrlTerminal: HumanTerminalView?
+    for _ in 0..<250 {
+      ctrlViewer.layoutSubtreeIfNeeded()
+      if let found = findTerminal(in: ctrlViewer),
+        FileManager.default.fileExists(atPath: ctrlReadyPath),
+        window.firstResponder === found
+      {
+        ctrlTerminal = found
+        break
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let activeCtrlTerminal = try XCTUnwrap(ctrlTerminal)
+    let ctrlCloseBracket = try XCTUnwrap(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [.control], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "\u{1D}",
+        charactersIgnoringModifiers: "]", isARepeat: false, keyCode: 30))
+    activeCtrlTerminal.keyDown(with: ctrlCloseBracket)
+    var ctrlClosed = false
+    for _ in 0..<250 {
+      ctrlViewer.layoutSubtreeIfNeeded()
+      if !activeCtrlTerminal.process.running && !model.writing {
+        let text = (try? renderedText(ctrlViewer).lowercased()) ?? ""
+        if text.contains("observed session closure") {
+          ctrlClosed = true
+          break
+        }
+      }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertTrue(ctrlClosed, "Ctrl-] must close and reconcile the remote session.")
+
+    // Verify zero transcript/input leakage into PrivateStore.
+    if FileManager.default.fileExists(atPath: storeRoot.path) {
+      let enumerator = FileManager.default.enumerator(
+        at: storeRoot, includingPropertiesForKeys: nil)
+      while let file = enumerator?.nextObject() as? URL {
+        if let text = try? String(contentsOf: file, encoding: .utf8) {
+          XCTAssertFalse(text.contains("ROW01_MENU"))
+          XCTAssertFalse(text.contains("SYNTH_PASTE_OK"))
+        }
+      }
+    }
+
+    // 6. Verify local-terminal (relaySize == nil) scrollback & dynamic resizing remain intact.
+    let localSession = ProtectedTerminalSession()
+    XCTAssertNil(localSession.terminal.relaySize)
+    let localViewport = ProtectedTerminalViewport(terminal: localSession.terminal)
+    localViewport.setFrameSize(NSSize(width: 720, height: 320))
+    localViewport.layoutSubtreeIfNeeded()
+    let cols720 = localSession.terminal.getTerminal().cols
+    let localLines = (1...60).map { "LOCAL_LINE_\($0)" }.joined(separator: "\r\n") + "\r\n"
+    localSession.terminal.dataReceived(slice: Array(localLines.utf8)[...])
+    XCTAssertTrue(localSession.terminal.canScroll)
+    let topBefore = localSession.terminal.getTerminal().getTopVisibleRow()
+    XCTAssertGreaterThan(topBefore, 0)
+    let localScrollUp = try makeScrollEvent(dx: 0, dy: 20, continuous: false)
+    localSession.terminal.scrollWheel(with: localScrollUp)
+    XCTAssertLessThan(localSession.terminal.getTerminal().getTopVisibleRow(), topBefore)
+    localViewport.setFrameSize(NSSize(width: 960, height: 320))
+    localViewport.layoutSubtreeIfNeeded()
+    XCTAssertGreaterThan(localSession.terminal.getTerminal().cols, cols720)
+
+    // Verify remote normal-buffer scrollback consumes internal vertical scrollback before forwarding
+    // boundary/horizontal gestures to nextResponder.
+    let remoteScrollbackSession = ProtectedTerminalSession()
+    remoteScrollbackSession.terminal.prepareForRemoteTerminal()
+    remoteScrollbackSession.terminal.dataReceived(slice: Array(localLines.utf8)[...])
+    XCTAssertTrue(remoteScrollbackSession.terminal.canScroll)
+    final class ForwardCounter: NSResponder {
+      var count = 0
+      override func scrollWheel(with event: NSEvent) { count += 1 }
+    }
+    let counter = ForwardCounter()
+    remoteScrollbackSession.terminal.nextResponder = counter
+    let remoteTopStart = remoteScrollbackSession.terminal.getTerminal().getTopVisibleRow()
+    XCTAssertGreaterThan(remoteTopStart, 0)
+    remoteScrollbackSession.terminal.scrollWheel(
+      with: try makeScrollEvent(dx: 0, dy: 4, continuous: false))
+    XCTAssertLessThan(
+      remoteScrollbackSession.terminal.getTerminal().getTopVisibleRow(), remoteTopStart)
+    XCTAssertEqual(
+      counter.count, 0, "Internal remote scrollback movement should not double-scroll.")
+    remoteScrollbackSession.terminal.scrollWheel(
+      with: try makeScrollEvent(dx: -8, dy: 0, continuous: false))
+    XCTAssertEqual(counter.count, 1, "Horizontal gesture must forward even when canScroll is true.")
+    for _ in 0..<25 {
+      remoteScrollbackSession.terminal.scrollWheel(
+        with: try makeScrollEvent(dx: 0, dy: 12, continuous: false))
+    }
+    XCTAssertEqual(remoteScrollbackSession.terminal.getTerminal().getTopVisibleRow(), 0)
+    XCTAssertGreaterThan(
+      counter.count, 1, "Vertical scroll past top of remote scrollback must forward to parent.")
+
+    if let evidenceDir {
+      let summary: [String: Any] = [
+        "grid": "120x40",
+        "relay_size": "\(Int(relaySize.width))x\(Int(relaySize.height))",
+        "size_checks": sizeMetrics,
+        "pty_received_hex": receivedHex,
+        "ctrl_bracket_closed": ctrlClosed,
+        "disconnect_closed": closeObserved,
+        "local_terminal_scrollback_and_resize_preserved": true,
+        "private_store_transcript_leak": false,
+      ]
+      let json = try JSONSerialization.data(
+        withJSONObject: summary, options: [.prettyPrinted, .sortedKeys])
+      try json.write(
+        to: evidenceDir.appendingPathComponent("pr38_repaired_native_validation_summary.json"),
+        options: .atomic)
+    }
+
+    await model.shutdown()
+  }
+
   func testProtectedTerminalKeepsAlternateScreenPromptThroughCollapsedLayout() {
     let session = ProtectedTerminalSession()
     let viewport = ProtectedTerminalViewport(terminal: session.terminal)
