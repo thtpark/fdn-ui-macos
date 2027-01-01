@@ -63,7 +63,10 @@ private struct ResponsibilityRow: View {
     switch record["trigger"]?.string {
     case "project": "Project activity"
     case "github": record["repository"]?.string ?? "GitHub"
-    default: "Schedule"
+    case "tools":
+      record["tools"]?.array?.compactMap(\.string).joined(separator: ", ") ?? "Local readers"
+    case "schedule": "Schedule"
+    default: "Unsupported trigger · update to edit"
     }
   }
   private var history: [JSONValue] {
@@ -83,7 +86,7 @@ private struct ResponsibilityRow: View {
           title: "Edit", symbol: "pencil", model: model,
           request: EditorRequest(.responsibilityEdit, target: record.id ?? "", basis: record)
         )
-        .disabled(!editable)
+        .disabled(!editable || !ResponsibilitySettings.editable(record))
         .accessibilityLabel("Edit or pause responsibility")
       }
       HStack(spacing: 12) {

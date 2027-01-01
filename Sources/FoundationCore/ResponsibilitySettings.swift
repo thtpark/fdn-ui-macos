@@ -4,12 +4,17 @@ import Foundation
 public struct ResponsibilitySettings: Codable, Hashable, Sendable {
   public var trigger: String
   public var repository: String
+  public var readerNames: String?
+  public static func editable(_ record: JSONValue) -> Bool {
+    ["schedule", "project", "github", "tools"].contains(record["trigger"]?.string ?? "")
+  }
   public var minutes: String
   public var paused: Bool
 
   init(_ record: JSONValue?) {
     trigger = record?["trigger"]?.string ?? "schedule"
     repository = record?["repository"]?.string ?? ""
+    readerNames = record?["tools"]?.array?.compactMap(\.string).joined(separator: ", ")
     minutes = String(record?["interval_minutes"]?.integer ?? 60)
     paused = record?["paused"]?.boolean ?? false
   }
@@ -26,13 +31,20 @@ public struct ResponsibilitySettings: Codable, Hashable, Sendable {
     ]
     let editing = request.kind == .responsibilityEdit
     if editing {
-      guard request.basis?.id == request.target, !request.target.isEmpty else {
+      guard let basis = request.basis, Self.editable(basis), request.basis?.id == request.target,
+        !request.target.isEmpty
+      else {
         throw CLIFailure.invalid("Open the responsibility before editing it.")
       }
       fields["id"] = .string(request.target)
     }
     if trigger == "github" {
       fields["repository"] = .string(repository.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    if trigger == "tools" {
+      let names = (readerNames ?? "").components(separatedBy: CharacterSet(charactersIn: ",\n"))
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      fields["tools"] = .array(names.map(JSONValue.string))
     }
     return Mutation(
       .responsibilitySet, target: editing ? request.target : "", body: .object(fields),
@@ -57,10 +69,16 @@ public struct ResponsibilitySettings: Codable, Hashable, Sendable {
     guard body["project_id"]?.string?.isEmpty == false,
       body["project_id"]?.string != "project_adhoc", body["owner_id"]?.string?.isEmpty == false,
       body["paused"]?.boolean != nil,
-      ["schedule", "project", "github"].contains(body["trigger"]?.string ?? "")
+      editable(body)
     else { throw CLIFailure.invalid("Choose a project, owner and trigger.") }
     guard (5...10080).contains(body["interval_minutes"]?.integer ?? 0) else {
       throw CLIFailure.invalid("Choose an interval from 5 through 10,080 minutes.")
+    }
+    guard body["trigger"]?.string == "tools" ? validReaders(body["tools"]) : body["tools"] == nil,
+      body["trigger"]?.string == "github" || body["repository"] == nil
+    else {
+      throw CLIFailure.invalid(
+        "Choose one to four distinct registered reader names for a reader check.")
     }
     if body["trigger"]?.string == "github" {
       guard let repository = body["repository"]?.string, !repository.hasSuffix("/."),
@@ -70,6 +88,15 @@ public struct ResponsibilitySettings: Codable, Hashable, Sendable {
           options: .regularExpression) != nil
       else { throw CLIFailure.invalid("Use owner/repository for the GitHub repository.") }
     }
+  }
+
+  private static func validReaders(_ value: JSONValue?) -> Bool {
+    guard let readers = value?.array, (1...4).contains(readers.count) else { return false }
+    let names = readers.compactMap(\.string)
+    return Set(names).count == readers.count
+      && names.allSatisfy {
+        $0.wholeMatch(of: /[a-z][a-z0-9_-]{0,63}/) != nil
+      }
   }
 
   static func validateRecord(_ record: JSONValue, query: ReadQuery) throws {
@@ -83,7 +110,8 @@ public struct ResponsibilitySettings: Codable, Hashable, Sendable {
       query.project.isEmpty || project == query.project,
       (record["revision"]?.integer ?? 0) > 0, record["paused"]?.boolean != nil,
       (5...10080).contains(record["interval_minutes"]?.integer ?? 0),
-      ["schedule", "project", "github"].contains(record["trigger"]?.string ?? ""),
+      record["trigger"]?.string?.isEmpty == false,
+      record["trigger"]?.string != "tools" || validReaders(record["tools"]),
       record["trigger"]?.string != "github" || record["repository"]?.string?.isEmpty == false,
       record["history"] == nil || record["history"]?.array != nil
     else {

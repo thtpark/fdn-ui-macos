@@ -35,7 +35,12 @@ private struct TaskFilterFields: View {
   @Binding var filters: TaskFilters
 
   var body: some View {
-    Picker("Project", selection: $filters.project) {
+    Picker(
+      "Project",
+      selection: Binding(
+        get: { filters.project }, set: { filters.selectProject($0) }
+      )
+    ) {
       Text("All projects").tag("")
       ForEach(model.projects, id: \.id) { project in
         Text(project["name"]?.string ?? project.id ?? "Project").tag(project.id ?? "")
@@ -65,7 +70,48 @@ private struct TaskFilterFields: View {
       }
     }.labelsHidden().fixedSize().accessibilityLabel("Status")
       .accessibilityIdentifier("task-status-filter")
+    if model.supportsTaskCoordination {
+      TaskCoordinationFilters(model: model, filters: $filters)
+    }
     SavedTaskFilterMenu(model: model, filters: $filters)
+  }
+}
+
+public struct TaskCoordinationFilters: View {
+  let model: AppModel
+  @Binding var filters: TaskFilters
+
+  public init(model: AppModel, filters: Binding<TaskFilters>) {
+    self.model = model
+    self._filters = filters
+  }
+
+  public var body: some View {
+    Picker(
+      "Outcome owner",
+      selection: Binding(
+        get: { filters.owner ?? "" }, set: { filters.owner = $0.isEmpty ? nil : $0 }
+      )
+    ) {
+      Text("All owners").tag("")
+      if let owner = filters.owner, !model.agents.contains(where: { $0.id == owner }) {
+        Text(model.name(for: owner)).tag(owner)
+      }
+      ForEach(model.agents, id: \.id) { agent in
+        Text(model.name(for: agent.id)).tag(agent.id ?? "")
+      }
+    }.labelsHidden().fixedSize().accessibilityLabel("Outcome owner")
+      .accessibilityIdentifier("task-owner-filter")
+    HStack(spacing: 4) {
+      if filters.dependsOn != nil { Text("Depends on").foregroundStyle(.secondary) }
+      TaskSelection(
+        model: model, kind: .filter, project: filters.project,
+        selection: Binding(
+          get: { filters.dependsOn.map { [$0] } ?? [] }, set: { filters.dependsOn = $0.first }
+        )
+      ).frame(maxWidth: 200)
+    }
+    .accessibilityIdentifier("task-dependency-filter")
   }
 }
 
@@ -104,7 +150,7 @@ private struct SavedTaskFilterMenu: View {
             filters = item.filters
           } label: {
             Label(item.name, systemImage: filters == item.filters ? "checkmark" : "bookmark")
-          }
+          }.disabled(item.filters.hasCoordinationFilter && !model.supportsTaskCoordination)
         }
         Menu("Delete saved filter", systemImage: "trash") {
           ForEach(saved) { item in
@@ -154,12 +200,14 @@ public struct TaskIssueRow: View {
   let assignee: String
   let priority: String
   let updatedAt: Int64?
+  let pending: Int
 
   public init(task: JSONValue, project: String, assignee: String) {
     title = task["title"]?.string ?? "Untitled task"
     key = task.id ?? "Unknown key"
     status = task["status"]?.string ?? ""
     priority = task["priority"]?.display ?? "?"
+    pending = TaskCoordination.pending(task).count
     updatedAt = task["updated_at"]?.integer
     self.project = project
     self.assignee = assignee
@@ -168,7 +216,8 @@ public struct TaskIssueRow: View {
   public var body: some View {
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 12) {
-        Text("Task").font(.caption).foregroundStyle(.secondary)
+        Text(pending == 0 ? "Task" : "Blocked by \(pending)").font(.caption)
+          .foregroundStyle(pending == 0 ? Color.secondary : Color.orange)
           .lineLimit(1).truncationMode(.middle).frame(width: 100, alignment: .leading)
         EntityText(title).font(.subheadline.weight(.semibold)).lineLimit(1)
           .frame(minWidth: 180, maxWidth: .infinity, alignment: .leading)
@@ -192,7 +241,8 @@ public struct TaskIssueRow: View {
       }.frame(minWidth: 900, minHeight: 44)
       VStack(alignment: .leading, spacing: 6) {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-          Text("Task").font(.caption).foregroundStyle(.secondary)
+          Text(pending == 0 ? "Task" : "Blocked by \(pending)").font(.caption)
+            .foregroundStyle(pending == 0 ? Color.secondary : Color.orange)
             .lineLimit(1).truncationMode(.middle)
           Spacer(minLength: 0)
           Label("P\(priority)", systemImage: "flag").font(.caption).help("Priority \(priority)")

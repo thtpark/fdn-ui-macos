@@ -209,8 +209,19 @@ public enum ChatCommandPolicy {
     case .projectDelegate:
       return .requiresConfirmation(
         ProjectDelegation.Role(input: mutation.body).warning(revoke: mutation.body["revoke"]?.boolean == true))
+    case .deviceRegister, .deviceRevoke, .retentionPrune:
+      return .requiresConfirmation("Inspect this operation in the Founder controls.")
+    case .messageSend where mutation.body["kind"]?.string == "request":
+      return .requiresConfirmation("Sends an operational request to the selected recipient.")
     case .taskChange:
       let changeKind = (mutation.body["kind"]?.string ?? "").lowercased()
+      if changeKind == "coordinate" {
+        return .requiresConfirmation(
+          "Changing prerequisites resets clarity and readiness decisions.")
+      }
+      if TaskRecovery.Action(rawValue: changeKind) != nil {
+        return .requiresConfirmation("Review the task policy and recovery evidence first.")
+      }
       let status = (mutation.body["status"]?.string ?? "").lowercased()
       if changeKind == "verification-policy" {
         return .requiresConfirmation("Changes verification and invalidates task approval.")
@@ -239,9 +250,14 @@ public enum ChatCommandPolicy {
     case "project delegate":
       return .requiresConfirmation(
         ProjectDelegation.Role(input: input ?? .null).warning(revoke: input?["revoke"]?.boolean == true))
+    case "device register":
+      return .requiresConfirmation(
+        "Review the signed public request before adding a Founder computer.")
     case "device revoke":
       return .requiresConfirmation(
         "Permanently revokes an enrolled Founder device and blocks its credentials.")
+    case "retention prune":
+      return .requiresConfirmation("Review the retention policy and affected records first.")
     case "agent reset":
       return .requiresConfirmation("Cancels active work/sessions and resets the agent runtime.")
     case "agent usage-reset":
@@ -256,9 +272,18 @@ public enum ChatCommandPolicy {
     case "upgrade apply", "software rollout", "software activate":
       return .requiresConfirmation(
         "Applies a Foundation software or schema upgrade that cannot be downgraded.")
+    case "message send" where input?["kind"]?.string == "request":
+      return .requiresConfirmation("Sends an operational request to the selected recipient.")
     case "task change":
       if let obj = input {
         let kind = (obj["kind"]?.string ?? "").lowercased()
+        if kind == "coordinate" {
+          return .requiresConfirmation(
+            "Changing prerequisites resets clarity and readiness decisions.")
+        }
+        if TaskRecovery.Action(rawValue: kind) != nil {
+          return .requiresConfirmation("Review the task policy and recovery evidence first.")
+        }
         let status = (obj["status"]?.string ?? "").lowercased()
         if kind == "verification-policy" {
           return .requiresConfirmation("Changes verification and invalidates task approval.")
@@ -2300,7 +2325,8 @@ extension DirectCLICommand {
         status: flagValue("--status", in: rest) ?? "",
         cursor: cursor,
         archived: rest.contains("--include-archived"),
-        limit: limit)
+        limit: limit, owner: flagValue("--owner", in: rest),
+        dependsOn: flagValue("--depends-on", in: rest))
     case "task summary":
       return ReadQuery(
         .taskSummary,

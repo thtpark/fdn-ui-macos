@@ -9,7 +9,7 @@ access to either, requires separate written permission. Earlier versions
 retain the licenses under which they were released.
 
 A native SwiftUI desktop app around the **installed local `agent-cli`**.
-Development version `0.4.42` supports Foundation's automatic agent updates
+Development version `0.4.44` supports Foundation's automatic agent updates
 from `0.3.94` and keeps the `0.3.93` helper SDK pinned in
 [foundation-source.json](foundation-source.json). It includes a Founder-only
 direct AI Chat workspace, realtime **Messages** rooms (1:1, group and project
@@ -162,7 +162,62 @@ Compatible Foundation **0.3.42** server/proxies/CLI/workers are required.
 Antigravity choices refer to the official standalone CLI provider, never IDE
 automation. Publication/deployment and authenticated paid inference are separate.
 
+## Founder operations
+
+Open **Overview → Operations**. Loading this window reads the current connection.
+Closing it or reconnecting discards its selection. Use **Refresh** after a change.
+
+- **Team** shows agent status, running work, approved TODOs, holds, results
+  awaiting verification and overdue escalations. Ready counts reflect the task
+  and project records. Each agent still checks local eligibility. Counts are
+  marked partial while pages remain. Choose **Load more** to continue.
+- **Blockers** identifies requested respondents and waiting prerequisites.
+  Open the task for the discussion, clarification or recovery action.
+- **Reviews** combines verification and retry work with the latest attention
+  or blocked findings from standing responsibilities. Each reader determines
+  what to report. The app does not infer review outcomes from titles or text.
+- **Tasks** and **Reviews** offer manual changes for up to 25 selected tasks.
+  Review each result before accepting it. Reassignment resets readiness, so
+  attempted tasks and tasks with local bindings require individual review.
+  Each write uses the displayed revision and a fresh authority check. A stop
+  leaves earlier accepted changes in place. Inspect an uncertain proposal
+  before trying another change.
+- **Updates** reads fleet details on demand. Select an agent for its reported
+  running versions, disk space and freshness. **Open diagnostics** opens the
+  existing recovery controls. The protocol panel describes the connected
+  server profile. Automatic upgrades operate independently of this window.
+- **Releases** inspects hosted repositories, products, releases and build
+  provenance. Choose a local checkout to read its release policy and check a
+  candidate. Each declared change shows client coverage, evidence and follow-up
+  for gaps. This read-only check never grants approval or publishes a release.
+
+The optional detailed fleet report needs a CLI with the `upgrade fleet --details`
+option. Older installations can still show reported computer environments.
+For a checkout that declares client coverage, use a matching CLI and signing
+service with `client_compatibility` support. The app keeps newer assessment
+results separate from the release and protocol history of earlier versions.
+
+**Devices** lets a Founder in manual mode review a signed public request
+prepared on another computer, save the approved connection profile in a new
+private folder and revoke a different device. Keep private keys on their
+original computers. **Diagnostics & maintenance** exposes retention controls
+only for record classes that the server marks prunable. Review a dry run
+before applying the same limits. Counts may change before execution.
+
 ## Task workspace
+
+For project work on Foundation and CLI 0.3.98 or later, open a task and
+choose **Coordination → Edit coordination**. A prerequisite gates execution
+until it reaches Done. An outcome owner can differ from the assignee. Set
+the escalation recipient and delay for that task. Filter by owner or
+prerequisite and inspect dependents from the task. Counts with these filters
+cover the loaded pages. At creation, select a parent, input files or exact
+publication versions separately from dependencies and attachments.
+
+Use **Policies & recovery** to inspect approvals, retry limits and the
+evidence for the selected task revision. Recovery actions are offered only
+when the current project and run state support them. An explicit work request
+goes to the current assignee and conveys no new authority.
 
 Each Board lane opens a List with the same status. Draft and Paused have
 their own counts, separate from Backlog and In Progress. Cancelled and
@@ -181,6 +236,19 @@ timeline combines comments, worklogs and runs, with source filters, earlier repl
 context, attachments and guarded writing actions. Generations, raw JSON and
 retained revision snapshots live in collapsed technical disclosures. The same
 components are used by iOS. Board selection never changes task status.
+
+When a paused task needs clarification, the blocking questions appear above
+the description. If a question is addressed to you, choose **Answer & Resume**
+and then **Post answer**. Reply to each question separately. Once all have
+linked replies, **Awaiting agent review** appears. The assigned agent reviews
+the answers and clears the blocker before the task returns to **To Do**.
+
+**Change status** checks the latest task before sending. If only the revision,
+timestamp or discussion count advanced and there is no hold, the Mac app uses
+the current revision for the first submission. Other changes prompt a comparison
+with your draft. **Use latest task** keeps your reason and any valid selection.
+Choose **Change status** to send it. The app never retries a dispatched change
+automatically.
 
 In **Tasks → Manage projects**, select a project to see its delegates. Founder
 can add or remove an active agent in **Project delegates**. A second delegate
@@ -321,11 +389,18 @@ holds new task starts during the wait. **Start by** shows the deadline for start
 installation. If the wait expires, new tasks can start again. Check active
 work in **Agent diagnostics** and close any control sessions you have finished.
 
-When Foundation confirms the wait expired before installation, **Retry Update**
-requests a fresh approval for the same release. The app keeps the previous
-plan and recovery key. Refreshing or reopening the app only checks progress.
-If the server cannot confirm what happened, the app leaves the request in
-place for inspection.
+**Retry Update** requests fresh approval for the same release after a
+confirmed wait expiry or a confirmed server backup-space failure before
+shutdown. For a space failure, first free space on the Foundation server’s
+backup volume. Allow room to stage another download and unpack it. The
+displayed shortfall was measured after staging the previous attempt.
+The server checks space again during the new request.
+
+Only an explicit retry can replace the failed server-only request. The app
+rechecks the original outcome, source, identity, and policy, then uses a
+fresh challenge, plan, and recovery key. It keeps the previous plan and key.
+Refreshing or reopening the app only checks progress. If Foundation cannot
+confirm what happened, the app leaves the request in place for inspection.
 
 After the local installer exits, the app checks its receipt and verifies the
 server and Founder against the original request. If the app was interrupted,
@@ -497,7 +572,10 @@ outcome and next due time. Expand a row for instructions, recent checks and
 linked tasks. Use **Refresh** to fetch current results.
 
 In manual mode, use **New** to assign work to an active agent. Choose a
-schedule, project activity or a GitHub repository. **Edit** changes the owner,
+schedule, project activity, local readers or the existing repository trigger.
+For **Local readers**, enter one to four distinct names already bound by that
+worker for this project. Commands and credentials stay on the worker. Unknown
+triggers remain visible for inspection. **Edit** changes the owner,
 instructions, interval or paused state. Each save checks the reviewed revision.
 Checks may propose follow-up tasks under the normal project policy. A
 responsibility grants no new authority to approve, merge or deploy.

@@ -80,6 +80,103 @@ private actor DiagnosticRenderingCLI: AgentCLI {
   func close() async { await preview.close() }
 }
 
+private actor DiagnosticRecoveryRenderingCLI: AgentCLI {
+  let diagnostic: JSONValue
+  let preview = PreviewCLI()
+  private var clock: Int64
+  private var sequence = 0
+  private var operations: [String: JSONValue] = [:]
+  private var activeFence: (sessionID: String, digest: String)?
+  private(set) var repairCount = 0
+
+  init(diagnostic: JSONValue, now: Int64, sessionID: String, digest: String) {
+    self.diagnostic = diagnostic
+    self.clock = now
+    self.activeFence = (sessionID, digest)
+  }
+
+  func query(_ query: ReadQuery) async throws -> CLIResponse {
+    if query.kind == .diagnostics {
+      return CLIResponse(data: diagnostic, operationID: nil, warnings: [])
+    }
+    if query.kind == .operation, var op = operations[query.id], case .object(var fields) = op {
+      fields["server_observed_at"] = .integer(clock)
+      op = .object(fields)
+      operations[query.id] = op
+      return CLIResponse(data: op, operationID: nil, warnings: [])
+    }
+    return try await preview.query(query)
+  }
+
+  func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    try mutation.validate()
+    sequence += 1
+    clock += 2
+    let opID = String(format: "agent_operation_%032x", sequence)
+    let created = clock
+    let expires = created + 900
+    let op: JSONValue
+    switch mutation.kind {
+    case .diagnosticRefresh:
+      var observation: [String: JSONValue] = ["work_slot": .string("free")]
+      if let fence = activeFence {
+        observation["session_fence"] = .object([
+          "session_id": .string(fence.sessionID),
+          "fingerprint": .string(fence.digest),
+          "cleanup_proven": .bool(true),
+          "session_state": .string("closed"),
+          "recovery_state": .string("recoverable"),
+        ])
+      }
+      op = .object([
+        "version": .integer(1), "id": .string(opID), "revision": .integer(2),
+        "kind": .string("diagnostics"), "state": .string("refreshed"),
+        "requester_id": .string(PreviewIDs.mira), "target_id": .string(mutation.target),
+        "requester_generation": .integer(1), "target_generation": .integer(1),
+        "reason": mutation.body["reason"] ?? .string("Founder requested fresh diagnostics"),
+        "created_at": .integer(created), "expires_at": .integer(expires),
+        "server_observed_at": .integer(created + 1),
+        "result": .object([
+          "code": .string("observations-collected"), "captured_at": .integer(created + 1),
+          "mode_at_check": .string("ai"), "automation_may_resume": .bool(activeFence == nil),
+          "observation": .object(observation),
+        ]),
+      ])
+    case .sessionRepair:
+      repairCount += 1
+      activeFence = nil
+      op = .object([
+        "version": .integer(1), "id": .string(opID), "revision": .integer(2),
+        "kind": .string("session-recovery"), "state": .string("recovered"),
+        "requester_id": .string(PreviewIDs.mira), "target_id": .string(mutation.target),
+        "requester_generation": .integer(1), "target_generation": .integer(1),
+        "reason": mutation.body["reason"] ?? .string("Recover closed session"),
+        "created_at": .integer(created), "expires_at": .integer(expires),
+        "server_observed_at": .integer(created + 1),
+        "result": .object([
+          "code": .string("session-fence-retired"), "captured_at": .integer(created + 1),
+          "mode_at_check": .string("ai"), "automation_may_resume": .bool(true),
+        ]),
+      ])
+    default:
+      return try await preview.mutate(mutation, operationID: operationID)
+    }
+    operations[opID] = op
+    return CLIResponse(data: op, operationID: operationID, warnings: [])
+  }
+
+  func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+    await preview.watch(since: since)
+  }
+  func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+    await preview.observations()
+  }
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {
+    try await preview.setSubscriptions(queries)
+  }
+  func close() async { await preview.close() }
+}
+
 @MainActor
 final class NativeRenderTests: XCTestCase {
   func testPlainAgentHelpRendersAnActionWithoutFabricatingAnAuthenticationSession() async throws {
@@ -212,6 +309,111 @@ final class NativeRenderTests: XCTestCase {
       name: "agent-diagnostics-offline-client", width: 1000, height: 640)
     XCTAssertTrue(offline.contains("Offline"), offline)
     XCTAssertFalse(offline.contains("Founder controls"), offline)
+  }
+
+  func
+    testSessionRecoveryRendersExactTargetSessionAndFenceDigestBeforeConfirmationAndRetiresAfterRepair()
+    async throws
+  {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "DiagnosticRecoveryRender-\(UUID().uuidString)")
+    let now = Int64(Date().timeIntervalSince1970)
+    let sessionID = "session_a4b7c9d2e4f6a4b7c9d2e4f6a4b7c9d2"
+    let fenceDigest = String(repeating: "a4b7c9d2", count: 8)
+    let value: JSONValue = .object([
+      "agent_id": .string(PreviewIDs.atlas), "name": .string("Atlas"),
+      "mode": .string("ai"), "state": .string("fenced"), "stale": .bool(false),
+      "observed_at": .integer(now), "last_seen": .integer(now - 10),
+      "pending_replies": .integer(0), "reason": .string("closed-session-fence"),
+      "next_action": .string("Inspect and retire the proven closed-session fence."),
+    ])
+    let cli = DiagnosticRecoveryRenderingCLI(
+      diagnostic: value, now: now, sessionID: sessionID, digest: fenceDigest)
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: root), client: cli)
+    addTeardownBlock {
+      _ = await model.shutdown()
+      if FileManager.default.fileExists(atPath: root.path) {
+        try FileManager.default.removeItem(at: root)
+      }
+    }
+    await model.connect()
+    await model.load(ReadQuery(.diagnostics, id: PreviewIDs.atlas))
+    _ = try await model.perform(
+      Mutation(
+        .diagnosticRefresh, target: PreviewIDs.atlas,
+        body: .object(["reason": .string("Founder requested fresh diagnostics")])),
+      notifyOnSuccess: false)
+
+    // 1. Pre-confirmation panel renders eligible target, session, and SHA-256 fence summary.
+    let eligiblePanelText = try await render(
+      AgentDiagnosticsPanel(model: model, agentID: PreviewIDs.atlas).padding(20).environment(
+        \.scenePhase, .active),
+      name: "agent-diagnostics-recoverable-fence", width: 1100, height: 1500)
+    for expected in ["Atlas", "Recover closed session", "a4b7c9d2", "Fence SHA-256"] {
+      XCTAssertTrue(
+        eligiblePanelText.localizedCaseInsensitiveContains(expected),
+        "Missing '\(expected)' in eligible panel: \(eligiblePanelText)")
+    }
+    XCTAssertFalse(
+      eligiblePanelText.localizedCaseInsensitiveContains(
+        "Recovery requires an unexpired fresh diagnostic"),
+      eligiblePanelText)
+
+    // 2. Confirmation view renders exact target, session ID, and SHA-256 fence digest before confirm.
+    let confirmation = try model.beginSessionRecoveryConfirmation(PreviewIDs.atlas)
+    var reasonText = "Retire proven closed terminal session"
+    let confirmationSheetText = try await render(
+      SessionRecoveryConfirmationView(
+        confirmation: confirmation,
+        reason: Binding(get: { reasonText }, set: { reasonText = $0 }),
+        controlsAvailable: true
+      ),
+      name: "agent-diagnostics-recovery-confirmation", width: 760, height: 720)
+    for expected in [
+      "Recover closed session", "Exact target", "Atlas", PreviewIDs.atlas,
+      "Closed-session fence", sessionID, fenceDigest,
+    ] {
+      XCTAssertTrue(
+        confirmationSheetText.localizedCaseInsensitiveContains(expected),
+        "Missing '\(expected)' in confirmation sheet: \(confirmationSheetText)")
+    }
+
+    // 3. Submit one confirmed repair, then refresh diagnostics (now without a fence while old TTL lives).
+    _ = try await model.confirmSessionRecovery(
+      PreviewIDs.atlas, reason: reasonText)
+    _ = try await model.perform(
+      Mutation(
+        .diagnosticRefresh, target: PreviewIDs.atlas,
+        body: .object(["reason": .string("Founder requested fresh diagnostics")])),
+      notifyOnSuccess: false)
+    XCTAssertNil(model.freshRecoverableFence(PreviewIDs.atlas))
+    XCTAssertNil(model.openSessionRecoveryConfirmation(for: PreviewIDs.atlas))
+
+    let postRepairText = try await render(
+      AgentDiagnosticsPanel(model: model, agentID: PreviewIDs.atlas).padding(20).environment(
+        \.scenePhase, .active),
+      name: "agent-diagnostics-post-repair-retired", width: 1100, height: 1800)
+    for expected in [
+      "session-recovery - recovered",
+      "Recovery requires an unexpired fresh diagnostic",
+    ] {
+      XCTAssertTrue(
+        postRepairText.localizedCaseInsensitiveContains(expected),
+        "Missing '\(expected)' in post-repair panel: \(postRepairText)")
+    }
+    let invalidatedSheetText = try await render(
+      SessionRecoveryConfirmationView(
+        confirmation: model.openSessionRecoveryConfirmation(for: PreviewIDs.atlas),
+        reason: .constant(""),
+        controlsAvailable: true
+      ),
+      name: "agent-diagnostics-recovery-invalidated", width: 760, height: 420)
+    XCTAssertTrue(
+      invalidatedSheetText.localizedCaseInsensitiveContains("no longer eligible for recovery"),
+      invalidatedSheetText)
+    let totalRepairs = await cli.repairCount
+    XCTAssertEqual(totalRepairs, 1)
   }
 
   func testNamedReferencesRenderTitlesInsteadOfIDsInMarkdownPreviewsAndRelationships() async throws
@@ -502,6 +704,64 @@ final class NativeRenderTests: XCTestCase {
     XCTAssertFalse(narrow.contains("Provider default"), narrow)
   }
 
+  func testClarificationAndStatusReviewAtCompactWidth() async throws {
+    _ = NSApplication.shared
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("TaskUI-\(UUID())")
+    let model = AppModel(preview: true, privateStore: PrivateStore(root: root))
+    model.setVisible(true)
+    await model.connect()
+    defer {
+      model.disconnect()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let id = PreviewIDs.reviewChecklist
+    let query = ReadQuery(.task, id: id)
+    await model.load(query)
+    let task = try XCTUnwrap(model.resource(query).value)
+    let wait = try await model.readClarification(for: task)
+    let question = try XCTUnwrap(wait.questions.first?.entry)
+    XCTAssertTrue(wait.questions.first?.canAnswer == true)
+
+    func snapshot<V: View>(_ view: V, _ name: String, width: CGFloat, height: CGFloat) async throws
+    {
+      let frame = NSRect(x: 0, y: 0, width: width, height: height)
+      let window = labelTestWindow(frame: frame, highResolution: false)
+      let host = NSHostingView(rootView: view.background(Color.workspaceCanvas))
+      host.sizingOptions = []
+      window.contentView = host
+      defer { window.contentView = nil }
+      host.frame = frame
+      host.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(220))
+      let bitmap = try save(host, name: name)
+      XCTAssertTrue(try hasVisibleContent(bitmap))
+    }
+
+    let detail = TaskDetailContent(
+      model: model, id: id, activityFilter: .constant(.runs), actionsEnabled: true)
+    try await snapshot(detail, "task-question", width: 410, height: 600)
+    let reply = EditorRequest.clarificationAnswer(task: task, question: question)
+    try await snapshot(
+      EditorView(model: model, request: reply), "editor-answer", width: 620, height: 600)
+    var draft = EditorDraft(request: reply, actorID: PreviewIDs.mira)
+    draft.body = "Check the field test report."
+    _ = try await model.performClarificationAnswer(draft.mutation(for: reply), request: reply)
+    await model.load(query, fresh: true)
+    let updated = try XCTUnwrap(model.resource(query).value)
+    let answered = try await model.readClarification(for: updated)
+    XCTAssertTrue(answered.allAnswered)
+    XCTAssertEqual(updated["status"]?.string, "paused")
+    try await snapshot(detail, "task-answered", width: 410, height: 600)
+    var original = try XCTUnwrap(task.object)
+    original["waiting"] = nil
+    original["assignee_id"] = .string(PreviewIDs.mira)
+    try await snapshot(
+      TaskStatusReview(
+        model: model, original: .object(original), current: updated, proposed: "todo",
+        adopt: {}, discard: {}),
+      "task-status-review", width: 550, height: 460)
+  }
+
   func testTaskTimelineRendersCombinedAndFilteredActivity() async throws {
     let model = AppModel(preview: true)
     let id = "task_activity_fixture"
@@ -534,6 +794,269 @@ final class NativeRenderTests: XCTestCase {
       XCTAssertEqual(text.contains("A comment entry"), filter == .all, text)
       XCTAssertEqual(text.contains("A run entry"), filter == .all, text)
     }
+  }
+
+  func testTaskDiscussionAndActivityTimelineRenderEditedLabelsWithoutChangingRepliesOrWorklogs()
+    async throws
+  {
+    let model = AppModel(preview: true)
+    let id = "task_comment_edit_render"
+    let task: JSONValue = .object(["id": .string(id)])
+    let now = Int64(Date().timeIntervalSince1970)
+
+    let sameSecondRoot: JSONValue = .object([
+      "id": .string("comment_same_sec"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.mira), "body": .string("Rapid same-second root edit."),
+      "created_at": .integer(now - 300), "updated_at": .integer(now - 300),
+      "revision": .integer(2), "generation": .integer(2),
+    ])
+    let unchangedRoot: JSONValue = .object([
+      "id": .string("comment_rev1_root"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.atlas), "body": .string("Unchanged revision one root."),
+      "created_at": .integer(now - 240), "updated_at": .integer(now - 239),
+      "revision": .integer(1), "generation": .integer(1),
+    ])
+    let unchangedReply: JSONValue = .object([
+      "id": .string("comment_rev1_reply"), "task_id": .string(id), "kind": .string("comment"),
+      "parent_id": .string("comment_rev1_root"), "author_id": .string(PreviewIDs.mira),
+      "body": .string("Unchanged revision one reply."),
+      "created_at": .integer(now - 210), "updated_at": .integer(now - 209),
+      "revision": .integer(1), "generation": .integer(1),
+    ])
+    let laterReply: JSONValue = .object([
+      "id": .string("comment_later_reply"), "task_id": .string(id), "kind": .string("comment"),
+      "parent_id": .string("comment_rev1_root"), "author_id": .string(PreviewIDs.ember),
+      "body": .string("Later edited reply."),
+      "created_at": .integer(now - 180), "updated_at": .integer(now - 60),
+      "revision": .integer(2), "generation": .integer(2),
+    ])
+    let legacyEdited: JSONValue = .object([
+      "id": .string("comment_legacy_edited"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.atlas), "body": .string("Legacy edited root comment."),
+      "created_at": .integer(now - 500), "updated_at": .integer(now - 400),
+    ])
+    let legacyUnedited: JSONValue = .object([
+      "id": .string("comment_legacy_unedited"), "task_id": .string(id), "kind": .string("comment"),
+      "author_id": .string(PreviewIDs.ember), "body": .string("Legacy unedited root comment."),
+      "created_at": .integer(now - 450), "updated_at": .integer(now - 450),
+    ])
+    let worklogEntry: JSONValue = .object([
+      "id": .string("worklog_unchanged"), "task_id": .string(id), "kind": .string("worklog"),
+      "author_id": .string(PreviewIDs.mira), "body": .string("Milestone worklog entry."),
+      "created_at": .integer(now - 120), "updated_at": .integer(now - 119),
+      "revision": .integer(1), "generation": .integer(1),
+    ])
+    model.resource(ReadQuery(.runs, id: id)).value = .array([])
+
+    func setDiscussion(_ items: [JSONValue]) {
+      model.resource(ReadQuery(.discussion, id: id)).value = .object(["items": .array(items)])
+    }
+
+    struct RenderedInspection {
+      let selectable: [String]
+      let ocr: String
+    }
+
+    func inspectRender<Content: View>(
+      _ content: Content, name: String, width: CGFloat = 760, height: CGFloat = 900
+    ) async throws -> RenderedInspection {
+      _ = NSApplication.shared
+      let styled = content.background(Color.workspaceCanvas).environment(\.colorScheme, .light)
+      let host = NSHostingView(rootView: styled)
+      let frame = NSRect(x: 0, y: 0, width: width, height: height)
+      let window = NSWindow(
+        contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+      window.appearance = NSAppearance(named: .aqua)
+      host.appearance = NSAppearance(named: .aqua)
+      window.contentView = host
+      defer { window.contentView = nil }
+      host.frame = frame
+      host.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(150))
+      host.layoutSubtreeIfNeeded()
+      try save(host, name: name)
+
+      var selectable: [String] = []
+      func collectSubviews(_ view: NSView) {
+        if let value = (view as any NSAccessibilityProtocol).accessibilityValue() as? String,
+          !value.isEmpty
+        {
+          selectable.append(value)
+        }
+        for subview in view.subviews { collectSubviews(subview) }
+      }
+      collectSubviews(host)
+
+      let bounds = host.bounds
+      let scale: Int = 4
+      let rep = try XCTUnwrap(
+        NSBitmapImageRep(
+          bitmapDataPlanes: nil,
+          pixelsWide: max(Int(bounds.width) * scale, 1),
+          pixelsHigh: max(Int(bounds.height) * scale, 1),
+          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+      rep.size = bounds.size
+      host.cacheDisplay(in: bounds, to: rep)
+      let cgImage = try XCTUnwrap(rep.cgImage)
+      XCTAssertEqual(cgImage.width, Int(bounds.width) * scale)
+      let request = VNRecognizeTextRequest()
+      request.recognitionLevel = .accurate
+      request.recognitionLanguages = ["en-US"]
+      request.usesLanguageCorrection = false
+      try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+      let recognized = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        .joined(separator: " ")
+      let homoglyphs: [Character: Character] = [
+        "\u{0410}": "A", "\u{0412}": "B", "\u{0421}": "C", "\u{0415}": "E",
+        "\u{041D}": "H", "\u{041A}": "K", "\u{041C}": "M", "\u{041E}": "O",
+        "\u{0420}": "P", "\u{0422}": "T", "\u{0425}": "X", "\u{0430}": "a",
+        "\u{0441}": "c", "\u{0435}": "e", "\u{043E}": "o", "\u{0440}": "p",
+        "\u{0445}": "x",
+      ]
+      return RenderedInspection(
+        selectable: selectable, ocr: String(recognized.map { homoglyphs[$0] ?? $0 }))
+    }
+
+    func discussionEditedCount(_ inspection: RenderedInspection) -> Int {
+      inspection.selectable.filter { $0.hasPrefix("Edited:") }.count
+    }
+
+    // 1. Revision 2 with equal timestamps shows Edited in both TaskDiscussionView and TaskActivityTimeline.
+    setDiscussion([sameSecondRoot])
+    let sameSecDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-same-second-edit", height: 700)
+    XCTAssertTrue(
+      sameSecDiscussion.selectable.contains("Rapid same-second root edit."),
+      "\(sameSecDiscussion.selectable)")
+    XCTAssertEqual(
+      sameSecDiscussion.selectable.filter { $0.hasPrefix("Posted:") }.count, 1,
+      "\(sameSecDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(sameSecDiscussion), 1, "\(sameSecDiscussion.selectable)")
+
+    let sameSecTimeline = try await inspectRender(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.comments), actionsEnabled: false
+      ).padding(20), name: "timeline-same-second-edit", height: 700)
+    XCTAssertTrue(
+      sameSecTimeline.selectable.contains("Rapid same-second root edit."),
+      "\(sameSecTimeline.selectable)")
+    XCTAssertTrue(sameSecTimeline.ocr.contains("Comment"), sameSecTimeline.ocr)
+    XCTAssertTrue(sameSecTimeline.ocr.contains("Edited"), sameSecTimeline.ocr)
+
+    // 2. Revision 1 crossing a second boundary, legacy unedited, and worklogs never show Edited.
+    setDiscussion([unchangedRoot, legacyUnedited, worklogEntry])
+    let uneditedDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-unedited-comments", height: 900)
+    XCTAssertTrue(
+      uneditedDiscussion.selectable.contains("Unchanged revision one root."),
+      "\(uneditedDiscussion.selectable)")
+    XCTAssertTrue(
+      uneditedDiscussion.selectable.contains("Legacy unedited root comment."),
+      "\(uneditedDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(uneditedDiscussion), 0, "\(uneditedDiscussion.selectable)")
+    XCTAssertFalse(
+      uneditedDiscussion.selectable.contains("Milestone worklog entry."),
+      "\(uneditedDiscussion.selectable)")
+
+    let worklogDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: true).padding(20),
+      name: "discussion-worklogs-labels", height: 700)
+    XCTAssertTrue(
+      worklogDiscussion.selectable.contains("Milestone worklog entry."),
+      "\(worklogDiscussion.selectable)")
+    XCTAssertEqual(
+      worklogDiscussion.selectable.filter { $0.hasPrefix("Recorded:") }.count, 1,
+      "\(worklogDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(worklogDiscussion), 0, "\(worklogDiscussion.selectable)")
+    XCTAssertEqual(
+      worklogDiscussion.selectable.filter { $0.hasPrefix("Posted:") }.count, 0,
+      "\(worklogDiscussion.selectable)")
+
+    let uneditedTimeline = try await inspectRender(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.all), actionsEnabled: false
+      ).padding(20), name: "timeline-unedited-and-worklog", height: 950)
+    XCTAssertTrue(
+      uneditedTimeline.selectable.contains("Unchanged revision one root."),
+      "\(uneditedTimeline.selectable)")
+    XCTAssertTrue(
+      uneditedTimeline.selectable.contains("Legacy unedited root comment."),
+      "\(uneditedTimeline.selectable)")
+    XCTAssertTrue(
+      uneditedTimeline.selectable.contains("Milestone worklog entry."),
+      "\(uneditedTimeline.selectable)")
+    XCTAssertTrue(uneditedTimeline.ocr.contains("Worklog"), uneditedTimeline.ocr)
+    XCTAssertFalse(uneditedTimeline.ocr.contains("Edited"), uneditedTimeline.ocr)
+
+    // 3. Later reply isolated under an unedited parent and legacy missing-revision edit show Edited.
+    setDiscussion([unchangedRoot, laterReply])
+    let laterTimeline = try await inspectRender(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.comments), actionsEnabled: false
+      ).padding(20), name: "timeline-later-edit", height: 850)
+    XCTAssertTrue(
+      laterTimeline.selectable.contains("Later edited reply."), "\(laterTimeline.selectable)")
+    XCTAssertTrue(laterTimeline.ocr.contains("Reply context"), laterTimeline.ocr)
+    XCTAssertTrue(laterTimeline.ocr.contains("Edited"), laterTimeline.ocr)
+
+    setDiscussion([legacyEdited])
+    let legacyDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-legacy-edit", height: 700)
+    XCTAssertTrue(
+      legacyDiscussion.selectable.contains("Legacy edited root comment."),
+      "\(legacyDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(legacyDiscussion), 1, "\(legacyDiscussion.selectable)")
+
+    let legacyTimeline = try await inspectRender(
+      TaskActivityTimeline(
+        model: model, taskID: id, task: task, filter: .constant(.comments), actionsEnabled: false
+      ).padding(20), name: "timeline-legacy-edit", height: 700)
+    XCTAssertTrue(
+      legacyTimeline.selectable.contains("Legacy edited root comment."),
+      "\(legacyTimeline.selectable)")
+    XCTAssertTrue(legacyTimeline.ocr.contains("Edited"), legacyTimeline.ocr)
+
+    // 4. Grouped replies under an unedited parent keep thread grouping deterministic and mark only the edited reply.
+    setDiscussion([unchangedRoot, unchangedReply, laterReply, worklogEntry])
+    let projection = model.discussion(id)
+    XCTAssertEqual(projection.threads.count, 1)
+    XCTAssertEqual(projection.threads.first?.original?.id, "comment_rev1_root")
+    XCTAssertEqual(
+      projection.threads.first?.replies.compactMap(\.id),
+      ["comment_rev1_reply", "comment_later_reply"])
+    XCTAssertEqual(projection.threads.first?.loadedCount, 3)
+    XCTAssertEqual(projection.worklogs.compactMap(\.id), ["worklog_unchanged"])
+
+    let groupedDiscussion = try await inspectRender(
+      TaskDiscussionView(model: model, taskID: id, task: task, worklogs: false).padding(20),
+      name: "discussion-grouped-replies", height: 1150)
+    XCTAssertTrue(
+      groupedDiscussion.ocr.contains("1 threads / 3 comments loaded"), groupedDiscussion.ocr)
+    XCTAssertTrue(groupedDiscussion.ocr.contains("3 comments loaded"), groupedDiscussion.ocr)
+    XCTAssertEqual(
+      groupedDiscussion.selectable.filter { !$0.hasPrefix("Posted:") && !$0.hasPrefix("Edited:") },
+      [
+        "Unchanged revision one root.",
+        "Unchanged revision one reply.",
+        "Later edited reply.",
+      ],
+      "\(groupedDiscussion.selectable)")
+    XCTAssertEqual(
+      groupedDiscussion.selectable.filter { $0.hasPrefix("Posted:") }.count, 3,
+      "\(groupedDiscussion.selectable)")
+    XCTAssertEqual(discussionEditedCount(groupedDiscussion), 1, "\(groupedDiscussion.selectable)")
+    let editedIndex = try XCTUnwrap(
+      groupedDiscussion.selectable.firstIndex { $0.hasPrefix("Edited:") })
+    let laterBodyIndex = try XCTUnwrap(
+      groupedDiscussion.selectable.firstIndex(of: "Later edited reply."))
+    XCTAssertLessThan(editedIndex, laterBodyIndex, "\(groupedDiscussion.selectable)")
+    let uneditedReplyIndex = try XCTUnwrap(
+      groupedDiscussion.selectable.firstIndex(of: "Unchanged revision one reply."))
+    XCTAssertGreaterThan(editedIndex, uneditedReplyIndex, "\(groupedDiscussion.selectable)")
   }
 
   func testNativeEmptyAndErrorScreensDoNotConfuseFailureWithEmptyData() async throws {
@@ -653,6 +1176,8 @@ final class NativeRenderTests: XCTestCase {
     _ = NSApplication.shared
     let highResolution = [
       "named-entity-links", "named-entity-preview", "task-board-separated-lanes",
+      "agent-diagnostics-recoverable-fence", "agent-diagnostics-recovery-confirmation",
+      "agent-diagnostics-post-repair-retired",
     ].contains(name)
     let frame = NSRect(x: 0, y: 0, width: width, height: height)
     let window = labelTestWindow(frame: frame, highResolution: highResolution)
@@ -1418,6 +1943,16 @@ private actor LatestOccurrenceFixtureCLI: AgentCLI {
       "child_task_id": .string(childID),
       "generated_at": .integer(1_798_297_200),
     ])
+    let rule: JSONValue = .object([
+      "cadence": .string("daily"),
+      "interval": .integer(1),
+      "timezone": .string("America/Los_Angeles"),
+      "hour": .integer(7),
+      "minute": .integer(0),
+      "missed_policy": .string("skip"),
+      "inherit_readiness": .bool(true),
+      "revision": .integer(1),
+    ])
     if query == ReadQuery(.task, id: parentID) {
       return CLIResponse(
         data: .object([
@@ -1428,6 +1963,7 @@ private actor LatestOccurrenceFixtureCLI: AgentCLI {
           "acceptance_criteria": .string("Deliver one concise report."),
           "status": .string("todo"),
           "repetitive": .bool(true),
+          "recurrence": rule,
           "assignee_id": .string(PreviewIDs.atlas),
           "priority": .integer(2),
           "importance": .integer(2),
@@ -1441,16 +1977,18 @@ private actor LatestOccurrenceFixtureCLI: AgentCLI {
       return CLIResponse(
         data: .object([
           "task_id": .string(parentID),
-          "rule": .object([
-            "cadence": .string("daily"),
-            "interval": .integer(1),
-            "timezone": .string("America/Los_Angeles"),
-            "hour": .integer(7),
-            "minute": .integer(0),
-            "missed_policy": .string("skip"),
-            "inherit_readiness": .bool(true),
-          ]),
+          "configured": .bool(true),
+          "eligible": .bool(true),
+          "spec_generation": .integer(1),
+          "schedule_revision": .integer(1),
+          "project_epoch": .integer(1),
+          "rule": rule,
+          "server_observed_at": .integer(1_798_297_260),
+          "next_due_at": .integer(1_798_383_600),
+          "pending_due_count": .integer(0),
+          "total_generated": .integer(1),
           "last_occurrence": occurrence,
+          "last_child_status": .string("done"),
         ]),
         operationID: nil, warnings: [])
     }

@@ -40,6 +40,7 @@ struct FoundationUpdatesSheet: View {
   let updates: FoundationUpdates
   @Environment(\.dismiss) private var dismiss
   @State private var showingHistory = false
+  @State private var showingAgents = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -212,7 +213,7 @@ struct FoundationUpdatesSheet: View {
   }
 
   var actionTitle: String {
-    if updates.snapshot?.canRetryServerWait == true { return "Retry Update" }
+    if updates.snapshot?.canRetryServer == true { return "Retry Update" }
     if updates.snapshot?.hasCapacityFailure == true { return "Recover Update" }
     if !updates.isSecondaryFounderDevice, updates.automaticWorkers,
       updates.snapshot?.server.needsUpdate == false
@@ -223,7 +224,7 @@ struct FoundationUpdatesSheet: View {
   }
 
   private var actionID: String {
-    if updates.snapshot?.canRetryServerWait == true { return "retry-foundation-update" }
+    if updates.snapshot?.canRetryServer == true { return "retry-foundation-update" }
     if updates.snapshot?.hasCapacityFailure == true { return "recover-foundation-update" }
     return "start-foundation-update"
   }
@@ -252,8 +253,10 @@ struct FoundationUpdatesSheet: View {
     if let step = updates.stage { return step }
     if serverStartDeadline != nil { return "Waiting for active work or assistance to finish" }
     if updates.busy { return "Updating through Foundation…" }
-    if updates.snapshot?.canRetryServerWait == true, updates.canStart {
-      return "The server update timed out before installation"
+    if let snapshot = updates.snapshot, snapshot.canRetryServer, updates.canStart {
+      return snapshot.canRetryServerWait
+        ? "The server update timed out before installation"
+        : "Free backup space on the Foundation server before retrying"
     }
     if updates.snapshot?.mayRecover == true, updates.canStart {
       return "Ready to recover one worker"
@@ -373,6 +376,9 @@ struct FoundationUpdatesSheet: View {
         .font(.callout).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true).padding(.leading, 34)
       if updates.showingAgentProgress {
+        Button("Agent details") { showingAgents = true }
+          .buttonStyle(.link).disabled(model.operationsSession == nil)
+          .sheet(isPresented: $showingAgents) { OperationsView(model: model, fromUpdates: true) }
         agentProgress.padding(.leading, 34)
           .task(id: updates.fleetObservationID) { await updates.observeFleet() }
       }

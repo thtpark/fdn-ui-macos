@@ -62,7 +62,6 @@ public struct AgentDiagnosticsPanel: View {
   @State private var localModelQuantized = true
   @State private var localModelQuantization = "auto"
   @State private var localModelSetPreference = true
-  @State private var recoveryOperation: JSONValue?
   @State private var observed: [ReadQuery] = []
   @State private var reconciling: Proposal?
   @State private var renderedAt = ContinuousClock.now
@@ -84,14 +83,35 @@ public struct AgentDiagnosticsPanel: View {
   private var controlsAvailable: Bool {
     controlsEnabled && scenePhase == .active && model.founderAgentControlsAvailable
   }
-  private var freshRecovery: JSONValue? {
-    actions.lazy.compactMap { proposal -> JSONValue? in
-      guard let value = model.diagnosticOperation(proposal),
-        let operation = try? AgentControlOperation(value), operation.recoverableFence != nil,
-        model.diagnosticRemainingSeconds(value, at: renderedAt) > 0
-      else { return nil }
-      return value
-    }.first
+  private var freshRecoveryFence: RecoverableSessionFence? {
+    model.freshRecoverableFence(agentID, at: renderedAt)
+  }
+  private var activeRecoveryConfirmation: SessionRecoveryConfirmation? {
+    model.openSessionRecoveryConfirmation(for: agentID, at: renderedAt)
+  }
+  private var targetDisplayName: String {
+    if let value = model.resource(ReadQuery(.diagnostics, id: agentID)).value,
+      let name = value["name"]?.string, !name.isEmpty
+    {
+      return name
+    }
+    return model.cachedDiagnostics(agentID)?.name ?? model.name(for: agentID)
+  }
+  private var isConfirmationPresented: Binding<Bool> {
+    Binding(
+      get: {
+        guard let current = action else { return false }
+        if current == .sessionRepair {
+          return activeRecoveryConfirmation != nil
+        }
+        return true
+      },
+      set: { presented in
+        if !presented && action != nil {
+          cancelConfirmation()
+        }
+      }
+    )
   }
   private var unresolved: Bool {
     actions.contains { [.prepared, .sending, .uncertain].contains($0.state) }
@@ -156,14 +176,26 @@ public struct AgentDiagnosticsPanel: View {
             return
           }
           renderedAt = .now
+          if model.invalidateStaleSessionRecoveryConfirmations(at: renderedAt).contains(agentID),
+            action == .sessionRepair
+          {
+            action = nil
+            reason = ""
+          }
         }
       }
       .onChange(of: model.connected) { _, _ in syncObservation() }
+      .onChange(of: model.openSessionRecoveryConfirmations[agentID]) { _, current in
+        if action == .sessionRepair && current == nil {
+          action = nil
+          reason = ""
+        }
+      }
       .onDisappear {
         for query in observed { model.releaseObservation(query) }
         observed = []
       }
-      .sheet(isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } })) {
+      .sheet(isPresented: isConfirmationPresented) {
         confirmation
       }
       .confirmationDialog(
@@ -379,11 +411,22 @@ public struct AgentDiagnosticsPanel: View {
       )
       .accessibilityIdentifier("agent-diagnostics-refresh")
       Button("Recover closed session...", systemImage: "arrow.triangle.2.circlepath") {
-        recoveryOperation = freshRecovery
         begin(.sessionRepair)
-      }.disabled(!controlsAvailable || unresolved || pendingRestart || freshRecovery == nil)
+      }.disabled(!controlsAvailable || unresolved || pendingRestart || freshRecoveryFence == nil)
         .accessibilityIdentifier("agent-recover")
-      if freshRecovery == nil {
+      if let fence = freshRecoveryFence {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Target: \(targetDisplayName) (\(fence.targetID))")
+          Text("Session: \(fence.sessionID)")
+            .font(.caption.monospaced())
+          Text("Fence SHA-256: \(fence.fenceDigest)")
+            .font(.caption.monospaced())
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityIdentifier("agent-recover-fence-summary")
+      } else {
         Text(
           "Recovery requires an unexpired fresh diagnostic with exact terminal-session cleanup proof and a free slot."
         )
@@ -442,6 +485,11 @@ public struct AgentDiagnosticsPanel: View {
                 LabeledContent("Work slot", value: inspection["work_slot"]?.string ?? "Unknown")
                 if let fence = inspection["session_fence"] {
                   LabeledContent("Session") { EntityLink(fence["session_id"]?.string) }
+                  if let digest = fence["fingerprint"]?.string, !digest.isEmpty {
+                    LabeledContent("Fence SHA-256") {
+                      Text(digest).font(.caption.monospaced())
+                    }
+                  }
                   LabeledContent(
                     "Session state", value: fence["session_state"]?.string ?? "Unknown")
                   LabeledContent(
@@ -538,75 +586,101 @@ public struct AgentDiagnosticsPanel: View {
     }
   }
 
-  private var confirmation: some View {
-    NavigationStack {
-      Form {
-        Section("Exact target") {
-          Text(model.cachedDiagnostics(agentID)?.name ?? model.name(for: agentID))
-        }
-        if action == .localModelInit {
-          Section("Local model & memory budget") {
-            Picker("Model family", selection: $localModelFamily) {
-              Text("Qwen 3.8 27B").tag("qwen3.8:27b")
-            }.accessibilityIdentifier("local-model-family-picker")
-            Toggle("Quantized weights to fit memory", isOn: $localModelQuantized)
-              .onChange(of: localModelQuantized) { _, quantized in
-                if quantized && localModelQuantization == "bf16" {
-                  localModelQuantization = "auto"
-                } else if !quantized && localModelQuantization != "bf16" {
-                  localModelQuantization = "bf16"
-                }
-              }
-              .accessibilityIdentifier("local-model-quantized-toggle")
-            Picker("Quantization", selection: $localModelQuantization) {
-              if localModelQuantized {
-                Text("Automatic fit (q8_0 >= 34 GiB, q4_K_M >= 20 GiB)").tag("auto")
-                Text("8-bit quantized (q8_0, >= 34 GiB)").tag("q8_0")
-                Text("4-bit quantized (q4_K_M, >= 20 GiB)").tag("q4_K_M")
-              } else {
-                Text("Unquantized BF16 (bf16, >= 60 GiB)").tag("bf16")
-              }
-            }.accessibilityIdentifier("local-model-quantization-picker")
-            Toggle("Set as preferred model after verification", isOn: $localModelSetPreference)
-              .accessibilityIdentifier("local-model-preference-toggle")
+  @ViewBuilder private var confirmation: some View {
+    if action == .sessionRepair {
+      SessionRecoveryConfirmationView(
+        confirmation: activeRecoveryConfirmation,
+        reason: Binding(
+          get: { reason },
+          set: { newValue in
+            reason = newValue
+            model.updateSessionRecoveryReason(newValue, for: agentID)
           }
-        }
-        Section("Non-secret reason") {
-          TextEditor(text: $reason).frame(minHeight: 100).accessibilityIdentifier(
-            "agent-control-reason")
-        }
-        Section("Effect and preservation") {
-          Text(
-            action == .sessionRepair
-              ? "Recover only the exact session/fence from the selected fresh inspection. The target must prove cleanup independently."
-              : action == .nativeRestart
+        ),
+        controlsAvailable: controlsAvailable,
+        onCancel: { cancelConfirmation() },
+        onConfirm: { submit() }
+      )
+    } else {
+      NavigationStack {
+        Form {
+          Section("Exact target") {
+            Text(targetDisplayName)
+          }
+          if action == .localModelInit {
+            Section("Local model & memory budget") {
+              Picker("Model family", selection: $localModelFamily) {
+                Text("Qwen 3.8 27B").tag("qwen3.8:27b")
+              }.accessibilityIdentifier("local-model-family-picker")
+              Toggle("Quantized weights to fit memory", isOn: $localModelQuantized)
+                .onChange(of: localModelQuantized) { _, quantized in
+                  if quantized && localModelQuantization == "bf16" {
+                    localModelQuantization = "auto"
+                  } else if !quantized && localModelQuantization != "bf16" {
+                    localModelQuantization = "bf16"
+                  }
+                }
+                .accessibilityIdentifier("local-model-quantized-toggle")
+              Picker("Quantization", selection: $localModelQuantization) {
+                if localModelQuantized {
+                  Text("Automatic fit (q8_0 >= 34 GiB, q4_K_M >= 20 GiB)").tag("auto")
+                  Text("8-bit quantized (q8_0, >= 34 GiB)").tag("q8_0")
+                  Text("4-bit quantized (q4_K_M, >= 20 GiB)").tag("q4_K_M")
+                } else {
+                  Text("Unquantized BF16 (bf16, >= 60 GiB)").tag("bf16")
+                }
+              }.accessibilityIdentifier("local-model-quantization-picker")
+              Toggle("Set as preferred model after verification", isOn: $localModelSetPreference)
+                .accessibilityIdentifier("local-model-preference-toggle")
+            }
+          }
+          Section("Non-secret reason") {
+            TextEditor(text: $reason).frame(minHeight: 100).accessibilityIdentifier(
+              "agent-control-reason")
+          }
+          Section("Effect and preservation") {
+            Text(
+              action == .nativeRestart
                 ? "Stop and join only the fixed native identity/worker services through administrator-pinned Foundation routes. Preserve keys, sign-in, state and all fences. Only the exact unchanged temporary pause can restore prior mode after verified startup."
                 : action == .localModelInit
                   ? "Ask the target agent to verify hardware memory/VRAM, install or start its managed Ollama runtime if needed, download the selected Qwen 3.8 27B weights, publish the computer-bound local catalog, and optionally apply the default preference within a 60-minute window."
                   : "Cancel and join owned runtime work/sessions and reinitialize scheduling. Do not erase identity, notes, sign-in, journals or retry budgets, and do not restart native services."
-          )
-        }
-      }.font(.body).navigationTitle(
-        action == .nativeRestart
-          ? "Restart native services"
-          : action == .sessionRepair
-            ? "Recover closed session"
-            : action == .localModelInit ? "Initialize local model" : "Reset agent runtime"
-      )
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { action = nil } }
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Confirm") { submit() }
-            .disabled(
-              !controlsAvailable || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             )
-            .accessibilityIdentifier("agent-control-confirm")
+          }
+        }.font(.body).navigationTitle(
+          action == .nativeRestart
+            ? "Restart native services"
+            : action == .localModelInit ? "Initialize local model" : "Reset agent runtime"
+        )
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel") { cancelConfirmation() }
+          }
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Confirm") { submit() }
+              .disabled(
+                !controlsAvailable || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              )
+              .accessibilityIdentifier("agent-control-confirm")
+          }
         }
-      }
-    }.frame(minWidth: 360, minHeight: action == .localModelInit ? 520 : 400)
+      }.frame(minWidth: 360, minHeight: action == .localModelInit ? 520 : 400)
+    }
   }
 
   private func begin(_ kind: Mutation.Kind) {
+    if kind == .sessionRepair {
+      do {
+        let confirmation = try model.beginSessionRecoveryConfirmation(agentID, at: renderedAt)
+        reason = confirmation.reason
+        action = .sessionRepair
+      } catch {
+        action = nil
+        reason = ""
+        model.notice = error.localizedDescription
+      }
+      return
+    }
     reason =
       kind == .localModelInit
       ? "Initialize Qwen 3.8 27B local model runtime and weights"
@@ -620,27 +694,46 @@ public struct AgentDiagnosticsPanel: View {
     action = kind
   }
 
+  private func cancelConfirmation() {
+    let previous = action
+    action = nil
+    reason = ""
+    if previous == .sessionRepair {
+      model.cancelSessionRecoveryConfirmation(agentID)
+    }
+  }
+
   private func submit() {
     guard let kind = action else { return }
-    var body: [String: JSONValue] = ["reason": .string(reason)]
-    var inspectionID: String?
     if kind == .sessionRepair {
-      guard let value = recoveryOperation, let operation = try? AgentControlOperation(value),
-        let fence = operation.recoverableFence
-      else {
+      let submittedReason = reason
+      guard activeRecoveryConfirmation != nil else {
+        action = nil
+        reason = ""
+        model.cancelSessionRecoveryConfirmation(agentID)
         model.notice = "The exact diagnostic is no longer eligible for recovery."
         return
       }
-      body["session_id"] = fence["session_id"]
-      body["expected_fence"] = fence["fingerprint"]
-      inspectionID = operation.id
-    } else if kind == .localModelInit {
+      action = nil
+      reason = ""
+      Task {
+        do {
+          _ = try await model.confirmSessionRecovery(
+            agentID, reason: submittedReason, at: .now, notifyOnSuccess: false)
+        } catch {
+          model.notice = error.localizedDescription
+        }
+      }
+      return
+    }
+    var body: [String: JSONValue] = ["reason": .string(reason)]
+    if kind == .localModelInit {
       body["model"] = .string(localModelFamily)
       body["quantized"] = .bool(localModelQuantized)
       body["quantization"] = .string(localModelQuantized ? localModelQuantization : "bf16")
       body["set_preference"] = .bool(localModelSetPreference)
     }
-    let mutation = Mutation(kind, target: agentID, body: .object(body), inspectionID: inspectionID)
+    let mutation = Mutation(kind, target: agentID, body: .object(body))
     action = nil
     Task {
       do { _ = try await model.perform(mutation, notifyOnSuccess: false) } catch {
@@ -670,5 +763,107 @@ public struct AgentDiagnosticsPanel: View {
 
   private func problem(_ message: String) -> some View {
     Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+  }
+}
+
+public struct SessionRecoveryConfirmationView: View {
+  let confirmation: SessionRecoveryConfirmation?
+  @Binding var reason: String
+  let controlsAvailable: Bool
+  let onCancel: () -> Void
+  let onConfirm: () -> Void
+
+  public init(
+    confirmation: SessionRecoveryConfirmation?,
+    reason: Binding<String>,
+    controlsAvailable: Bool = true,
+    onCancel: @escaping () -> Void = {},
+    onConfirm: @escaping () -> Void = {}
+  ) {
+    self.confirmation = confirmation
+    self._reason = reason
+    self.controlsAvailable = controlsAvailable
+    self.onCancel = onCancel
+    self.onConfirm = onConfirm
+  }
+
+  public var body: some View {
+    NavigationStack {
+      Form {
+        #if os(macOS)
+          Text("Recover closed session").font(.title3.bold())
+        #endif
+        if let confirmation {
+          Section("Exact target") {
+            Text(confirmation.targetName)
+              .accessibilityIdentifier("agent-recover-target-name")
+            Text(confirmation.targetID)
+              .font(.caption.monospaced())
+              .foregroundStyle(.secondary)
+              .accessibilityIdentifier("agent-recover-target-id")
+          }
+          Section("Closed-session fence") {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Session").font(.caption).foregroundStyle(.secondary)
+              Text(confirmation.sessionID)
+                .font(.caption.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("agent-recover-session-id")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Fence SHA-256").font(.caption).foregroundStyle(.secondary)
+              Text(confirmation.fenceDigest)
+                .font(.caption.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("agent-recover-fence-digest")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+              Text("Diagnostic").font(.caption).foregroundStyle(.secondary)
+              Text(confirmation.inspectionID)
+                .font(.caption.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("agent-recover-inspection-id")
+            }
+          }
+          Section("Non-secret reason") {
+            TextEditor(text: $reason)
+              .frame(minHeight: 88)
+              .accessibilityIdentifier("agent-control-reason")
+          }
+          Section("Effect and preservation") {
+            Text(
+              "Recover only the exact session/fence from the selected fresh inspection. The target must prove cleanup independently."
+            )
+          }
+        } else {
+          Section("Recovery unavailable") {
+            Text("The exact diagnostic is no longer eligible for recovery.")
+              .foregroundStyle(.orange)
+              .accessibilityIdentifier("agent-recover-invalidated")
+          }
+        }
+      }
+      .font(.body)
+      .navigationTitle("Recover closed session")
+      #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+      #endif
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel", action: onCancel)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Confirm", action: onConfirm)
+            .disabled(
+              !controlsAvailable || confirmation == nil
+                || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            )
+            .accessibilityIdentifier("agent-control-confirm")
+        }
+      }
+    }
+    #if os(macOS)
+      .frame(minWidth: 460, minHeight: 480)
+    #endif
   }
 }

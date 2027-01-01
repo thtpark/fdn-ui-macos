@@ -249,6 +249,112 @@
       XCTAssertEqual(workerReads, 0)
     }
 
+    private func failedServerBackup() async throws -> FoundationUpdateSnapshot {
+      await cli.autonomous()
+      let manager = try make()
+      _ = try await manager.start(manager.check())
+      await cli.failServerBackup()
+      let observed = try await make().status()
+      let failure = try XCTUnwrap(observed)
+      XCTAssertEqual(failure.state, .blocked)
+      XCTAssertEqual(failure.server.phase, "failed")
+      XCTAssertEqual(failure.message, RolloutFixture.serverShortage)
+      XCTAssertTrue(failure.canRetryServer)
+      XCTAssertFalse(failure.canRetryServerWait)
+      XCTAssertFalse(failure.mayRecover)
+      XCTAssertFalse(failure.canStart)
+      return failure
+    }
+
+    func testServerShortageRequiresExplicitFreshPlanAndKeepsFailedApproval() async throws {
+      let failure = try await failedServerBackup()
+      let path = await cli.planPath
+      let original = URL(fileURLWithPath: try XCTUnwrap(path))
+      let folder = original.deletingLastPathComponent()
+      let marker = folder.deletingLastPathComponent().appendingPathComponent("active.json")
+      let plan = try Data(contentsOf: original)
+      let intent = try Data(contentsOf: marker)
+      let key = original.appendingPathExtension("agekey")
+      let earlierKey = Data("test recovery key".utf8)
+      try earlierKey.write(to: key)
+      let again = try await make().advance()
+      XCTAssertEqual(again, failure)
+      let plans = await cli.plans
+      XCTAssertEqual(plans, 1)
+      let replacement = try await make().retryServer(failure)
+      XCTAssertEqual(replacement.state, .running)
+      XCTAssertFalse(replacement.canRetryServer)
+      XCTAssertEqual(try Data(contentsOf: original), plan)
+      XCTAssertEqual(try Data(contentsOf: key), earlierKey)
+      XCTAssertEqual(
+        try Data(contentsOf: folder.appendingPathComponent("original-intent.json")), intent)
+      XCTAssertNotEqual(try Data(contentsOf: marker), intent)
+      let reopened = try await make().status()
+      XCTAssertEqual(reopened, replacement)
+      do {
+        _ = try await make().retryServer(failure)
+        XCTFail("Accepted a stale retry")
+      } catch is CLIFailure {}
+      let scopes = await cli.scopes
+      let applies = await cli.applyCalls
+      XCTAssertEqual(scopes, [["server"], ["server"]])
+      XCTAssertEqual(applies, 2)
+    }
+
+    func testServerShortageRefusesIncompleteOrChangedFailureEvidence() async throws {
+      let failure = try await failedServerBackup()
+      for condition in [
+        RolloutFixture.Condition.drainPermit, .drainMessage, .drainChallenge, .hasResult,
+        .wrongDrainReason, .wrongDrainStepReason, .wrongDrainState, .wrongDrainStep,
+        .wrongDrainID, .changedProposal, .badFailureText, .lostReply,
+      ] {
+        await cli.inject(condition)
+        let current = try? await make().status()
+        XCTAssertFalse(current?.canRetryServer == true, "Unexpected offer for \(condition)")
+        await cli.inject(condition)
+        do {
+          _ = try await make().retryServer(failure)
+          XCTFail("Accepted incomplete failure evidence for \(condition)")
+        } catch is CLIFailure {}
+      }
+      for condition in [RolloutFixture.Condition.changedShortage, .changedFailurePermit] {
+        await cli.inject(condition)
+        do {
+          _ = try await make().retryServer(failure)
+          XCTFail("Accepted changed evidence for \(condition)")
+        } catch is CLIFailure {}
+      }
+      await cli.expireServerWait()
+      do {
+        _ = try await make().retryServer(failure)
+        XCTFail("Reused a capacity approval for a different failure")
+      } catch is CLIFailure {}
+      let plans = await cli.plans
+      let applies = await cli.applyCalls
+      XCTAssertEqual(plans, 1)
+      XCTAssertEqual(applies, 1)
+    }
+
+    func testServerShortageRechecksEvidenceAndTargetAfterPlanning() async throws {
+      let failure = try await failedServerBackup()
+      for condition in [
+        RolloutFixture.Condition.wrongIdentity, .busy, .wrongRoute, .wrongSource, .changedPolicy,
+        .changedBundle, .reusedKey, .duplicateNonce, .reusedPreflight, .reusedServerID,
+        .drainChangedDuringPlan, .shortageChangedDuringPlan, .busyDuringPlan,
+      ] {
+        await cli.inject(condition)
+        do {
+          _ = try await make().retryServer(failure)
+          XCTFail("Unexpected retry for \(condition)")
+        } catch is CLIFailure {}
+      }
+      await cli.inject(.none)
+      let unchanged = try await make().status()
+      XCTAssertEqual(unchanged, failure)
+      let applies = await cli.applyCalls
+      XCTAssertEqual(applies, 1)
+    }
+
     func testAutomaticStatusRequiresExactManifestAndDoesNotResubmit() async throws {
       await cli.autonomous()
       let manager = try make()
@@ -753,6 +859,7 @@
       case drainPermit, drainChallenge, drainMessage, wrongDrainReason, wrongDrainStepReason,
         wrongDrainState, wrongDrainStep, wrongDrainID, drainChangedDuringPlan
       case changedBundle, reusedPreflight, reusedServerID
+      case changedShortage, changedFailurePermit, shortageChangedDuringPlan, busyDuringPlan
       case invalidFleet, unavailableFleet, unsupportedVersion, transition
       case expiredPermit, blockedResume, duplicatePermit, secondFailure, replayedChallenge
       case changedPause, oldReading, staleHeartbeat, noLeaseProof, changedPolicy, reusedKey,
@@ -785,9 +892,16 @@
     var plans = 0
     var applyCalls = 0
     var planPath: String?
-    private var expiredServers = Set<String>()
+    static let serverShortage =
+      "Insufficient backup space before service shutdown (4400 MiB available, 4714 MiB budgeted). Free space and request a fresh upgrade."
+    private enum ServerFailure { case expiry, capacity }
+    private var serverFailures: [String: ServerFailure] = [:]
     func expireServerWait() {
-      if let planPath { expiredServers.insert(planPath) }
+      if let planPath { serverFailures[planPath] = .expiry }
+      condition = .none
+    }
+    func failServerBackup() {
+      if let planPath { serverFailures[planPath] = .capacity }
       condition = .none
     }
     var condition: Condition = .none
@@ -1016,9 +1130,11 @@
         plans += 1
         let path = a[5]
         planPath = path
-        let retry = !expiredServers.isEmpty
+        let retry = !serverFailures.isEmpty
         let replacing = originalPlan != nil || retry
         if condition == .drainChangedDuringPlan { condition = .drainPermit }
+        if condition == .shortageChangedDuringPlan { condition = .changedShortage }
+        if condition == .busyDuringPlan { condition = .busy }
         let replacementID =
           condition == .replayedChallenge
           ? followerID : "upgrade_" + String(repeating: "2", count: 32)
@@ -1091,7 +1207,7 @@
         }
         let serverRetry =
           supportsAutomatic == true && scopes == [["server"]]
-          && expiredServers.count == 1 && !expiredServers.contains(a[3])
+          && serverFailures.count == 1 && serverFailures[a[3]] == nil
         guard Array(a.dropFirst(4)) == flags,
           originalPlan != nil || serverRetry || !applied.contains(id)
         else {
@@ -1110,17 +1226,45 @@
         condition = .none
         throw CLIFailure(code: "not-found", message: "Waiting for receipt")
       }
-      if expiredServers.contains(a[3]) {
-        let reason =
-          "The server challenge expired while waiting for active work. No installation started or modes changed."
+      if let failure = serverFailures[a[3]] {
         var step: [String: JSONValue] = [
-          "proposal": condition == .changedProposal ? .object([:]) : proposals[0],
-          "state": .string(condition == .wrongDrainStep ? "waiting" : "blocked"),
-          "reason": .string(condition == .wrongDrainStepReason ? "Expired." : reason),
+          "proposal": condition == .changedProposal ? .object([:]) : proposals[0]
         ]
-        if condition == .drainPermit { step["permit_sha256"] = .string(hash) }
-        if condition == .drainChallenge { step["challenge_id"] = proposals[0]["challenge"]?["id"] }
-        if condition == .drainMessage { step["message_id"] = .string("msg_original") }
+        let reason: String
+        switch failure {
+        case .expiry:
+          reason =
+            "The server challenge expired while waiting for active work. No installation started or modes changed."
+          step["state"] = .string("blocked")
+          step["reason"] = .string(reason)
+          if condition == .drainPermit { step["permit_sha256"] = .string(hash) }
+          if condition == .drainChallenge {
+            step["challenge_id"] = proposals[0]["challenge"]?["id"]
+          }
+          if condition == .drainMessage { step["message_id"] = .string("msg_original") }
+        case .capacity:
+          reason =
+            "The native upgrade request ended with state failed. No modes were restored. Inspect the original request and target before authorizing more work."
+          step["state"] = .string("failed")
+          var shortage = Self.serverShortage
+          if condition == .badFailureText { shortage += " modified" }
+          if condition == .changedShortage {
+            shortage = shortage.replacingOccurrences(of: "4400", with: "4300")
+          }
+          step["reason"] = .string(shortage)
+          step["challenge_id"] =
+            condition == .drainChallenge
+            ? .string(followerID + ".0") : proposals[0]["challenge"]?["id"]
+          if condition != .drainPermit {
+            step["permit_sha256"] = .string(
+              condition == .changedFailurePermit ? String(repeating: "2", count: 64) : hash)
+          }
+          if condition != .drainMessage {
+            step["message_id"] = .string("message_" + String(repeating: "1", count: 32))
+          }
+        }
+        if condition == .wrongDrainStep { step["state"] = .string("waiting") }
+        if condition == .wrongDrainStepReason { step["reason"] = .string("Expired.") }
         if condition == .hasResult { step["result"] = .object([:]) }
         let created: Int64 = plan["id"]?.string == originalID ? 960 : 1860
         return .object([

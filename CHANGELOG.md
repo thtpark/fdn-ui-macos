@@ -1,5 +1,19 @@
 # Unreleased
 
+## Foundation for macOS 0.4.44 (development)
+
+- Coordinate project work from Tasks. Set prerequisites, ownership and escalation, inspect dependent work and attach inputs or pinned publications. Send a work request to the current assignee.
+- Review approval and retry policies, an interrupted run or an earlier task revision. Keep the original evidence and require a fresh decision when it changes.
+- Open Overview → Operations for team workload, blockers, responsibility findings, verification and reviewed bulk actions. Choose local readers for recurring checks without depending on a particular repository host.
+- Inspect individual agent upgrades and reported capacity, protocol retirement notices, hosted builds and release evidence. Check compatibility for the clients each repository declares.
+- Approve a signed Founder device request, revoke a different computer or preview a bounded retention change before applying it.
+- Include the paused-task and status-conflict changes below, server upgrade retry, weekday and schedule freshness, same-second edit markers, transfer privacy, protected terminal guidance and diagnostic recovery fixes.
+
+## Foundation for macOS 0.4.43 (development)
+
+- Show blocking questions on paused tasks. **Answer & Resume** links each answer to the exact question and shows when agent review is pending.
+- Hide unavailable status choices. Refresh a status change when only discussion metadata advanced, and show what changed when a task needs review. Keep drafts and never automatically resend a dispatched change.
+
 ## Foundation for macOS 0.4.42 (development)
 
 - Browse **Updates → Version history** with Foundation CLI 0.3.99 or later. Compare versions, review upgrade guidance and revisit saved pages offline.
