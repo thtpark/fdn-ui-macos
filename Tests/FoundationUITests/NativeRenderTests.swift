@@ -1383,6 +1383,175 @@ final class NativeRenderTests: XCTestCase {
     }
     return bluePixels
   }
+
+  func
+    testPinnedPublicationVersionRendersReadOnlyV1OnParentAndChildAfterRelaunchWhileOrdinaryLinksOpenV2AndErrorsNeverSubstituteHead()
+    async throws
+  {
+    _ = NSApplication.shared
+    let parentID = "task_88000000000000000000000000000001"
+    let childID = "task_88000000000000000000000000000002"
+    let brokenTaskID = "task_88000000000000000000000000000003"
+    let pubID = "publication_88000000000000000000000000000001"
+    let v1ID = "publication_version_88000000000000000000000000000001"
+    let v2ID = "publication_version_88000000000000000000000000000002"
+    let missingID = "publication_version_88000000000000000000000000000099"
+    let deniedID = "publication_version_88000000000000000000000000000088"
+
+    let transport = PinnedPublicationRenderCLI(
+      parentID: parentID, childID: childID, brokenTaskID: brokenTaskID,
+      pubID: pubID, v1ID: v1ID, v2ID: v2ID, missingID: missingID, deniedID: deniedID)
+    let storeRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "PinnedPublicationRender-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: storeRoot) }
+
+    // Initial launch: pin v1 on recurring parent, generate child, then publish v2.
+    let initial = AppModel(
+      preview: true, privateStore: PrivateStore(root: storeRoot), client: transport)
+    await initial.connect()
+    await initial.load(ReadQuery(.task, id: parentID))
+    await transport.generateChildAndPublishV2()
+    _ = await initial.shutdown()
+
+    // Cold relaunch against the same PrivateStore after v2 is published.
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: storeRoot), client: transport)
+    addTeardownBlock { _ = await model.shutdown() }
+    await model.connect()
+    for query in [
+      ReadQuery(.task, id: parentID),
+      ReadQuery(.taskRecurrence, id: parentID),
+      ReadQuery(.taskOccurrences, id: parentID, limit: 10),
+      ReadQuery(.discussion, id: parentID),
+      ReadQuery(.runs, id: parentID),
+      ReadQuery(.task, id: childID),
+      ReadQuery(.discussion, id: childID),
+      ReadQuery(.runs, id: childID),
+    ] {
+      await model.load(query)
+    }
+
+    let v1Ref = try XCTUnwrap(EntityReference(id: v1ID))
+    let pubRef = try XCTUnwrap(EntityReference(id: pubID))
+    let missingRef = try XCTUnwrap(EntityReference(id: missingID))
+    let deniedRef = try XCTUnwrap(EntityReference(id: deniedID))
+
+    // Render recurring parent TaskDetailContent: triggers loadReferences on pinned v1 only, not mutable head.
+    let parentText = try await renderFastText(
+      TaskDetailContent(
+        model: model, id: parentID, activityFilter: .constant(.all), actionsEnabled: false
+      ).entityLinks(model: model) { model.openReference($0) },
+      name: "pinned-pub-parent-task-detail", width: 1040, height: 1100)
+    for _ in 0..<30 {
+      if await transport.count(v1Ref.query) > 0 { break }
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    let parentSettledText = try await renderFastText(
+      TaskDetailContent(
+        model: model, id: parentID, activityFilter: .constant(.all), actionsEnabled: false
+      ).entityLinks(model: model) { model.openReference($0) },
+      name: "pinned-pub-parent-task-detail-settled", width: 1040, height: 1100)
+    XCTAssertTrue(
+      parentSettledText.contains("Pinned shared publications"),
+      "Missing pinned section in: \(parentSettledText) / initial: \(parentText)")
+    XCTAssertTrue(parentSettledText.contains("Approved Release Checklist"), parentSettledText)
+    XCTAssertFalse(parentSettledText.contains("Unapproved Draft Heading"), parentSettledText)
+    let pubHeadReadsFromPinOnly = await transport.count(pubRef.query)
+    XCTAssertEqual(
+      pubHeadReadsFromPinOnly, 0,
+      "Pinned version link must not eagerly query mutable publication head.")
+
+    // Render generated child TaskDetailContent (including ordinary @publication_... link in description and AX5).
+    let childAX5Text = try await renderFastText(
+      TaskDetailContent(
+        model: model, id: childID, activityFilter: .constant(.all), actionsEnabled: false
+      )
+      .environment(\.dynamicTypeSize, .accessibility5)
+      .entityLinks(model: model) { model.openReference($0) },
+      name: "pinned-pub-child-task-detail-ax5", width: 1040, height: 1800)
+    for _ in 0..<30 {
+      if await transport.count(pubRef.query) > 0 { break }
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    let childSettledText = try await renderFastText(
+      TaskDetailContent(
+        model: model, id: childID, activityFilter: .constant(.all), actionsEnabled: false
+      ).entityLinks(model: model) { model.openReference($0) },
+      name: "pinned-pub-child-task-detail-settled", width: 1040, height: 1100)
+    XCTAssertTrue(childAX5Text.contains("Pinned shared publications"), childAX5Text)
+    XCTAssertTrue(childSettledText.contains("Approved Release Checklist"), childSettledText)
+    XCTAssertTrue(childSettledText.contains("Unapproved Draft Heading"), childSettledText)
+
+    // Opening the pinned link from parent/child opens read-only v1, never v2.
+    model.openReference(v1Ref)
+    await model.load(v1Ref.query)
+    let v1DetailText = try await renderFastText(
+      EntityRecordContent(model: model, reference: v1Ref)
+        .entityLinks(model: model) { model.openReference($0) },
+      name: "pinned-pub-v1-readonly-detail", width: 960, height: 640)
+    for expected in [
+      "Publication version", "Approved Release Checklist", "Read-only version",
+      "Open current publication", "Approved Baseline Body V1",
+    ] {
+      XCTAssertTrue(
+        v1DetailText.contains(expected), "Missing '\(expected)' in: \(v1DetailText)")
+    }
+    for forbidden in [
+      "Unapproved Draft Heading", "Unapproved Draft Body V2", "Edit / archive", "New publication",
+    ] {
+      XCTAssertFalse(v1DetailText.contains(forbidden), v1DetailText)
+    }
+
+    // Opening the ordinary publication link opens mutable v2.
+    model.openReference(pubRef)
+    await model.load(pubRef.query)
+    let v2DetailText = try await renderFastText(
+      EntityRecordContent(model: model, reference: pubRef)
+        .entityLinks(model: model) { model.openReference($0) },
+      name: "ordinary-pub-v2-detail", width: 960, height: 640)
+    for expected in ["Publication", "Unapproved Draft Heading", "Unapproved Draft Body V2"] {
+      XCTAssertTrue(
+        v2DetailText.contains(expected), "Missing '\(expected)' in: \(v2DetailText)")
+    }
+    XCTAssertFalse(v2DetailText.contains("Approved Baseline Body V1"), v2DetailText)
+
+    // Missing and inaccessible versions render explicit errors and never substitute current v2 content.
+    await model.load(missingRef.query)
+    let missingText = try await renderFastText(
+      EntityRecordContent(model: model, reference: missingRef)
+        .entityLinks(model: model) { model.openReference($0) },
+      name: "pinned-pub-missing-error", width: 900, height: 340)
+    XCTAssertTrue(missingText.contains("Publication version not found"), missingText)
+    XCTAssertTrue(missingText.contains("Retry lookup"), missingText)
+    XCTAssertFalse(missingText.contains("Unapproved Draft Body V2"), missingText)
+    XCTAssertFalse(missingText.contains("Approved Baseline Body V1"), missingText)
+
+    await model.load(deniedRef.query)
+    let deniedText = try await renderFastText(
+      EntityRecordContent(model: model, reference: deniedRef)
+        .entityLinks(model: model) { model.openReference($0) },
+      name: "pinned-pub-denied-error", width: 900, height: 340)
+    XCTAssertTrue(
+      deniedText.contains("This publication version is not accessible"), deniedText)
+    XCTAssertTrue(deniedText.contains("Retry lookup"), deniedText)
+    XCTAssertFalse(deniedText.contains("Unapproved Draft Body V2"), deniedText)
+    XCTAssertFalse(deniedText.contains("Approved Baseline Body V1"), deniedText)
+
+    // Task detail with missing, inaccessible, or invalid pin version IDs displays explicit warnings.
+    await model.load(ReadQuery(.task, id: brokenTaskID))
+    await model.load(ReadQuery(.discussion, id: brokenTaskID))
+    await model.load(ReadQuery(.runs, id: brokenTaskID))
+    let brokenTaskText = try await renderFastText(
+      TaskDetailContent(
+        model: model, id: brokenTaskID, activityFilter: .constant(.all), actionsEnabled: false
+      ).entityLinks(model: model) { model.openReference($0) },
+      name: "pinned-pub-broken-pins-task-detail", width: 1040, height: 960)
+    XCTAssertTrue(brokenTaskText.contains("Publication version unavailable"), brokenTaskText)
+    XCTAssertTrue(
+      brokenTaskText.contains("Pinned publication version ID is missing or invalid"),
+      brokenTaskText)
+    XCTAssertFalse(brokenTaskText.contains("Unapproved Draft Body V2"), brokenTaskText)
+  }
 }
 
 private actor LatestOccurrenceFixtureCLI: AgentCLI {
@@ -1528,5 +1697,232 @@ private actor LatestOccurrenceFixtureCLI: AgentCLI {
     try await preview.setSubscriptions(queries)
   }
 
+  func close() async { await preview.close() }
+}
+
+private actor PinnedPublicationRenderCLI: AgentCLI {
+  let parentID: String
+  let childID: String
+  let brokenTaskID: String
+  let pubID: String
+  let v1ID: String
+  let v2ID: String
+  let missingID: String
+  let deniedID: String
+  private let preview = PreviewCLI(founder: true)
+  private var v2Published = false
+  private var childGenerated = false
+  private var counts: [ReadQuery: Int] = [:]
+
+  init(
+    parentID: String, childID: String, brokenTaskID: String,
+    pubID: String, v1ID: String, v2ID: String, missingID: String, deniedID: String
+  ) {
+    self.parentID = parentID
+    self.childID = childID
+    self.brokenTaskID = brokenTaskID
+    self.pubID = pubID
+    self.v1ID = v1ID
+    self.v2ID = v2ID
+    self.missingID = missingID
+    self.deniedID = deniedID
+  }
+
+  func generateChildAndPublishV2() {
+    childGenerated = true
+    v2Published = true
+  }
+
+  func count(_ query: ReadQuery) -> Int { counts[query, default: 0] }
+
+  private var v1Publication: JSONValue {
+    .object([
+      "id": .string(pubID),
+      "version_id": .string(v1ID),
+      "kind": .string("skill"),
+      "scope": .string("project"),
+      "target_id": .string(PreviewIDs.project),
+      "title": .string("Approved Release Checklist"),
+      "body": .string("Approved Baseline Body V1"),
+      "attachments": .array([]),
+      "created_by": .string(PreviewIDs.atlas),
+      "revision": .integer(1),
+    ])
+  }
+
+  private var v2Publication: JSONValue {
+    .object([
+      "id": .string(pubID),
+      "version_id": .string(v2ID),
+      "kind": .string("skill"),
+      "scope": .string("project"),
+      "target_id": .string(PreviewIDs.project),
+      "title": .string("Unapproved Draft Heading"),
+      "body": .string("Unapproved Draft Body V2"),
+      "attachments": .array([]),
+      "created_by": .string(PreviewIDs.atlas),
+      "revision": .integer(2),
+    ])
+  }
+
+  private var v1Pin: JSONValue {
+    .object([
+      "publication_id": .string(pubID),
+      "version_id": .string(v1ID),
+      "kind": .string("skill"),
+      "scope": .string("project"),
+      "target_id": .string(PreviewIDs.project),
+      "title": .string("Approved Release Checklist"),
+      "revision": .integer(1),
+    ])
+  }
+
+  func query(_ query: ReadQuery) async throws -> CLIResponse {
+    counts[query, default: 0] += 1
+    let currentHead = v2Published ? v2Publication : v1Publication
+    let occurrence: JSONValue = .object([
+      "id": .string("occurrence_88000000000000000000000000000001"),
+      "parent_task_id": .string(parentID),
+      "child_task_id": .string(childID),
+      "period_key": .string("daily:2027-01-01"),
+      "generated_at": .integer(1_798_828_000),
+      "scheduling_lag_seconds": .integer(1),
+      "busy_deferred_seconds": .integer(0),
+    ])
+    switch query {
+    case ReadQuery(.task, id: parentID):
+      return CLIResponse(
+        data: .object([
+          "id": .string(parentID),
+          "project_id": .string(PreviewIDs.project),
+          "title": .string("Recurring release verification template"),
+          "description": .string("Follow the pinned immutable checklist version."),
+          "acceptance_criteria": .string("Verify every step against pinned v1."),
+          "status": .string("todo"),
+          "assignee_id": .string(PreviewIDs.mira),
+          "repetitive": .bool(true),
+          "priority": .integer(2),
+          "importance": .integer(2),
+          "revision": .integer(2),
+          "spec_generation": .integer(1),
+          "result_generation": .integer(0),
+          "publication_pins": .array([v1Pin]),
+        ]),
+        operationID: nil, warnings: [])
+    case ReadQuery(.taskRecurrence, id: parentID):
+      return CLIResponse(
+        data: .object([
+          "task_id": .string(parentID),
+          "configured": .bool(true),
+          "eligible": .bool(true),
+          "total_generated": .integer(childGenerated ? 1 : 0),
+          "schedule_revision": .integer(1),
+          "rule": .object([
+            "cadence": .string("daily"),
+            "interval": .integer(1),
+            "timezone": .string("America/Los_Angeles"),
+            "hour": .integer(9),
+            "minute": .integer(0),
+            "missed_policy": .string("skip"),
+            "inherit_readiness": .bool(true),
+          ]),
+          "last_occurrence": childGenerated ? occurrence : .null,
+        ]),
+        operationID: nil, warnings: [])
+    case ReadQuery(.taskOccurrences, id: parentID, limit: 10):
+      return CLIResponse(
+        data: .object(["items": .array(childGenerated ? [occurrence] : [])]),
+        operationID: nil, warnings: [])
+    case ReadQuery(.task, id: childID):
+      return CLIResponse(
+        data: .object([
+          "id": .string(childID),
+          "parent_id": .string(parentID),
+          "project_id": .string(PreviewIDs.project),
+          "title": .string("Recurring release verification (2027-01-01)"),
+          "description": .string("Compare pinned baseline against live draft @\(pubID)."),
+          "acceptance_criteria": .string("Pinned v1 opens read-only v1; ordinary link opens v2."),
+          "status": .string("todo"),
+          "assignee_id": .string(PreviewIDs.mira),
+          "repetitive": .bool(false),
+          "priority": .integer(2),
+          "importance": .integer(2),
+          "revision": .integer(1),
+          "spec_generation": .integer(1),
+          "result_generation": .integer(0),
+          "publication_pins": .array([v1Pin]),
+        ]),
+        operationID: nil, warnings: [])
+    case ReadQuery(.task, id: brokenTaskID):
+      return CLIResponse(
+        data: .object([
+          "id": .string(brokenTaskID),
+          "project_id": .string(PreviewIDs.project),
+          "title": .string("Task with missing and invalid publication pins"),
+          "description": .string("Verify missing or malformed pins never open current head."),
+          "acceptance_criteria": .string("Show explicit error."),
+          "status": .string("todo"),
+          "assignee_id": .string(PreviewIDs.mira),
+          "repetitive": .bool(false),
+          "priority": .integer(2),
+          "importance": .integer(2),
+          "revision": .integer(1),
+          "publication_pins": .array([
+            .object([
+              "publication_id": .string(pubID),
+              "version_id": .string(missingID),
+              "kind": .string("skill"),
+              "title": .string("Missing Checklist Snapshot"),
+              "revision": .integer(1),
+            ]),
+            .object([
+              "publication_id": .string(pubID),
+              "version_id": .string(pubID),
+              "kind": .string("skill"),
+              "title": .string("Malformed Mutable ID Pin"),
+              "revision": .integer(1),
+            ]),
+          ]),
+        ]),
+        operationID: nil, warnings: [])
+    case ReadQuery(.discussion, id: parentID),
+      ReadQuery(.discussion, id: childID),
+      ReadQuery(.discussion, id: brokenTaskID):
+      return CLIResponse(data: .object(["items": .array([])]), operationID: nil, warnings: [])
+    case ReadQuery(.runs, id: parentID),
+      ReadQuery(.runs, id: childID),
+      ReadQuery(.runs, id: brokenTaskID):
+      return CLIResponse(data: .array([]), operationID: nil, warnings: [])
+    case ReadQuery(.publication, id: pubID):
+      return CLIResponse(data: currentHead, operationID: nil, warnings: [])
+    case ReadQuery(.publicationVersion, id: v1ID):
+      return CLIResponse(
+        data: .object([
+          "id": .string(v1ID), "publication_id": .string(pubID), "publication": v1Publication,
+        ]),
+        operationID: nil, warnings: [])
+    case ReadQuery(.publicationVersion, id: missingID):
+      throw CLIFailure(code: "not-found", message: "Publication version not found.")
+    case ReadQuery(.publicationVersion, id: deniedID):
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "This publication version is not accessible to the connected identity.")
+    default:
+      return try await preview.query(query)
+    }
+  }
+
+  func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    try await preview.mutate(mutation, operationID: operationID)
+  }
+  func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+    await preview.watch(since: since)
+  }
+  func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+    await preview.observations()
+  }
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {
+    try await preview.setSubscriptions(queries)
+  }
   func close() async { await preview.close() }
 }

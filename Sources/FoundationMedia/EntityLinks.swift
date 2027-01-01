@@ -198,8 +198,24 @@ public struct EntityRecordContent: View {
       if let thread = value["thread_id"]?.string, thread != reference.id {
         LabeledContent("Starting message") { EntityLink(thread) }
       }
-      if reference.kind == .publicationVersion, let publication = record["publication_id"]?.string {
-        LabeledContent("Current publication") { EntityLink(publication) }
+      if reference.kind == .publicationVersion {
+        LabeledContent("Access", value: "Read-only version")
+        if let publication = record["publication_id"]?.string,
+          let current = EntityReference(id: publication), current.kind == .publication
+        {
+          LabeledContent("Current publication") {
+            Link("Open current publication", destination: current.url)
+              .help(publication)
+              .accessibilityHint("Open current publication")
+              .accessibilityIdentifier("open-current-publication")
+              .entityReferenceContent("", markdown: false)
+          }
+        }
+      }
+      if [.publication, .publicationVersion].contains(reference.kind),
+        let revision = value["revision"], !revision.display.isEmpty
+      {
+        LabeledContent("Revision", value: revision.display)
       }
       ForEach(
         [

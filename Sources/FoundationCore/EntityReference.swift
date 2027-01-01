@@ -91,6 +91,14 @@ public struct EntityReference: Hashable, Sendable, Identifiable {
       else { return nil }
       return value
     }
+    if kind == .publicationVersion {
+      guard let value, value.id == id,
+        let snapshot = value["publication"], snapshot.object != nil,
+        snapshot["version_id"]?.string == id,
+        value["publication_id"]?.string == snapshot.id
+      else { return nil }
+      return value
+    }
     return value?.id == id ? value : nil
   }
 

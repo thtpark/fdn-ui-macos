@@ -223,4 +223,211 @@ final class EntityLinkTests: XCTestCase {
     XCTAssertNil(workerModel.editor)
     XCTAssertTrue(workerModel.proposals.isEmpty)
   }
+
+  func testPinnedPublicationVersionsStayImmutableAfterV2AndRelaunchWhileErrorsNeverSubstituteHead()
+    async throws
+  {
+    let pubID = "publication_77000000000000000000000000000001"
+    let v1ID = "publication_version_77000000000000000000000000000001"
+    let v2ID = "publication_version_77000000000000000000000000000002"
+    let missingID = "publication_version_77000000000000000000000000000099"
+    let deniedID = "publication_version_77000000000000000000000000000088"
+    let transport = PinnedPublicationVersionCLI(
+      pubID: pubID, v1ID: v1ID, v2ID: v2ID, missingID: missingID, deniedID: deniedID)
+    let storeRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "PinnedVersionRelaunch-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: storeRoot) }
+
+    let v1Ref = try XCTUnwrap(EntityReference(id: v1ID))
+    let pubRef = try XCTUnwrap(EntityReference(id: pubID))
+    let missingRef = try XCTUnwrap(EntityReference(id: missingID))
+    let deniedRef = try XCTUnwrap(EntityReference(id: deniedID))
+
+    // Initial session before relaunch: v1 is pinned, then v2 is published.
+    let firstModel = AppModel(
+      preview: true, privateStore: PrivateStore(root: storeRoot), client: transport)
+    await firstModel.connect()
+    await firstModel.loadReferences([v1Ref])
+    XCTAssertEqual(try firstModel.referenceTitle(v1Ref), "Release Checklist v1")
+    XCTAssertEqual(
+      firstModel.referenceRecord(v1Ref)?["publication"]?["body"]?.string,
+      "APPROVED_V1_CHECKLIST")
+    let pubReadsBeforeOrdinaryLink = await transport.count(ReadQuery(.publication, id: pubID))
+    XCTAssertEqual(pubReadsBeforeOrdinaryLink, 0)
+
+    await transport.publishV2()
+    _ = await firstModel.shutdown()
+
+    // Cold relaunch against the same store root after v2 is live on the publication head.
+    let relaunched = AppModel(
+      preview: true, privateStore: PrivateStore(root: storeRoot), client: transport)
+    addTeardownBlock { _ = await relaunched.shutdown() }
+    await relaunched.connect()
+
+    // Preload mutable publications list + current head (v2) to prove cache propagation never pollutes v1.
+    await relaunched.load(ReadQuery(.publications))
+    await relaunched.load(pubRef.query)
+    XCTAssertEqual(try relaunched.referenceTitle(pubRef), "Unapproved Draft v2")
+    XCTAssertEqual(relaunched.referenceRecord(pubRef)?["body"]?.string, "UNAPPROVED_V2_DRAFT")
+
+    // Both parent and child pins target v1Ref: must resolve immutable v1, while ordinary link opens v2.
+    await relaunched.loadReferences([v1Ref])
+    XCTAssertEqual(try relaunched.referenceTitle(v1Ref), "Release Checklist v1")
+    relaunched.openReference(v1Ref)
+    XCTAssertEqual(relaunched.section, .reference)
+    XCTAssertEqual(relaunched.selectedReference, v1Ref)
+    await relaunched.load(v1Ref.query)
+    let v1Snapshot = try XCTUnwrap(relaunched.referenceRecord(v1Ref)?["publication"])
+    XCTAssertEqual(v1Snapshot["revision"]?.integer, 1)
+    XCTAssertEqual(v1Snapshot["title"]?.string, "Release Checklist v1")
+    XCTAssertEqual(v1Snapshot["body"]?.string, "APPROVED_V1_CHECKLIST")
+
+    relaunched.openReference(pubRef)
+    XCTAssertEqual(relaunched.section, .reference)
+    XCTAssertEqual(relaunched.selectedReference, pubRef)
+    let v2Record = try XCTUnwrap(relaunched.referenceRecord(pubRef))
+    XCTAssertEqual(v2Record["revision"]?.integer, 2)
+    XCTAssertEqual(v2Record["body"]?.string, "UNAPPROVED_V2_DRAFT")
+
+    // Missing and inaccessible versions surface explicit errors and never substitute v2 or cached versions.
+    await relaunched.load(ReadQuery(.publicationVersions, id: pubID))
+    await relaunched.loadReferences([missingRef, deniedRef])
+    XCTAssertNotNil(relaunched.resource(missingRef.query).failure)
+    XCTAssertNil(relaunched.resource(missingRef.query).value)
+    XCTAssertNil(relaunched.referenceRecord(missingRef))
+    XCTAssertEqual(try relaunched.referenceTitle(missingRef), "Publication version unavailable")
+
+    XCTAssertNotNil(relaunched.resource(deniedRef.query).failure)
+    XCTAssertNil(relaunched.resource(deniedRef.query).value)
+    XCTAssertNil(relaunched.referenceRecord(deniedRef))
+    XCTAssertEqual(try relaunched.referenceTitle(deniedRef), "Publication version unavailable")
+
+    // If a previously loaded version later becomes inaccessible on reload, stale cached content is cleared.
+    await transport.setRevokeV1Access(true)
+    await relaunched.load(v1Ref.query, fresh: true)
+    XCTAssertNotNil(relaunched.resource(v1Ref.query).failure)
+    XCTAssertNil(relaunched.resource(v1Ref.query).value)
+    XCTAssertNil(relaunched.referenceRecord(v1Ref))
+    XCTAssertEqual(try relaunched.referenceTitle(v1Ref), "Publication version unavailable")
+    XCTAssertTrue(relaunched.proposals.isEmpty)
+  }
+}
+
+private actor PinnedPublicationVersionCLI: AgentCLI {
+  let preview = PreviewCLI(founder: true)
+  let pubID: String
+  let v1ID: String
+  let v2ID: String
+  let missingID: String
+  let deniedID: String
+  private var v2Published = false
+  private var v1Revoked = false
+  private var counts: [ReadQuery: Int] = [:]
+
+  init(pubID: String, v1ID: String, v2ID: String, missingID: String, deniedID: String) {
+    self.pubID = pubID
+    self.v1ID = v1ID
+    self.v2ID = v2ID
+    self.missingID = missingID
+    self.deniedID = deniedID
+  }
+
+  func publishV2() { v2Published = true }
+  func setRevokeV1Access(_ revoked: Bool) { v1Revoked = revoked }
+  func count(_ query: ReadQuery) -> Int { counts[query, default: 0] }
+
+  private var v1Publication: JSONValue {
+    .object([
+      "id": .string(pubID),
+      "version_id": .string(v1ID),
+      "kind": .string("skill"),
+      "scope": .string("project"),
+      "target_id": .string(PreviewIDs.project),
+      "title": .string("Release Checklist v1"),
+      "body": .string("APPROVED_V1_CHECKLIST"),
+      "attachments": .array([]),
+      "created_by": .string(PreviewIDs.atlas),
+      "revision": .integer(1),
+    ])
+  }
+
+  private var v2Publication: JSONValue {
+    .object([
+      "id": .string(pubID),
+      "version_id": .string(v2ID),
+      "kind": .string("skill"),
+      "scope": .string("project"),
+      "target_id": .string(PreviewIDs.project),
+      "title": .string("Unapproved Draft v2"),
+      "body": .string("UNAPPROVED_V2_DRAFT"),
+      "attachments": .array([]),
+      "created_by": .string(PreviewIDs.atlas),
+      "revision": .integer(2),
+    ])
+  }
+
+  func query(_ query: ReadQuery) async throws -> CLIResponse {
+    counts[query, default: 0] += 1
+    let activeHead = v2Published ? v2Publication : v1Publication
+    switch query.kind {
+    case .publications:
+      return CLIResponse(
+        data: .object(["items": .array([activeHead])]), operationID: nil, warnings: [])
+    case .publication where query.id == pubID:
+      return CLIResponse(data: activeHead, operationID: nil, warnings: [])
+    case .publicationVersions where query.id == pubID:
+      var versions: [JSONValue] = [
+        .object([
+          "id": .string(v1ID), "publication_id": .string(pubID), "publication": v1Publication,
+        ])
+      ]
+      if v2Published {
+        versions.insert(
+          .object([
+            "id": .string(v2ID), "publication_id": .string(pubID), "publication": v2Publication,
+          ]), at: 0)
+      }
+      return CLIResponse(
+        data: .object(["items": .array(versions)]), operationID: nil, warnings: [])
+    case .publicationVersion where query.id == v1ID:
+      if v1Revoked {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "This publication version is not accessible to the connected identity.")
+      }
+      return CLIResponse(
+        data: .object([
+          "id": .string(v1ID), "publication_id": .string(pubID), "publication": v1Publication,
+        ]),
+        operationID: nil, warnings: [])
+    case .publicationVersion where query.id == v2ID && v2Published:
+      return CLIResponse(
+        data: .object([
+          "id": .string(v2ID), "publication_id": .string(pubID), "publication": v2Publication,
+        ]),
+        operationID: nil, warnings: [])
+    case .publicationVersion where query.id == missingID:
+      throw CLIFailure(code: "not-found", message: "Publication version not found.")
+    case .publicationVersion where query.id == deniedID:
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "This publication version is not accessible to the connected identity.")
+    default:
+      return try await preview.query(query)
+    }
+  }
+
+  func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
+    try await preview.mutate(mutation, operationID: operationID)
+  }
+  func watch(since: String?) async -> AsyncThrowingStream<JSONValue, any Error> {
+    await preview.watch(since: since)
+  }
+  func observations() async -> AsyncThrowingStream<ObservationEvent, any Error> {
+    await preview.observations()
+  }
+  func setSubscriptions(_ queries: [ReadQuery]) async throws {
+    try await preview.setSubscriptions(queries)
+  }
+  func close() async { await preview.close() }
 }

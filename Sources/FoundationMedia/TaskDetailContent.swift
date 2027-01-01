@@ -198,7 +198,7 @@ private struct TaskMainColumn: View {
           model: model, record: task, field: "acceptance_criteria", showFiles: false)
       }
       if let pins = task["publication_pins"]?.array, !pins.isEmpty {
-        TaskPinnedPublicationsSection(pins: pins)
+        TaskPinnedPublicationsSection(model: model, pins: pins)
       }
       if task["repetitive"]?.boolean == true {
         TaskRecurrenceSection(
@@ -359,6 +359,7 @@ private struct TaskHistorySnapshot: Identifiable {
 }
 
 private struct TaskPinnedPublicationsSection: View {
+  let model: AppModel
   let pins: [JSONValue]
 
   var body: some View {
@@ -366,19 +367,48 @@ private struct TaskPinnedPublicationsSection: View {
       Label("Pinned shared publications (read-only versions)", systemImage: "pin")
         .font(.headline)
       ForEach(Array(pins.enumerated()), id: \.offset) { _, pin in
-        HStack(alignment: .top, spacing: 10) {
-          VStack(alignment: .leading, spacing: 3) {
-            EntityLink(
-              pin["publication_id"]?.string,
-              title: pin["title"]?.string ?? pin["version_id"]?.string ?? "Publication"
-            ).font(.subheadline.weight(.medium))
-            Text(
-              "\((pin["kind"]?.string ?? "publication").capitalized) · rev \(pin["revision"]?.display ?? "?") · \(pin["version_id"]?.string ?? "")"
+        let rawVersionID = (pin["version_id"]?.string ?? "").trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        let rawTitle = (pin["title"]?.string ?? "").trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        let fallbackTitle =
+          !rawTitle.isEmpty
+          ? rawTitle : (!rawVersionID.isEmpty ? rawVersionID : "Publication version")
+        VStack(alignment: .leading, spacing: 4) {
+          if let reference = EntityReference(id: rawVersionID),
+            reference.kind == .publicationVersion
+          {
+            EntityLink(reference.id, title: fallbackTitle)
+              .font(.subheadline.weight(.medium))
+              .fixedSize(horizontal: false, vertical: true)
+              .accessibilityIdentifier("task-pinned-publication-\(reference.id)")
+            if let failure = model.resource(reference.query).failure {
+              Label(failure, systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            }
+          } else {
+            Text(fallbackTitle)
+              .font(.subheadline.weight(.medium))
+              .fixedSize(horizontal: false, vertical: true)
+            Label(
+              "Pinned publication version ID is missing or invalid.",
+              systemImage: "exclamationmark.triangle"
             )
-            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            .font(.caption)
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
           }
-          Spacer()
+          Text(
+            "\((pin["kind"]?.string ?? "publication").capitalized) · rev \(pin["revision"]?.display ?? "?") · \(rawVersionID.isEmpty ? "missing version ID" : rawVersionID)"
+          )
+          .font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .textSelection(.enabled)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
   }
@@ -565,13 +595,17 @@ private struct TaskVerificationField: View {
     if TaskVerificationPolicy.editable(task),
       model.managesProject(task["project_id"]?.string ?? "")
     {
-      Toggle("Skip verification", isOn: Binding(
-        get: { skips },
-        set: { value in
-          do { pending = try TaskVerificationPolicy.mutation(task: task, skip: value) }
-          catch { model.notice = error.localizedDescription }
-        }
-      ))
+      Toggle(
+        "Skip verification",
+        isOn: Binding(
+          get: { skips },
+          set: { value in
+            do { pending = try TaskVerificationPolicy.mutation(task: task, skip: value) } catch {
+              model.notice = error.localizedDescription
+            }
+          }
+        )
+      )
       .disabled(!actionsEnabled || !model.manualAvailable)
       .accessibilityIdentifier("task-skip-verification")
       .alert(
@@ -582,8 +616,9 @@ private struct TaskVerificationField: View {
         Button("Cancel", role: .cancel) {}
         Button(mutation.body["skip_verification"]?.boolean == true ? "Skip" : "Require") {
           Task {
-            do { _ = try await model.perform(mutation) }
-            catch { model.notice = error.localizedDescription }
+            do { _ = try await model.perform(mutation) } catch {
+              model.notice = error.localizedDescription
+            }
           }
         }
       } message: { _ in
