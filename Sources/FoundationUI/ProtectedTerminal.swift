@@ -101,6 +101,20 @@ private final class HumanTerminalDelegate: NSObject, @preconcurrency TerminalVie
 @MainActor
 final class HumanTerminalView: LocalProcessTerminalView {
   var protectedOutput: ((ArraySlice<UInt8>) -> Void)?
+  private(set) var relaySize: NSSize?
+
+  func prepareForRemoteTerminal() {
+    // The worker opens tmux with a 120 x 40 PTY (internal/remote/native.go).
+    // The byte relay does not forward window resizes. A shorter local grid
+    // scrolls the prompt away when tmux repaints the remaining blank rows.
+    guard relaySize == nil else { return }
+    getTerminal().resize(cols: 120, rows: 40)
+    let size = getOptimalFrameSize().size
+    let frameSize = NSSize(width: ceil(size.width), height: ceil(size.height))
+    relaySize = frameSize
+    setFrameSize(frameSize)
+  }
+
   override func dataReceived(slice: ArraySlice<UInt8>) {
     super.dataReceived(slice: slice)
     protectedOutput?(slice)
@@ -857,6 +871,7 @@ final class ProtectedTerminalViewport: NSView {
 
   override func layout() {
     super.layout()
+    guard terminal.relaySize == nil else { return }
     // A transient ScrollView measurement can give tmux a collapsed grid,
     // moving the sign-in prompt off its visible screen even after expansion.
     guard bounds.width >= 480, bounds.height >= 240 else { return }
@@ -1071,8 +1086,18 @@ struct ProtectedSessionContent: View {
         ProtectedBrowser(url: url, loopbackOnly: false, failed: session.browserFailed)
           .id(url).frame(minHeight: 420)
       }
-      ProtectedTerminal(session: session).frame(maxWidth: .infinity).frame(height: 320)
-        .accessibilityLabel("Protected interactive terminal")
+      if let size = session.terminal.relaySize {
+        // AssistanceViewer already provides vertical scrolling.
+        ScrollView(.horizontal) {
+          ProtectedTerminal(session: session)
+            .frame(width: size.width, height: size.height)
+            .accessibilityLabel("Protected interactive terminal")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        ProtectedTerminal(session: session).frame(maxWidth: .infinity).frame(height: 320)
+          .accessibilityLabel("Protected interactive terminal")
+      }
     }
   }
 }

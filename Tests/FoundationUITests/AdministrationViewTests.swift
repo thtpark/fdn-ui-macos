@@ -154,6 +154,60 @@ final class AdministrationViewTests: XCTestCase {
     return try recognized + "\n" + nativeLabelText(in: view)
   }
 
+  func testRemoteTerminalKeepsMenuAfterFullScreenRedrawAndResize() {
+    let session = ProtectedTerminalSession()
+    session.terminal.prepareForRemoteTerminal()
+    let viewport = ProtectedTerminalViewport(terminal: session.terminal)
+    let emulator = session.terminal.getTerminal()
+    // A tmux alternate-screen refresh paints every row, including the empty
+    // lines below a short menu. The cursor returns to the prompt at the end.
+    let prompt = ["Test screen", "First choice", "Second choice", "Third choice", "Select option> "]
+    let rows = prompt + Array(repeating: "", count: 39 - prompt.count)
+    let redraw = "\u{1B}[H" + rows.map { $0 + "\u{1B}[K" }.joined(separator: "\r\n")
+      + "\r\n" + String(repeating: "=", count: 120) + "\u{1B}[5;16H"
+    session.terminal.dataReceived(slice: Array("\u{1B}[?1049h\u{1B}[1;40r".utf8)[...])
+    for size in [
+      NSSize(width: 900, height: 420), NSSize(width: 720, height: 320),
+      NSSize(width: 20, height: 20), NSSize(width: 1300, height: 900),
+    ] {
+      viewport.setFrameSize(size)
+      viewport.layoutSubtreeIfNeeded()
+      session.terminal.dataReceived(slice: Array(redraw.utf8)[...])
+      for (row, line) in prompt.enumerated() {
+        XCTAssertEqual(
+          String((0..<line.count).compactMap { emulator.getCharacter(col: $0, row: row) }), line)
+      }
+      XCTAssertEqual(emulator.cols, 120)
+      XCTAssertEqual(emulator.rows, 40)
+      XCTAssertEqual(emulator.getCursorLocation().x, 15)
+      XCTAssertEqual(emulator.getCursorLocation().y, 4)
+    }
+  }
+
+  func testRemoteTerminalShowsFirstRowInNarrowAssistanceSheet() async throws {
+    let session = ProtectedTerminalSession()
+    session.terminal.prepareForRemoteTerminal()
+    let host = NSHostingView(rootView: ScrollView { ProtectedSessionContent(session: session) })
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 750, height: 440), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    window.contentView = host
+    for size in [NSSize(width: 750, height: 440), NSSize(width: 1180, height: 830)] {
+      window.setContentSize(size)
+      host.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(80))
+      let terminal = session.terminal
+      let grid = terminal.getWindowSize()
+      XCTAssertEqual(grid.ws_row, 40)
+      XCTAssertEqual(grid.ws_col, 120)
+      let firstCell = NSPoint(x: 4, y: terminal.isFlipped ? 4 : terminal.bounds.maxY - 4)
+      XCTAssertTrue(terminal.visibleRect.contains(firstCell), "The menu should start in view.")
+      XCTAssertTrue(window.firstResponder === terminal)
+    }
+  }
+
   func testProtectedTerminalKeepsAlternateScreenPromptThroughCollapsedLayout() {
     let session = ProtectedTerminalSession()
     let viewport = ProtectedTerminalViewport(terminal: session.terminal)

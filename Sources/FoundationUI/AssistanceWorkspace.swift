@@ -712,6 +712,7 @@ struct AssistanceViewer: View {
       let mutation = Mutation(.assistanceOpen, target: grant.id ?? "", body: .object(body))
       let settings = model.settings
       let session = terminal
+      if grant["mode"]?.string == "tmux" { session.terminal.prepareForRemoteTerminal() }
       started = true
       let proposal = try await model.perform(mutation) { operation in
         try await session.run(
