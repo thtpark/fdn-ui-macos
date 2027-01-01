@@ -249,7 +249,8 @@ private struct TaskMetadataInspector: View {
         title: "Project", value: model.name(for: task["project_id"]?.string),
         referenceID: task["project_id"]?.string)
       HStack(alignment: .top, spacing: 24) {
-        TaskMetadataField(title: "Priority", value: "P\(task["priority"]?.display ?? "?")")
+        TaskMetadataField(
+          title: "Priority", value: TaskPriorityLevel(task: task)?.title ?? "Unknown")
         TaskMetadataField(title: "Importance", value: task["importance"]?.display ?? "?")
       }
       if model.supportsVerificationFeatures {

@@ -152,14 +152,14 @@ public struct TaskIssueRow: View {
   let status: String
   let project: String
   let assignee: String
-  let priority: String
+  let priority: TaskPriorityLevel?
   let updatedAt: Int64?
 
   public init(task: JSONValue, project: String, assignee: String) {
     title = task["title"]?.string ?? "Untitled task"
     key = task.id ?? "Unknown key"
     status = task["status"]?.string ?? ""
-    priority = task["priority"]?.display ?? "?"
+    priority = TaskPriorityLevel(task: task)
     updatedAt = task["updated_at"]?.integer
     self.project = project
     self.assignee = assignee
@@ -179,7 +179,7 @@ public struct TaskIssueRow: View {
           .secondary
         )
         .lineLimit(1).frame(width: 100, alignment: .leading)
-        Label("P\(priority)", systemImage: "flag").font(.caption).frame(width: 40)
+        priorityFlag.frame(width: 40)
         if let updatedAt, updatedAt > 0 {
           let date = Date(timeIntervalSince1970: Double(updatedAt))
           Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
@@ -195,7 +195,7 @@ public struct TaskIssueRow: View {
           Text("Task").font(.caption).foregroundStyle(.secondary)
             .lineLimit(1).truncationMode(.middle)
           Spacer(minLength: 0)
-          Label("P\(priority)", systemImage: "flag").font(.caption).help("Priority \(priority)")
+          priorityFlag
         }
         EntityText(title).font(.subheadline.weight(.semibold)).lineLimit(2)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -218,6 +218,13 @@ public struct TaskIssueRow: View {
         }
       }
     }.padding(.vertical, 6).help(key).accessibilityElement(children: .combine)
+  }
+
+  private var priorityFlag: some View {
+    Label(priority?.label ?? "P?", systemImage: "flag")
+      .font(.caption)
+      .help(priority?.title ?? "Priority unavailable")
+      .accessibilityLabel(priority?.title ?? "Priority unavailable")
   }
 }
 

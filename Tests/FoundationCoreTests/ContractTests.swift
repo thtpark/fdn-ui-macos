@@ -154,6 +154,50 @@ final class ContractTests: XCTestCase {
     XCTAssertEqual(filters.matching(tasks).map(\.id), ["task_a"])
   }
 
+  func testLoadedTasksSortByPriorityThenUpdateTimeAndID() {
+    func task(_ id: String, _ rank: Int64, _ time: Int64) -> JSONValue {
+      .object([
+        "id": .string(id), "priority": .integer(rank), "updated_at": .integer(time),
+        "title": .string("Review"),
+      ])
+    }
+    let records = [
+      task("lowest", 1, 30), task("b", 4, 5), task("future", 5, 90), task("c", 4, 7),
+      task("normal", 2, 21), task("a", 4, 5), task("higher", 3, 9),
+      JSONValue.object(["id": .string("missing")]),
+    ]
+    XCTAssertNil(TaskPriorityLevel(task: records[2]))
+    XCTAssertNil(TaskPriorityLevel(task: records[7]))
+    let order = ["c", "a", "b", "higher", "normal", "lowest", "future", "missing"]
+    XCTAssertEqual(TaskPriorityLevel.sorted(records).compactMap(\.id), order)
+    var filters = TaskFilters()
+    filters.search = "review"
+    XCTAssertEqual(filters.matching(records).compactMap(\.id), Array(order.dropLast()))
+  }
+
+  func testPriorityLabelsPreserveStoredRanksAndSavedDrafts() throws {
+    let request = EditorRequest(.taskCreate)
+    var draft = EditorDraft(request: request, actorID: PreviewIDs.mira)
+    draft.project = PreviewIDs.project
+    draft.title = "Review"
+    draft.description = "Review the change"
+    draft.criteria = "Record the result"
+    XCTAssertEqual(draft.priority, 2)
+    XCTAssertEqual(TaskPriorityLevel(rawValue: draft.priority), .p3)
+    XCTAssertEqual(TaskPriorityLevel.allCases.map(\.label), ["P1", "P2", "P3", "P4"])
+    for (level, rank) in zip(TaskPriorityLevel.allCases, [4, 3, 2, 1]) {
+      draft.priority = level.rawValue
+      let encoded = try JSONEncoder().encode(draft)
+      let saved = try JSONDecoder().decode(JSONValue.self, from: encoded)
+      XCTAssertEqual(saved["priority"]?.integer, Int64(rank))
+      let restored = try JSONDecoder().decode(EditorDraft.self, from: encoded)
+      let body = try restored.mutation(for: request).body
+      XCTAssertEqual(body["priority"]?.integer, Int64(rank))
+      XCTAssertEqual(TaskPriorityLevel(task: body), level)
+      XCTAssertEqual(body["importance"]?.integer, 2)
+    }
+  }
+
   func testBoardDrilldownCountsMatchEveryExactStatus() {
     let statuses = TaskPresentation.statuses + ["draft", "paused", "paused", "wont-do"]
     let tasks = statuses.map { JSONValue.object(["status": .string($0)]) }
@@ -592,7 +636,8 @@ final class ClientTests: XCTestCase {
     var editDraft = EditorDraft(request: editReq, actorID: PreviewIDs.mira)
     editDraft.reason = "Raise priority for immediate execution"
     XCTAssertThrowsError(try editDraft.mutation(for: editReq))
-    editDraft.priority = 4
+    XCTAssertEqual(TaskPriorityLevel(rawValue: editDraft.priority), .p3)
+    editDraft.priority = TaskPriorityLevel.p1.rawValue
     let prioEdit = try editDraft.mutation(for: editReq)
     XCTAssertEqual(prioEdit.body["priority"]?.integer, 4)
     XCTAssertNil(prioEdit.body["title"])

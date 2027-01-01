@@ -432,7 +432,7 @@ final class NativeRenderTests: XCTestCase {
       let text = try await render(
         TaskIssueRow(task: task, project: "Orion", assignee: "Atlas").padding(16),
         name: "task-row-\(Int(width))", width: width, height: 180)
-      for expected in ["Review the release", "Orion", "Atlas", "P4", "Awaiting"] {
+      for expected in ["Review the release", "Orion", "Atlas", "P1", "Awaiting"] {
         XCTAssertTrue(text.contains(expected), text)
       }
       XCTAssertFalse(text.contains("task-review"), text)

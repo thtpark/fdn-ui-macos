@@ -630,7 +630,7 @@ struct EditorView: View {
       }
       HStack {
         Picker("Priority", selection: $draft.priority) {
-          ForEach(1...4, id: \.self) { Text(String($0)).tag($0) }
+          ForEach(TaskPriorityLevel.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
         }
         Picker("Importance", selection: $draft.importance) {
           ForEach(1...3, id: \.self) { Text(String($0)).tag($0) }

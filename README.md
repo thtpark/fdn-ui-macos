@@ -167,11 +167,17 @@ automation. Publication/deployment and authenticated paid inference are separate
 Each Board lane opens a List with the same status. Draft and Paused have
 their own counts, separate from Backlog and In Progress. Cancelled and
 Won’t Do also appear separately when populated.
-Compact rows show the task title, project, assignee, numeric
-priority and updated time. Missing timestamps remain explicitly unavailable.
-Project, assignee and exact-status filters use existing CLI arguments; named
-filters and archive inclusion are saved locally per actor. Search and updated-time
-ordering apply only to loaded tasks, with existing cursor pagination retained.
+Compact rows show the task title, project, assignee, priority and updated time.
+**P1 is highest and P4 is lowest.** Existing tasks and saved drafts keep their
+scheduling weight. The CLI's stored ranks 4, 3, 2 and 1 appear as P1, P2, P3
+and P4 respectively. New tasks still default to rank 2, now shown as P3.
+Importance is unchanged.
+
+Focus task sections, Board lanes and List show P1 first, then the most recently
+updated tasks of equal priority. Missing timestamps remain explicitly unavailable.
+Search and sorting apply to loaded tasks and preserve cursor pagination.
+Project, assignee and exact-status filters use existing CLI arguments. Named
+filters and archive inclusion are saved locally per actor.
 
 ![Task workspace Board view with status summary strip and Backlog, To Do, In Progress, Awaiting Verification, and Done lanes](Assets/Screenshots/tasks-board.png)
 
