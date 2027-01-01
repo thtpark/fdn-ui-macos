@@ -203,14 +203,14 @@ public enum ChatCommandPolicy {
     case .usageReset:
       return .requiresConfirmation(
         "Resets the target agent's displayed active credit usage counter to 0.")
+    case .projectChange where mutation.body["support_routes"] != nil:
+      return .requiresConfirmation("Changes which agents can receive requests for project support.")
     case .nativeRestart:
       return .requiresConfirmation(
         "Restarts native identity and worker services on the target computer.")
     case .projectDelegate:
       return .requiresConfirmation(
         ProjectDelegation.Role(input: mutation.body).warning(revoke: mutation.body["revoke"]?.boolean == true))
-    case .projectChange where mutation.body["support_routes"] != nil:
-      return .requiresConfirmation("Changes which agents can receive requests for project support.")
     case .taskChange:
       let changeKind = (mutation.body["kind"]?.string ?? "").lowercased()
       let status = (mutation.body["status"]?.string ?? "").lowercased()
