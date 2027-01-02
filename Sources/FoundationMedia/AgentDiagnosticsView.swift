@@ -200,7 +200,12 @@ public struct AgentDiagnosticsPanel: View {
     let value = state.value ?? model.cachedDiagnostics(agentID)?.value
     if let value {
       switch Result(catching: { try AgentDiagnosticsRecord(value, agentID: agentID) }) {
-      case .success(let record): diagnostic(record)
+      case .success(let record):
+        diagnostic(
+          record,
+          saved: !model.connected || state.failure != nil || state.value == nil
+            || scenePhase != .active
+        )
       case .failure(let error): problem(error.localizedDescription)
       }
     } else {
@@ -209,8 +214,9 @@ public struct AgentDiagnosticsPanel: View {
     }
   }
 
-  private func diagnostic(_ record: AgentDiagnosticsRecord) -> some View {
+  private func diagnostic(_ record: AgentDiagnosticsRecord, saved: Bool) -> some View {
     let value = record.value
+    let notice = ControllerNotice(record, saved: saved)
     return VStack(alignment: .leading, spacing: 16) {
       Text(record.name).font(.title3.bold())
       HStack {
@@ -222,19 +228,35 @@ public struct AgentDiagnosticsPanel: View {
         }
       }
       LabeledContent("Authoritative mode", value: value["mode"]?.string ?? "Unknown")
-      if let reason = value["reason"]?.string, !reason.isEmpty {
-        let state = value["state"]?.string ?? ""
-        let formattedReason =
-          (state == "healthy" && reason == "idle-observed")
-          ? "Healthy — idle, ready for work"
-          : reason
-        LabeledContent("Status detail") { EntityText(formattedReason) }
-      }
-      if let next = value["next_action"]?.string, !next.isEmpty,
-        !(value["state"]?.string == "healthy" && value["reason"]?.string == "idle-observed")
-      {
-        Text("Next action").font(.headline)
-        EntityText(next)
+      if let notice {
+        VStack(alignment: .leading, spacing: 8) {
+          Label(notice.title, systemImage: "exclamationmark.triangle")
+            .font(.headline).foregroundStyle(.orange)
+          Text(notice.detail)
+          if let next = notice.nextAction {
+            Text("Next action").font(.subheadline.bold())
+            Text(verbatim: next).textSelection(.enabled)
+          }
+          if let since = notice.incidentSince {
+            diagnosticTime(since, "Incident started (server clock)")
+          }
+          diagnosticTime(notice.lastActionAt, "Last completed action (target clock)")
+        }.accessibilityIdentifier("diagnostics-controller-notice")
+      } else {
+        if let reason = value["reason"]?.string, !reason.isEmpty {
+          let state = value["state"]?.string ?? ""
+          let formattedReason =
+            (state == "healthy" && reason == "idle-observed")
+            ? "Healthy — idle, ready for work"
+            : reason
+          LabeledContent("Status detail") { EntityText(formattedReason) }
+        }
+        if let next = value["next_action"]?.string, !next.isEmpty,
+          !(value["state"]?.string == "healthy" && value["reason"]?.string == "idle-observed")
+        {
+          Text("Next action").font(.headline)
+          EntityText(next)
+        }
       }
       diagnosticTime(value["observed_at"]?.integer, "Server diagnosis at")
       diagnosticTime(value["last_seen"]?.integer, "Last heartbeat received by server")
@@ -244,14 +266,14 @@ public struct AgentDiagnosticsPanel: View {
       if let health = value["health"], health != .null {
         Divider()
         Text("Last reported worker health").font(.headline)
-        healthContent(health)
+        healthContent(health, showLastAction: notice == nil)
       } else {
         Text(
           "No worker health report has been received. The server cannot infer a healthy runtime."
         )
         .foregroundStyle(.secondary)
       }
-      if let incident = value["incident"], incident != .null {
+      if let incident = value["incident"], incident != .null, notice?.incidentSince == nil {
         Divider()
         if incident["state"]?.string == "resolved" {
           DisclosureGroup("Last resolved incident") {
@@ -282,7 +304,7 @@ public struct AgentDiagnosticsPanel: View {
     }.padding(16).background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
   }
 
-  private func healthContent(_ health: JSONValue) -> some View {
+  private func healthContent(_ health: JSONValue, showLastAction: Bool) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       ForEach(
         [
@@ -307,11 +329,13 @@ public struct AgentDiagnosticsPanel: View {
           ("deadline_at", "Phase deadline (target clock)"),
           ("step_started_at", "Controller step started (target clock)"),
           ("step_finished_at", "Controller step finished (target clock)"),
-          ("last_progress_at", "Last actual progress (target clock)"),
-          ("last_action_at", "Last action (target clock)"),
+          ("last_progress_at", "Last progress signal (target clock)"),
           ("blocked_since_at", "Blocked since (target clock)"),
         ], id: \.0
       ) { key, label in diagnosticTime(health[key]?.integer, label) }
+      if showLastAction {
+        diagnosticTime(health["last_action_at"]?.integer, "Last completed action (target clock)")
+      }
       Text(
         "Heartbeats and idle polling show liveness, not work progress. Provider sign-in is separate from task, retry and session fences."
       )
