@@ -502,11 +502,18 @@ for a focused list. Each assignment shows its owner, trigger, interval, latest
 outcome and next due time. Expand a row for instructions, recent checks and
 linked tasks. Use **Refresh** to fetch current results.
 
-In manual mode, use **New** to assign work to an active agent. Choose a
-schedule, project activity or a GitHub repository. **Edit** changes the owner,
-instructions, interval or paused state. Each save checks the reviewed revision.
-Checks may propose follow-up tasks under the normal project policy. A
-responsibility grants no new authority to approve, merge or deploy.
+In manual mode, use **New** to assign work to an active agent. Choose
+**Schedule**, **Project activity** or **Local readers**. With local readers,
+enter one to four distinct names configured on the owner's computer for
+that project, separated by commas. For example, enter `pending_orders, capacity`.
+The app sends names only. Keep executable paths, arguments and credentials
+on the owner's computer. Reader checks require CLI, server and worker
+support for scoped readers, first shipped in Foundation 0.3.98.
+
+**Integrations** retains the optional GitHub pull request watch. Existing
+watches keep their source until explicitly edited. Each save checks the
+reviewed revision. Checks may propose follow-up tasks under the normal
+project policy. A responsibility grants no new authority to act.
 
 This view uses `responsibility list`, `responsibility show` and
 `responsibility set` on the installed CLI. The app can use other workspaces

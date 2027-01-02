@@ -109,6 +109,34 @@ final class FounderChatTests: XCTestCase {
     }
   }
 
+  func testProjectGuidanceUsesAvailableReadersWithoutAssumingSourceControl() throws {
+    let actor = try AgentSnapshot(
+      .object([
+        "id": .string(PreviewIDs.mira), "name": .string("Founder"),
+        "founder": .bool(true), "active": .bool(true), "mode": .string("manual"),
+        "revision": .integer(1),
+      ]))
+    let binding = try IdentityBinding(
+      .object([
+        "instance_id": .string("inst_1"), "agent_id": .string(PreviewIDs.mira),
+        "device_id": .string("dev_1"), "generation": .integer(1),
+      ]))
+    let conversation = ChatConversation(
+      binding: binding, settings: .init(executable: "/bin/cli", configuration: "/cfg/a.json"),
+      provider: "local", model: "preview")
+    for supported in [true, false] {
+      let prompt = try FounderChatPrompt.build(
+        actor: actor, uiSnapshot: .object([:]),
+        availableCommands: supported ? ["responsibility set"] : ["status"],
+        conversation: conversation, currentPrompt: "Check capacity", stepObservations: [])
+      XCTAssertEqual(prompt.contains("distinct reader names"), supported)
+      XCTAssertTrue(prompt.contains("project's instructions"))
+      for term in ["github", "git ", "gh pr", "pull request"] {
+        XCTAssertFalse(prompt.lowercased().contains(term), term)
+      }
+    }
+  }
+
   func testStepEnvelopeUnwrapsCodeFencesAndRejectsEmptyOrMalformedJSON() throws {
     let fenced = """
       ```json

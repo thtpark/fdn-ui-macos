@@ -60,11 +60,9 @@ private struct ResponsibilityRow: View {
   let editable: Bool
   private var paused: Bool { record["paused"]?.boolean == true }
   private var context: String {
-    switch record["trigger"]?.string {
-    case "project": "Project activity"
-    case "github": record["repository"]?.string ?? "GitHub"
-    default: "Schedule"
-    }
+    let settings = ResponsibilitySettings(record)
+    let title = settings.source?.label ?? "Unknown trigger"
+    return settings.detail.map { "\(title) · \($0.value)" } ?? title
   }
   private var history: [JSONValue] {
     (record["history"]?.array ?? []).sorted {
