@@ -2760,12 +2760,26 @@ public final class AppModel {
     default:
       relatedKinds = []
     }
+    var linkedTaskIDs = Set<String>()
+    if let parentID = data["support_for"]?["task_id"]?.string, !parentID.isEmpty {
+      linkedTaskIDs.insert(parentID)
+    }
+    if let supportID = mutation.body["support_task_id"]?.string, !supportID.isEmpty {
+      linkedTaskIDs.insert(supportID)
+    }
+    for request in data["support_requests"]?.array ?? [] {
+      if let childID = request["task_id"]?.string, !childID.isEmpty {
+        linkedTaskIDs.insert(childID)
+      }
+    }
     let visible = Set(activeQueries + Array(additionalQueries.keys))
     let candidates = resources.keys.filter { query in
       guard query.cursor.isEmpty && relatedKinds.contains(query.kind) else { return false }
       // Responsibilities have no subscription and may be filtered by different owners.
       return query.kind == .responsibilities || visible.contains(query)
-        || (resources[query]?.value != nil && (query.id == mutation.target || query.id == data.id))
+        || (resources[query]?.value != nil
+          && (query.id == mutation.target || query.id == data.id
+            || linkedTaskIDs.contains(query.id)))
     }
     if mutation.kind == .responsibilitySet {
       await refreshQueries(candidates)

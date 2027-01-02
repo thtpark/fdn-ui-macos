@@ -1360,45 +1360,62 @@ public actor PreviewCLI: AgentCLI {
       agents[0] = .object(agent)
       result = agents[0]
     case .taskCreate:
+      guard object["support_for"] == nil else {
+        throw CLIFailure.invalid("Support tasks are created only through request-support.")
+      }
+      if object["completion_mode"] != nil {
+        try requirePreviewProjectAuthority(for: object["project_id"]?.string)
+      }
+      if object["skip_verification"]?.boolean == true,
+        !TaskVerificationPolicy.canSkip(.object(object))
+      {
+        throw CLIFailure(
+          code: "permission-denied", message: "This task requires separate verification.")
+      }
+      let now = Int64(Date().timeIntervalSince1970)
       object["id"] = .string(
         "task_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
-      object["status"] = .string("draft")
+      object["status"] = .string(object["project_id"]?.string == "project_adhoc" ? "todo" : "draft")
+      object["priority"] = object["priority"] ?? .integer(Int64(TaskPriorityLevel.p3.rawValue))
+      object["importance"] = object["importance"] ?? .integer(2)
       object["revision"] = .integer(1)
       object["spec_generation"] = .integer(1)
+      object["created_at"] = .integer(now)
+      object["updated_at"] = .integer(now)
       if object["completion_mode"]?.string == "finish-it" {
-        object["assignee_id"] = object["coordination"]?["owner_id"]
+        guard let owner = object["coordination"]?["owner_id"]?.string,
+          isActivePreviewAgent(owner)
+        else {
+          throw CLIFailure.invalid("Finish-it requires an active accountable owner.")
+        }
+        object["assignee_id"] = .string(owner)
+      }
+      let initialPending = previewPendingDependencies(for: object)
+      if !initialPending.isEmpty {
+        object["pending_dependencies"] = .array(initialPending.map(JSONValue.string))
       }
       tasks.insert(.object(object), at: 0)
       result = .object(object)
     case .taskChange:
+      let now = Int64(Date().timeIntervalSince1970)
       let index = try index(tasks, mutation.target)
+      guard mutation.revision == tasks[index]["revision"]?.integer else {
+        throw CLIFailure(code: "conflict", message: "Review the updated task.")
+      }
       var task = tasks[index].object!
+      let previousStatus = task["status"]?.string ?? ""
       let kind = object["kind"]?.string ?? ""
-      if ["completion-mode", "request-support", "dismiss-support", "inherit-priority"].contains(
-        kind)
-      {
-        guard mutation.revision == tasks[index]["revision"]?.integer else {
-          throw CLIFailure(code: "conflict", message: "Review the updated task.")
-        }
-        try previewOwnership(mutation, task: &task)
-      } else {
-        for (key, value) in object where !["kind", "reason"].contains(key) {
-          task[key == "agent_id" ? "assignee_id" : key] = value
-        }
+      try applyPreviewTaskChange(
+        mutation, kind: kind, object: object, operationID: operationID, now: now, task: &task)
+      if kind == "edit" && !(task["support_requests"]?.array ?? []).isEmpty {
+        try inheritPreviewSupportPriority(parent: &task, now: now)
       }
+      refreshPreviewPendingDependencies(&task)
       task["revision"] = .integer((task["revision"]?.integer ?? 0) + 1)
-      if object["kind"]?.string == "verification-policy" {
-        guard mutation.revision == tasks[index]["revision"]?.integer,
-          TaskVerificationPolicy.editable(tasks[index])
-        else { throw CLIFailure(code: "conflict", message: "Task changed. Review it again.") }
-        task["spec_generation"] = .integer((task["spec_generation"]?.integer ?? 0) + 1)
-        task["readiness"] = nil
-        task["clarity"] = nil
-      }
-      if object["kind"]?.string == "verify" {
-        task["status"] = .string(object["decision"]?.string == "accept" ? "done" : "todo")
-      }
+      task["updated_at"] = .integer(now)
       tasks[index] = .object(task)
+      try syncPreviewSupportParent(child: tasks[index], now: now)
+      refreshPreviewDependents(previousStatus: previousStatus, source: tasks[index], now: now)
       result = tasks[index]
     case .messageSend:
       guard object["recipient_id"]?.string != PreviewIDs.mira else {
@@ -1748,9 +1765,630 @@ public actor PreviewCLI: AgentCLI {
       continuation.onTermination = { _ in Task { await self.removeWatcher(id) } }
     }
   }
+  private var previewActorID: String { agents[0].id ?? PreviewIDs.mira }
+
+  private func isActivePreviewAgent(_ id: String) -> Bool {
+    guard let agent = agents.first(where: { $0.id == id }) else { return false }
+    return agent["active"]?.boolean == true && agent["banned"]?.boolean != true
+  }
+
+  private func hasPreviewProjectAuthority(for projectID: String?) -> Bool {
+    guard let projectID, let project = projects.first(where: { $0.id == projectID }),
+      project["archived"]?.boolean != true
+    else { return false }
+    let actor = agents[0]
+    guard actor["active"]?.boolean != false, actor["banned"]?.boolean != true else { return false }
+    return actor["founder"]?.boolean == true
+      || project["delegates"]?.array?.contains(.string(previewActorID)) == true
+  }
+
+  private func requirePreviewProjectAuthority(for projectID: String?) throws {
+    guard hasPreviewProjectAuthority(for: projectID) else {
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "This task decision requires current project authority.")
+    }
+  }
+
+  private func previewSupportsCapability(_ agentID: String, capability: String, projectID: String?)
+    -> Bool
+  {
+    guard let projectID, let project = projects.first(where: { $0.id == projectID }),
+      let route = project["support_routes"]?.array?.first(where: {
+        $0["capability"]?.string?.caseInsensitiveCompare(capability) == .orderedSame
+      })
+    else { return true }
+    return route["agent_ids"]?.array?.contains(.string(agentID)) == true
+  }
+
+  private func previewEligibleApprover(for task: [String: JSONValue], verification: Bool) -> Bool {
+    let projectID = task["project_id"]?.string ?? ""
+    let actor = agents[0]
+    guard actor["active"]?.boolean != false, actor["banned"]?.boolean != true else { return false }
+    let project = projects.first(where: { $0.id == projectID })
+    if project != nil && project?["archived"]?.boolean == true { return false }
+    let actorID = previewActorID
+    let assignee = task["assignee_id"]?.string ?? ""
+    let ownWork = !assignee.isEmpty && assignee == actorID
+    let required = task["policy"]?["required_actors"]?.array?.compactMap(\.string) ?? []
+    if !required.isEmpty && !required.contains(actorID) { return false }
+    let independentKey = verification ? "independent_verification" : "independent_readiness"
+    let requiresIndependent =
+      (task["support_for"] ?? .null) != .null
+      || task["policy"]?[independentKey]?.boolean == true
+    if ownWork && requiresIndependent { return false }
+    if hasPreviewProjectAuthority(for: projectID) { return true }
+    if verification, let project {
+      return !ownWork && ProjectDelegation.Role.verifier.members(project).contains(actorID)
+    }
+    return !verification && projectID == "project_adhoc" && ownWork
+      && task["created_by"]?.string == actorID
+  }
+
+  private static func invalidatePreviewSpec(_ task: inout [String: JSONValue]) {
+    task["spec_generation"] = .integer((task["spec_generation"]?.integer ?? 0) + 1)
+    task.removeValue(forKey: "readiness")
+    task.removeValue(forKey: "clarity")
+    task.removeValue(forKey: "verification")
+  }
+
+  private func guardPreviewSupportChange(
+    kind: String, object: [String: JSONValue], task: inout [String: JSONValue]
+  ) throws {
+    let projectID = task["project_id"]?.string
+    if task["completion_mode"]?.string == "finish-it" {
+      let reassign = kind == "assign" && object["agent_id"]?.string != task["assignee_id"]?.string
+      let changeOwner =
+        kind == "coordinate"
+        && object["coordination"]?["owner_id"]?.string != task["assignee_id"]?.string
+      if reassign || changeOwner {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Finish-it retains its owner until completion or an explicit mode change.")
+      }
+      let hasPendingSupport = (task["support_requests"]?.array ?? []).contains {
+        $0["status"]?.string != "done"
+      }
+      let closing =
+        (kind == "status"
+          && ["done", "cancelled", "wont-do"].contains(object["status"]?.string ?? ""))
+        || (kind == "stop" && object["status"]?.string == "cancelled")
+      if hasPendingSupport && closing {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "Resolve or dismiss outstanding assistance before closing the outcome.")
+      }
+    }
+    guard var link = task["support_for"]?.object else { return }
+    let status = task["status"]?.string ?? ""
+    if (link["dismissed"]?.boolean == true || ["done", "cancelled", "wont-do"].contains(status))
+      && kind != "archive"
+    {
+      throw CLIFailure(
+        code: "prerequisite", message: "Closed support is historical; request new assistance.")
+    }
+    switch kind {
+    case "assign":
+      let agentID = object["agent_id"]?.string ?? ""
+      let capability = link["capability"]?.string ?? ""
+      if !agentID.isEmpty
+        && (link["owner_id"]?.string == agentID
+          || !isActivePreviewAgent(agentID)
+          || !previewSupportsCapability(agentID, capability: capability, projectID: projectID))
+      {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Choose a capable supporter other than the owner from the current route.")
+      }
+      if (task["active_run"] ?? .null) != .null || task["unsafe_retry"]?.boolean == true
+        || (task["waiting"] ?? .null) != .null || status == "completed"
+      {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "Resolve active work and holds before reassigning assistance.")
+      }
+      link["automatic"] = .bool(false)
+      link.removeValue(forKey: "escalation")
+      task["support_for"] = .object(link)
+    case "edit":
+      if object["title"] != nil || object["description"] != nil
+        || object["acceptance_criteria"] != nil
+      {
+        throw CLIFailure.invalid(
+          "The requested outcome and acceptance criteria are fixed; replace the request to change its scope."
+        )
+      }
+      if object["priority"] != nil {
+        link["priority_override"] = .bool(true)
+        task["support_for"] = .object(link)
+      }
+    case "revert", "policy", "verification-policy":
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "Retain the requested outcome and independent verification.")
+    case "status":
+      if object["status"]?.string != "paused" && !hasPreviewProjectAuthority(for: projectID) {
+        throw CLIFailure(code: "permission-denied", message: "The delegate schedules support.")
+      }
+      if ["backlogged", "draft"].contains(object["status"]?.string ?? "") {
+        link["automatic"] = .bool(false)
+        task["support_for"] = .object(link)
+      }
+    default:
+      break
+    }
+  }
+
+  private func applyPreviewTaskChange(
+    _ mutation: Mutation, kind: String, object: [String: JSONValue], operationID: String,
+    now: Int64, task: inout [String: JSONValue]
+  ) throws {
+    let projectID = task["project_id"]?.string
+    if [
+      "assign", "provider", "verification-policy", "recurrence", "recurrence-reconcile",
+      "completion-mode", "dismiss-support", "inherit-priority", "withdraw",
+    ].contains(kind) {
+      try requirePreviewProjectAuthority(for: projectID)
+    }
+    if kind == "request-support"
+      && !hasPreviewProjectAuthority(for: projectID)
+      && task["assignee_id"]?.string != previewActorID
+    {
+      throw CLIFailure(
+        code: "permission-denied",
+        message: "Only the accountable owner or project leadership can request support.")
+    }
+    try guardPreviewSupportChange(kind: kind, object: object, task: &task)
+    switch kind {
+    case "completion-mode", "request-support", "dismiss-support", "inherit-priority":
+      try previewOwnership(mutation, now: now, task: &task)
+    case "edit":
+      let editableKeys: Set<String> = [
+        "title", "description", "acceptance_criteria", "priority", "importance",
+        "attachment_ids", "input_file_ids", "publication_version_ids",
+      ]
+      let provided = Set(object.keys).subtracting(["kind", "reason"])
+      guard !provided.isEmpty, provided.isSubset(of: editableKeys) else {
+        throw CLIFailure.invalid("Edit must include only supported editable task fields.")
+      }
+      if (object["priority"] != nil || object["importance"] != nil)
+        && projectID != "project_adhoc"
+      {
+        try requirePreviewProjectAuthority(for: projectID)
+      }
+      let specChanged = !provided.subtracting(["priority", "importance"]).isEmpty
+      for key in provided {
+        task[key] = object[key]
+      }
+      if specChanged {
+        Self.invalidatePreviewSpec(&task)
+      }
+    case "assign", "provider":
+      if kind == "assign" {
+        let agentID = object["agent_id"]?.string ?? ""
+        if !agentID.isEmpty && !isActivePreviewAgent(agentID) {
+          throw CLIFailure.invalid("Choose an active, enrolled agent.")
+        }
+        let previousAssignee = task["assignee_id"]?.string ?? ""
+        if previousAssignee != agentID {
+          if !previousAssignee.isEmpty {
+            task["handoff_count"] = .integer((task["handoff_count"]?.integer ?? 0) + 1)
+          }
+          task.removeValue(forKey: "workspace_ref")
+        }
+        if agentID.isEmpty {
+          task.removeValue(forKey: "assignee_id")
+        } else {
+          task["assignee_id"] = .string(agentID)
+        }
+      }
+      if let provider = object["provider"] { task["provider"] = provider }
+      if let model = object["model"] { task["model"] = model }
+      Self.invalidatePreviewSpec(&task)
+    case "workspace":
+      guard task["assignee_id"]?.string == previewActorID,
+        let ref = object["workspace_ref"]?.string, !ref.isEmpty
+      else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Only the assigned worker sets its workspace.")
+      }
+      let initialApprovedBind =
+        (task["workspace_ref"]?.string ?? "").isEmpty && (task["readiness"] ?? .null) != .null
+      let changed = task["workspace_ref"]?.string != ref
+      task["workspace_ref"] = .string(ref)
+      if changed && !initialApprovedBind {
+        Self.invalidatePreviewSpec(&task)
+      }
+    case "verification-policy":
+      guard let skip = object["skip_verification"]?.boolean else {
+        throw CLIFailure.invalid("Verification policy requires skip_verification.")
+      }
+      let currentSnapshot = JSONValue.object(task)
+      guard TaskVerificationPolicy.editable(currentSnapshot) else {
+        throw CLIFailure(
+          code: TaskVerificationPolicy.canSkip(currentSnapshot)
+            ? "prerequisite" : "permission-denied",
+          message: "Verification policy cannot be changed on this task.")
+      }
+      if TaskVerificationPolicy.skips(currentSnapshot) != skip {
+        Self.invalidatePreviewSpec(&task)
+      }
+      task["skip_verification"] = .bool(skip)
+    case "status":
+      guard let nextStatus = object["status"]?.string, !nextStatus.isEmpty else {
+        throw CLIFailure.invalid("Choose a target status.")
+      }
+      task["status"] = .string(nextStatus)
+    case "stop":
+      task.removeValue(forKey: "active_run")
+      task["status"] = .string(object["status"]?.string == "cancelled" ? "cancelled" : "paused")
+    case "withdraw":
+      task.removeValue(forKey: "readiness")
+      task.removeValue(forKey: "verification")
+      task.removeValue(forKey: "retry_approval")
+      if task["status"]?.string == "done" {
+        task["status"] = .string("completed")
+      }
+    case "archive":
+      task["archived"] = .bool(true)
+      task["archived_at"] = .integer(now)
+    case "recurrence":
+      guard task["repetitive"]?.boolean == true, projectID != "project_adhoc",
+        var rule = object["recurrence"]?.object
+      else {
+        throw CLIFailure.invalid("Only repetitive project tasks accept a recurrence schedule.")
+      }
+      let prevRev = task["recurrence"]?["revision"]?.integer ?? 0
+      rule["revision"] = .integer(prevRev + 1)
+      task["recurrence"] = .object(rule)
+      Self.invalidatePreviewSpec(&task)
+    case "recurrence-reconcile":
+      if var rule = task["recurrence"]?.object {
+        rule["reconcile_required"] = .bool(false)
+        rule["revision"] = .integer((rule["revision"]?.integer ?? 0) + 1)
+        task["recurrence"] = .object(rule)
+      }
+    case "approve":
+      guard previewEligibleApprover(for: task, verification: false) else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Actor does not satisfy current readiness authority/policy.")
+      }
+      if let expectedSpec = object["spec_generation"]?.integer,
+        expectedSpec != (task["spec_generation"]?.integer ?? 1)
+      {
+        throw CLIFailure(code: "conflict", message: "Specification changed.")
+      }
+      guard previewPendingDependencies(for: task).isEmpty else {
+        throw CLIFailure(
+          code: "prerequisite", message: "Waiting for task prerequisites to reach done.")
+      }
+      let assignee = task["assignee_id"]?.string ?? ""
+      let desc = (task["description"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let crit = (task["acceptance_criteria"]?.string ?? "").trimmingCharacters(
+        in: .whitespacesAndNewlines)
+      guard !assignee.isEmpty, isActivePreviewAgent(assignee), !desc.isEmpty, !crit.isEmpty,
+        (task["waiting"] ?? .null) == .null, (task["active_run"] ?? .null) == .null
+      else {
+        throw CLIFailure(
+          code: "prerequisite",
+          message:
+            "Readiness needs instructions, criteria, assignment, and no unresolved blocker/run.")
+      }
+      let epoch = projects.first(where: { $0.id == projectID })?["epoch"]?.integer ?? 1
+      task["readiness"] = .object([
+        "actor_id": .string(previewActorID),
+        "spec_generation": task["spec_generation"] ?? .integer(1),
+        "project_epoch": .integer(epoch),
+        "at": .integer(now),
+        "operation_id": .string(operationID),
+      ])
+    case "verify":
+      guard previewEligibleApprover(for: task, verification: true) else {
+        throw CLIFailure(
+          code: "permission-denied",
+          message: "Actor does not satisfy current verification authority/policy.")
+      }
+      let currentStatus = task["status"]?.string ?? ""
+      guard !["done", "cancelled", "wont-do"].contains(currentStatus),
+        (task["active_run"] ?? .null) == .null
+      else {
+        throw CLIFailure(
+          code: "prerequisite", message: "Only an open unverified result can be verified.")
+      }
+      let specGen = task["spec_generation"]?.integer ?? 1
+      if let expectedSpec = object["spec_generation"]?.integer, expectedSpec != specGen {
+        throw CLIFailure(code: "conflict", message: "Specification or result changed.")
+      }
+      let currentResGen = task["result_generation"]?.integer ?? 0
+      if currentResGen > 0, let expectedRes = object["result_generation"]?.integer,
+        expectedRes != currentResGen
+      {
+        throw CLIFailure(code: "conflict", message: "Specification or result changed.")
+      }
+      let decision = object["decision"]?.string ?? ""
+      let epoch = projects.first(where: { $0.id == projectID })?["epoch"]?.integer ?? 1
+      switch decision {
+      case "accept":
+        let resGen = max(1, currentResGen)
+        task["result_generation"] = .integer(resGen)
+        if (task["result"] ?? .null) == .null {
+          let titleText = task["title"]?.string ?? "preview task"
+          let reasonText = object["reason"]?.string ?? "Preview acceptance"
+          task["result"] = .object([
+            "spec_generation": .integer(specGen),
+            "summary": .string("Fictional preview result for \(titleText)."),
+            "evidence": .array([
+              .string("Preview only: accepted without external execution (\(reasonText)).")
+            ]),
+          ])
+        }
+        task["status"] = .string("done")
+        task.removeValue(forKey: "waiting")
+        task["verification"] = .object([
+          "actor_id": .string(previewActorID),
+          "spec_generation": .integer(specGen),
+          "result_generation": .integer(resGen),
+          "project_epoch": .integer(epoch),
+          "at": .integer(now),
+          "operation_id": .string(operationID),
+        ])
+      case "rework":
+        let resGen = max(1, currentResGen)
+        let reasonText = object["reason"]?.string ?? "Needs rework"
+        var bodyText = "Verification of result \(resGen), rework: \(reasonText)"
+        if let assignee = task["assignee_id"]?.string, !assignee.isEmpty,
+          assignee != previewActorID
+        {
+          bodyText += " @{\(assignee)}"
+        }
+        let entryID =
+          "entry_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        entries.append(
+          .object([
+            "id": .string(entryID),
+            "task_id": task["id"] ?? .string(mutation.target),
+            "author_id": .string(previewActorID),
+            "kind": .string("comment"),
+            "body": .string(bodyText),
+            "review": .object([
+              "spec_generation": .integer(specGen),
+              "result_generation": .integer(resGen),
+              "decision": .string("rework"),
+            ]),
+            "generation": .integer(1),
+            "revision": .integer(1),
+            "mentions": .array([]),
+            "created_at": .integer(now),
+            "updated_at": .integer(now),
+          ]))
+        task["discussion_generation"] = .integer(
+          (task["discussion_generation"]?.integer ?? 0) + 1)
+        task["rework_count"] = .integer((task["rework_count"]?.integer ?? 0) + 1)
+        Self.invalidatePreviewSpec(&task)
+        task.removeValue(forKey: "waiting")
+        task["status"] = .string("todo")
+        let nextSpec = task["spec_generation"]?.integer ?? (specGen + 1)
+        let assignee = task["assignee_id"]?.string ?? ""
+        let desc = (task["description"]?.string ?? "").trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        let crit = (task["acceptance_criteria"]?.string ?? "").trimmingCharacters(
+          in: .whitespacesAndNewlines)
+        if previewEligibleApprover(for: task, verification: false),
+          !assignee.isEmpty, isActivePreviewAgent(assignee), !desc.isEmpty, !crit.isEmpty
+        {
+          task["readiness"] = .object([
+            "actor_id": .string(previewActorID),
+            "spec_generation": .integer(nextSpec),
+            "project_epoch": .integer(epoch),
+            "at": .integer(now),
+            "operation_id": .string(operationID),
+          ])
+        }
+      default:
+        throw CLIFailure.invalid("Verification decision must be accept or rework.")
+      }
+    default:
+      for (key, value) in object where !["kind", "reason"].contains(key) {
+        task[key == "agent_id" ? "assignee_id" : key] = value
+      }
+    }
+  }
+
+  private static func formatPreviewAcceptedEvidence(_ child: [String: JSONValue]) -> String? {
+    guard child["status"]?.string == "done", let result = child["result"]?.object else {
+      return nil
+    }
+    var text = result["summary"]?.string ?? ""
+    let items = result["evidence"]?.array?.compactMap(\.string) ?? []
+    if !items.isEmpty {
+      text += (text.isEmpty ? "" : "\n") + items.joined(separator: "\n")
+    }
+    guard !text.isEmpty else { return nil }
+    let utf8 = Array(text.utf8)
+    guard utf8.count > 1024 else { return text }
+    var end = 1024
+    while end > 0 && String(bytes: utf8[0..<end], encoding: .utf8) == nil {
+      end -= 1
+    }
+    return (String(bytes: utf8[0..<end], encoding: .utf8) ?? "") + "…"
+  }
+
+  private static func previewSupportSummary(for child: [String: JSONValue]) -> JSONValue {
+    let link = child["support_for"]?.object ?? [:]
+    let status = child["status"]?.string ?? "draft"
+    var escalation = link["escalation"]?.string ?? ""
+    var summary: [String: JSONValue] = [
+      "task_id": child["id"] ?? .string(""),
+      "capability": link["capability"] ?? .string(""),
+      "outcome": child["title"] ?? .string(""),
+      "status": .string(status),
+      "priority": child["priority"] ?? .integer(Int64(TaskPriorityLevel.p3.rawValue)),
+    ]
+    if let assignee = child["assignee_id"]?.string, !assignee.isEmpty {
+      summary["assignee_id"] = .string(assignee)
+    }
+    if link["priority_override"]?.boolean == true {
+      summary["priority_override"] = .bool(true)
+    }
+    if status == "done", let evidence = formatPreviewAcceptedEvidence(child) {
+      summary["evidence"] = .string(evidence)
+      escalation = ""
+    } else if ["done", "cancelled", "wont-do"].contains(status) {
+      escalation =
+        status == "done"
+        ? ""
+        : "Support ended without acceptance. The delegate must replace or dismiss this request."
+    } else if child["unsafe_retry"]?.boolean == true
+      || (child["waiting"] ?? .null) != .null
+      || status == "paused"
+    {
+      escalation = "The supporter needs a decision before continuing."
+    } else if (child["rework_count"]?.integer ?? 0) >= 2
+      || (child["failures"]?.integer ?? 0) >= 2
+    {
+      escalation = "Repeated attempts need delegate review."
+    }
+    if !escalation.isEmpty {
+      summary["escalation"] = .string(escalation)
+    }
+    return .object(summary)
+  }
+
+  private func previewPendingDependencies(for task: [String: JSONValue]) -> [String] {
+    let status = task["status"]?.string ?? ""
+    if ["done", "cancelled", "wont-do", "completed"].contains(status)
+      || (task["active_run"] ?? .null) != .null
+    {
+      return []
+    }
+    let dependsOn = task["coordination"]?["depends_on"]?.array?.compactMap(\.string) ?? []
+    let supportIDs =
+      task["support_requests"]?.array?.compactMap { $0["task_id"]?.string } ?? []
+    let prerequisites = dependsOn + supportIDs
+    guard !prerequisites.isEmpty else { return [] }
+    let projectID = task["project_id"]?.string ?? ""
+    return prerequisites.filter { depID in
+      guard
+        let dep = tasks.first(where: {
+          $0.id == depID && $0["project_id"]?.string == projectID
+        })
+      else { return true }
+      return dep["status"]?.string != "done"
+    }
+  }
+
+  private func refreshPreviewPendingDependencies(_ task: inout [String: JSONValue]) {
+    let hasCoordination =
+      task["coordination"] != nil || !(task["support_requests"]?.array ?? []).isEmpty
+    guard hasCoordination else {
+      task.removeValue(forKey: "pending_dependencies")
+      return
+    }
+    let pending = previewPendingDependencies(for: task)
+    if !pending.isEmpty || task["pending_dependencies"] != nil {
+      task["pending_dependencies"] = .array(pending.map(JSONValue.string))
+    }
+    if !pending.isEmpty {
+      task.removeValue(forKey: "clarity")
+      let dependsOn = Set(task["coordination"]?["depends_on"]?.array?.compactMap(\.string) ?? [])
+      if pending.contains(where: { dependsOn.contains($0) }) {
+        task.removeValue(forKey: "readiness")
+      }
+    }
+  }
+
+  private func inheritPreviewSupportPriority(parent: inout [String: JSONValue], now: Int64) throws {
+    guard var requests = parent["support_requests"]?.array,
+      let parentID = parent["id"]?.string,
+      let parentRank = parent["priority"]?.integer
+    else { return }
+    for idx in requests.indices {
+      let current = requests[idx]
+      let status = current["status"]?.string ?? ""
+      if current["priority_override"]?.boolean == true
+        || ["done", "cancelled", "wont-do"].contains(status)
+        || current["priority"]?.integer == parentRank
+      {
+        continue
+      }
+      guard let childID = current["task_id"]?.string else { continue }
+      let childIndex = try index(tasks, childID)
+      guard var child = tasks[childIndex].object,
+        child["support_for"]?["task_id"]?.string == parentID,
+        child["support_for"]?["priority_override"]?.boolean != true
+      else {
+        throw CLIFailure(code: "conflict", message: "Support relationship changed.")
+      }
+      child["priority"] = .integer(parentRank)
+      child["revision"] = .integer((child["revision"]?.integer ?? 0) + 1)
+      child["updated_at"] = .integer(now)
+      tasks[childIndex] = .object(child)
+      requests[idx] = Self.previewSupportSummary(for: child)
+    }
+    parent["support_requests"] = .array(requests)
+  }
+
+  private func syncPreviewSupportParent(child: JSONValue, now: Int64) throws {
+    guard let childObj = child.object,
+      let link = childObj["support_for"]?.object,
+      link["dismissed"]?.boolean != true,
+      let parentID = link["task_id"]?.string,
+      let childID = child.id
+    else { return }
+    let parentIndex = try index(tasks, parentID)
+    var parent = tasks[parentIndex].object!
+    var requests = parent["support_requests"]?.array ?? []
+    guard let reqIndex = requests.firstIndex(where: { $0["task_id"]?.string == childID }) else {
+      throw CLIFailure(code: "conflict", message: "Support link is no longer current.")
+    }
+    let priorSummary = requests[reqIndex]
+    let nextSummary = Self.previewSupportSummary(for: childObj)
+    requests[reqIndex] = nextSummary
+    let priorPending = parent["pending_dependencies"]?.array?.compactMap(\.string) ?? []
+    parent["support_requests"] = .array(requests)
+    let nextPending = previewPendingDependencies(for: parent)
+    guard priorSummary != nextSummary || priorPending != nextPending else { return }
+    refreshPreviewPendingDependencies(&parent)
+    parent["revision"] = .integer((parent["revision"]?.integer ?? 0) + 1)
+    parent["updated_at"] = .integer(now)
+    tasks[parentIndex] = .object(parent)
+  }
+
+  private func refreshPreviewDependents(previousStatus: String, source: JSONValue, now: Int64) {
+    let newStatus = source["status"]?.string ?? ""
+    guard let sourceID = source.id,
+      let projectID = source["project_id"]?.string,
+      (previousStatus == "done") != (newStatus == "done")
+    else { return }
+    let supportParentID = source["support_for"]?["task_id"]?.string
+    for idx in tasks.indices {
+      guard var waiter = tasks[idx].object,
+        let waiterID = waiter["id"]?.string,
+        waiterID != sourceID,
+        waiterID != supportParentID,
+        waiter["project_id"]?.string == projectID,
+        waiter["archived"]?.boolean != true,
+        (waiter["active_run"] ?? .null) == .null,
+        ["draft", "backlogged", "todo", "paused"].contains(waiter["status"]?.string ?? "")
+      else { continue }
+      let dependsOn = waiter["coordination"]?["depends_on"]?.array?.compactMap(\.string) ?? []
+      guard dependsOn.contains(sourceID) else { continue }
+      let priorPending = waiter["pending_dependencies"]?.array?.compactMap(\.string) ?? []
+      let nextPending = previewPendingDependencies(for: waiter)
+      guard priorPending != nextPending else { continue }
+      refreshPreviewPendingDependencies(&waiter)
+      waiter["revision"] = .integer((waiter["revision"]?.integer ?? 0) + 1)
+      waiter["updated_at"] = .integer(now)
+      tasks[idx] = .object(waiter)
+    }
+  }
+
   // Preview never starts a helper. Materialize a draft and both links so reviewers
   // can navigate between the outcome and the requested assistance.
-  private func previewOwnership(_ mutation: Mutation, task: inout [String: JSONValue]) throws {
+  private func previewOwnership(
+    _ mutation: Mutation, now: Int64, task: inout [String: JSONValue]
+  ) throws {
     let body = mutation.body
     let state = TaskOwnership(.object(task))
     switch body["kind"]?.string {
@@ -1760,61 +2398,169 @@ public actor PreviewCLI: AgentCLI {
       }
       let owner = body["agent_id"]?.string ?? task["assignee_id"]?.string ?? ""
       _ = try state.changeMode(mode, owner: owner)
-      task["completion_mode"] = .string(mode.rawValue)
       if mode == .finishIt {
+        guard isActivePreviewAgent(owner) else {
+          throw CLIFailure.invalid("Finish-it requires an active accountable owner.")
+        }
         var coordination = task["coordination"]?.object ?? [:]
         coordination["owner_id"] = .string(owner)
         task["coordination"] = .object(coordination)
         task["assignee_id"] = .string(owner)
       }
-      task["readiness"] = nil
-      task["clarity"] = nil
-      task["spec_generation"] = .integer((task["spec_generation"]?.integer ?? 0) + 1)
+      if mode == .collaborative {
+        task.removeValue(forKey: "completion_mode")
+      } else {
+        task["completion_mode"] = .string(mode.rawValue)
+      }
+      Self.invalidatePreviewSpec(&task)
     case "request-support":
-      guard let request = body["support_request"], let capability = request["capability"],
-        let outcome = request["outcome"], let criteria = request["acceptance_criteria"],
-        let owner = state.owner, let project = task["project_id"], let rank = task["priority"]
+      guard let request = body["support_request"] else {
+        throw CLIFailure.invalid("Complete the support request.")
+      }
+      let validated = try state.request(
+        capability: request["capability"]?.string ?? "",
+        outcome: request["outcome"]?.string ?? "",
+        acceptance: request["acceptance_criteria"]?.string ?? "")
+      guard let normalized = validated.body["support_request"],
+        let capability = normalized["capability"]?.string,
+        let outcome = normalized["outcome"]?.string,
+        let criteria = normalized["acceptance_criteria"]?.string,
+        let owner = state.owner,
+        let project = task["project_id"]?.string
       else { throw CLIFailure.invalid("Complete the support request.") }
-      let id: JSONValue = .string(
-        "task_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
-      let link: JSONValue = .object([
-        "task_id": .string(mutation.target), "owner_id": .string(owner), "capability": capability,
-      ])
-      let child: JSONValue = .object([
-        "id": id, "title": outcome, "description": outcome, "acceptance_criteria": criteria,
-        "status": .string("draft"), "project_id": project, "priority": rank,
-        "spec_generation": .integer(1), "revision": .integer(1), "support_for": link,
+      let dependsCount = task["coordination"]?["depends_on"]?.array?.count ?? 0
+      guard state.requests.count + dependsCount < 16 else {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "Resolve or retire older requests before adding support.")
+      }
+      let duplicate = state.requests.contains {
+        $0["status"]?.string != "done"
+          && $0["capability"]?.string?.caseInsensitiveCompare(capability) == .orderedSame
+          && $0["outcome"]?.string == outcome
+      }
+      guard !duplicate else {
+        throw CLIFailure(code: "conflict", message: "This support request is already pending.")
+      }
+      let rank = task["priority"] ?? .integer(Int64(TaskPriorityLevel.p3.rawValue))
+      let childID =
+        "task_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+      var linkFields: [String: JSONValue] = [
+        "task_id": .string(mutation.target),
+        "owner_id": .string(owner),
+        "capability": .string(capability),
+        "automatic": .bool(true),
+      ]
+      let route = projects.first(where: { $0.id == project })?["support_routes"]?.array?.first {
+        $0["capability"]?.string?.caseInsensitiveCompare(capability) == .orderedSame
+      }
+      var scheduledAssignee: String?
+      var initialEscalation = ""
+      if let route {
+        if route["automatic"]?.boolean == true {
+          let targetRank = rank.integer ?? Int64(TaskPriorityLevel.p3.rawValue)
+          let candidates = (route["agent_ids"]?.array?.compactMap(\.string) ?? []).filter { id in
+            guard id != owner,
+              let agent = agents.first(where: { $0.id == id })
+            else { return false }
+            return agent["active"]?.boolean == true && agent["banned"]?.boolean != true
+              && agent["mode"]?.string == "ai"
+          }
+          scheduledAssignee = candidates.min { lhs, rhs in
+            let lhsLoad = tasks.filter {
+              $0["assignee_id"]?.string == lhs && $0["archived"]?.boolean != true
+                && $0["status"]?.string == "todo" && ($0["priority"]?.integer ?? 2) >= targetRank
+            }.count
+            let rhsLoad = tasks.filter {
+              $0["assignee_id"]?.string == rhs && $0["archived"]?.boolean != true
+                && $0["status"]?.string == "todo" && ($0["priority"]?.integer ?? 2) >= targetRank
+            }.count
+            return lhsLoad < rhsLoad
+          }
+          if scheduledAssignee == nil {
+            initialEscalation =
+              "No qualified supporter is currently available. Waiting for the delegate or a live worker."
+          }
+        } else {
+          initialEscalation = "A delegate must schedule this request."
+        }
+      } else {
+        initialEscalation =
+          "No capability route is configured. A delegate must identify a qualified supporter."
+      }
+      if !initialEscalation.isEmpty {
+        linkFields["escalation"] = .string(initialEscalation)
+      }
+      var childFields: [String: JSONValue] = [
+        "id": .string(childID),
         "parent_id": .string(mutation.target),
-      ])
-      tasks.append(child)
-      let summary: JSONValue = .object([
-        "task_id": id, "capability": capability, "outcome": outcome,
-        "status": .string("draft"), "priority": rank,
-      ])
+        "project_id": .string(project),
+        "created_by": .string(previewActorID),
+        "created_at": .integer(now),
+        "updated_at": .integer(now),
+        "title": .string(outcome),
+        "description": .string("Requested capability: \(capability)\n\(outcome)"),
+        "acceptance_criteria": .string(criteria),
+        "status": .string(scheduledAssignee == nil ? "draft" : "todo"),
+        "priority": rank,
+        "importance": task["importance"] ?? .integer(2),
+        "spec_generation": .integer(1),
+        "result_generation": .integer(0),
+        "discussion_generation": .integer(0),
+        "revision": .integer(1),
+        "skip_verification": .bool(false),
+        "policy": .object([
+          "required_actors": .array([]),
+          "independent_readiness": .bool(true),
+          "independent_verification": .bool(true),
+        ]),
+        "retry_policy": .object(["max_retries": .integer(3), "backoff_seconds": .integer(30)]),
+        "support_for": .object(linkFields),
+      ]
+      if let scheduledAssignee {
+        childFields["assignee_id"] = .string(scheduledAssignee)
+      }
+      tasks.append(.object(childFields))
+      let summary = Self.previewSupportSummary(for: childFields)
       task["support_requests"] = .array(state.requests + [summary])
-      task["pending_dependencies"] = .array((task["pending_dependencies"]?.array ?? []) + [id])
     case "dismiss-support":
       guard let id = body["support_task_id"]?.string else {
         throw CLIFailure.invalid("Choose a support task.")
       }
+      _ = try state.dismiss(id, reason: body["reason"]?.string ?? "")
       let index = try index(tasks, id)
       guard var child = tasks[index].object,
-        child["support_for"]?["task_id"]?.string == mutation.target
+        var link = child["support_for"]?.object,
+        link["task_id"]?.string == mutation.target
       else {
         throw CLIFailure.invalid("Choose support linked to this task.")
       }
-      child["status"] = .string("cancelled")
+      let childStatus = child["status"]?.string ?? ""
+      guard (child["active_run"] ?? .null) == .null,
+        child["unsafe_retry"]?.boolean != true,
+        childStatus != "completed"
+      else {
+        throw CLIFailure(
+          code: "prerequisite",
+          message: "Resolve active work, recovery and pending verification first.")
+      }
+      if !["done", "cancelled", "wont-do"].contains(childStatus) {
+        child["status"] = .string("cancelled")
+      }
+      link["dismissed"] = .bool(true)
+      child["support_for"] = .object(link)
       child["revision"] = .integer((child["revision"]?.integer ?? 0) + 1)
+      child["updated_at"] = .integer(now)
       tasks[index] = .object(child)
       task["support_requests"] = .array(state.requests.filter { $0["task_id"]?.string != id })
-      task["pending_dependencies"] = .array(
-        task["pending_dependencies"]?.array?.filter { $0.string != id } ?? [])
+      task.removeValue(forKey: "clarity")
     case "inherit-priority":
+      _ = try state.inheritPriority()
       guard var link = task["support_for"]?.object, let id = link["task_id"]?.string else {
         throw CLIFailure.invalid("Select a supporting task.")
       }
       task["priority"] = try find(tasks, id)["priority"]
-      link["priority_override"] = nil
+      link.removeValue(forKey: "priority_override")
       task["support_for"] = .object(link)
     default: break
     }

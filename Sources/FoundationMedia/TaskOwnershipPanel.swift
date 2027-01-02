@@ -66,6 +66,7 @@ struct TaskOwnershipPanel: View {
   let model: AppModel
   let task: JSONValue
   let enabled: Bool
+  @Environment(\.entityLinks) private var links
   @State private var editor: OwnershipEdit?
 
   private var state: TaskOwnership { .init(task) }
@@ -182,8 +183,10 @@ struct TaskOwnershipPanel: View {
       ).font(.headline)
       ForEach(Array(state.requests.enumerated()), id: \.offset) { _, request in
         if let id = request["task_id"]?.string {
+          let capability = request["capability"]?.string ?? "Support"
+          let outcome = request["outcome"]?.string ?? ""
           HStack {
-            EntityLink(id, title: request["capability"]?.string ?? "Support task")
+            Text(verbatim: capability).font(.subheadline.weight(.semibold))
             Spacer()
             if let priority = TaskPriorityLevel(task: request) {
               Text(priority.label).font(.caption.bold())
@@ -192,7 +195,10 @@ struct TaskOwnershipPanel: View {
               }
             }
           }
-          Text(verbatim: request["outcome"]?.string ?? "")
+          EntityLink(id, title: outcome.isEmpty ? "Support task" : outcome)
+          if !outcome.isEmpty && showsSeparateOutcome(for: id, outcome: outcome) {
+            Text(verbatim: outcome)
+          }
           HStack {
             TaskStateLabel(status: request["status"]?.string ?? "")
             Text(request["assignee_id"]?.string.map { model.name(for: $0) } ?? "Awaiting delegate")
@@ -219,6 +225,11 @@ struct TaskOwnershipPanel: View {
     }
     .font(.callout)
     .accessibilityIdentifier("task-support-requests")
+  }
+
+  private func showsSeparateOutcome(for id: String, outcome: String) -> Bool {
+    guard let links, let reference = EntityReference(id: id) else { return false }
+    return (try? links.model.referenceTitle(reference)) != outcome
   }
 }
 
