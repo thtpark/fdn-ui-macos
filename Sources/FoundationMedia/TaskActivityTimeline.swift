@@ -152,10 +152,12 @@ private struct TaskActivityRow: View {
                 model: model, title: "Edit comment", symbol: "pencil",
                 request: .init(.commentEdit, target: id, basis: record), enabled: actionsEnabled)
             }
-            if let edited = record["updated_at"]?.integer,
-              edited > (record["created_at"]?.integer ?? 0)
-            {
-              TaskTimestamp(seconds: edited, label: "Edited")
+            if let edited = TaskPresentation.commentEditedAt(record) {
+              if edited > 0 {
+                TaskTimestamp(seconds: edited, label: "Edited")
+              } else {
+                Text("Edited").font(.caption).foregroundStyle(.secondary)
+              }
             }
           }
         }

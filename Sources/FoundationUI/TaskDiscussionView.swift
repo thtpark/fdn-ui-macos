@@ -119,9 +119,7 @@ private struct DiscussionEntryView: View {
           EntityTimestamp(
             seconds: entry["created_at"]?.integer,
             label: entry["kind"]?.string == "worklog" ? "Recorded" : "Posted")
-          if let edited = entry["updated_at"]?.integer,
-            edited > (entry["created_at"]?.integer ?? 0)
-          {
+          if let edited = TaskPresentation.commentEditedAt(entry) {
             EntityTimestamp(seconds: edited, label: "Edited")
           }
         }
