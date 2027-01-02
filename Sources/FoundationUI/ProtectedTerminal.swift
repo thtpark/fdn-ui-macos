@@ -819,8 +819,12 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
     humanURL = nil
     if vnc {
       bootstrapURL = nil
-    } else if running {
+    } else if running && terminal.process.running {
       terminal.send(source: terminal, data: [0x1d][...])
+    }
+    if running && !terminal.process.running {
+      finish(nil)
+      return
     }
     scheduleStop()
   }
@@ -828,8 +832,18 @@ final class ProtectedTerminalSession: NSObject, @preconcurrency LocalProcessTerm
   func cancel() {
     humanURL = nil
     bootstrapURL = nil
+    if running && !terminal.process.running {
+      finish(nil)
+      return
+    }
     signal(SIGTERM)
     scheduleStop()
+  }
+
+  func configureForTesting(running: Bool, vnc: Bool = false, operationID: String? = nil) {
+    self.running = running
+    self.vnc = vnc
+    self.operationID = operationID
   }
 
   private func scheduleStop() {
@@ -981,6 +995,8 @@ final class ProtectedBrowserBridge: NSObject {
   var inputAllowed = false
   var inputRequested = false
   var canRequestInput = false
+  private(set) var setInputHistory: [Bool] = []
+  private(set) var pasteCallCount = 0
 
   func reset() {
     webView = nil
@@ -988,6 +1004,8 @@ final class ProtectedBrowserBridge: NSObject {
     inputAllowed = false
     inputRequested = false
     canRequestInput = false
+    setInputHistory.removeAll()
+    pasteCallCount = 0
   }
 
   func handleMessage(_ body: Any) {
@@ -1021,6 +1039,7 @@ final class ProtectedBrowserBridge: NSObject {
   }
 
   func pasteFromSystemClipboard() {
+    pasteCallCount += 1
     guard let webView, let text = NSPasteboard.general.string(forType: .string), !text.isEmpty,
       let encoded = try? JSONEncoder().encode(text),
       let jsonLiteral = String(data: encoded, encoding: .utf8)
@@ -1031,6 +1050,7 @@ final class ProtectedBrowserBridge: NSObject {
   }
 
   func setInput(_ enable: Bool) {
+    setInputHistory.append(enable)
     webView?.evaluateJavaScript(
       "window.__fdnSetInput && window.__fdnSetInput(\(enable ? "true" : "false"))",
       completionHandler: nil)

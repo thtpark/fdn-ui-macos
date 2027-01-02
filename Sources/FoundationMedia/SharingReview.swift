@@ -58,6 +58,7 @@ public struct SharingReview: View {
     public let showsProtectPrompt: Bool
     public let terminal: ResourceRowState
     public let screen: ResourceRowState
+    public let sessions: [SharingSessionEvaluation]
   }
 
   private let model: AppModel
@@ -65,7 +66,8 @@ public struct SharingReview: View {
   private let section: Section
   private let target: String
   private let closeSession: ((JSONValue) -> Void)?
-  @State private var changingInput: String?
+  private let injectedInputActions: SharingInputActionController?
+  @State private var ownedInputActions = SharingInputActionController()
   @State private var delegate = ""
   @State private var hours = 1
   @State private var reason = ""
@@ -178,6 +180,9 @@ public struct SharingReview: View {
     } else {
       screenToggle = globalProtected ? .allowApprovedViewers : .protectForCredentialEntry
     }
+    let evaluatedSessions = sessions.map {
+      sessionEvaluation(for: $0, changingInputSessionID: injectedInputActions?.changingSessionID)
+    }
     return Presentation(
       available: isAvailable,
       showsResources: section != .access,
@@ -209,7 +214,24 @@ public struct SharingReview: View {
         showsOptionsMenu: hasScreens && isAvailable,
         optionsMenuEnabled: hasScreens && !model.writing,
         protectionToggle: screenToggle,
-        unavailableReason: screenUnavailableReason))
+        unavailableReason: screenUnavailableReason),
+      sessions: evaluatedSessions)
+  }
+
+  public func sessionEvaluation(
+    for session: JSONValue, changingInputSessionID: String? = nil
+  ) -> SharingSessionEvaluation {
+    SharingSessionPolicy.evaluate(
+      session: session,
+      sharingSelection: model.resource(sharingQuery).value,
+      targetScreens: screens,
+      agents: model.agents,
+      actorID: model.actor?.id,
+      actorIsFounder: model.actor?.founder == true,
+      sharingAvailable: available,
+      isWriting: model.writing,
+      changingInputSessionID: changingInputSessionID,
+      hasCloseHandler: closeSession != nil)
   }
 
   public init(
@@ -222,12 +244,14 @@ public struct SharingReview: View {
     self.target = target
     self.section = section
     self.closeSession = closeSession
+    self.injectedInputActions = nil
     _revocation = State(initialValue: SharingRevocationController())
   }
 
   public init(
     model: AppModel, target: String, section: Section,
     revocation: SharingRevocationController,
+    inputActions: SharingInputActionController? = nil,
     closeSession: ((JSONValue) -> Void)? = nil,
     open: @escaping (String, String) -> Void
   ) {
@@ -236,13 +260,15 @@ public struct SharingReview: View {
     self.target = target
     self.section = section
     self.closeSession = closeSession
+    self.injectedInputActions = inputActions
     _revocation = State(initialValue: revocation)
   }
 
   public var body: some View {
+    let actions = injectedInputActions ?? ownedInputActions
     let state = presentation
     VStack(alignment: .leading, spacing: 14) {
-      if let activeFailure = failure ?? revocation.outerFailure {
+      if let activeFailure = failure ?? actions.failure ?? revocation.outerFailure {
         Text(activeFailure).foregroundStyle(.red).textSelection(.enabled)
       }
       if state.showsResources {
@@ -251,7 +277,7 @@ public struct SharingReview: View {
         }
         if !sessions.isEmpty {
           Text("Shared sessions").font(.headline)
-          ForEach(sessions, id: \.id) { activeSession($0) }
+          ForEach(sessions, id: \.id) { activeSession($0, actions: actions) }
           Divider()
         }
         Text("Shared resources").font(.headline)
@@ -285,6 +311,7 @@ public struct SharingReview: View {
     }
     .onChange(of: target) { _, _ in
       failure = nil
+      actions.reset()
       revocation.resetForTargetChange()
     }
     .sheet(item: $revocation.candidate, onDismiss: { revocation.handleDismiss() }) { candidate in
@@ -375,38 +402,80 @@ public struct SharingReview: View {
     }
   }
 
-  private func activeSession(_ session: JSONValue) -> some View {
-    let granted = session["input_granted"]?.boolean == true
-    let requested = !(session["input_requested_by"]?.string ?? "").isEmpty
-    let busy = changingInput == session.id
-    let owned = session["requester_id"]?.string == model.actor?.id
-    let state = granted ? "Control enabled" : requested ? "Waiting for handoff" : "View only"
+  private func activeSession(
+    _ session: JSONValue, actions: SharingInputActionController
+  ) -> some View {
+    let eval = sessionEvaluation(for: session, changingInputSessionID: actions.changingSessionID)
+    let sid = eval.id
+    let busy = !sid.isEmpty && actions.changingSessionID == sid && !eval.isRetired
     return VStack(alignment: .leading, spacing: 6) {
       HStack {
         Label(
-          session["mode"]?.string == "vnc" ? "Screen" : "Terminal",
-          systemImage: session["mode"]?.string == "vnc" ? "display" : "terminal")
+          eval.mode == "vnc" ? "Screen" : "Terminal",
+          systemImage: eval.mode == "vnc" ? "display" : "terminal")
         Text("· " + model.name(for: session["requester_id"]?.string)).foregroundStyle(.secondary)
         Spacer()
         if busy { ProgressView().controlSize(.small) }
-        Text(busy ? "Updating…" : state).font(.callout.weight(.medium))
+        Text(busy ? "Updating…" : eval.statusLabel)
+          .font(.callout.weight(.medium))
+          .foregroundStyle(eval.isRetired ? .secondary : .primary)
+          .accessibilityIdentifier(
+            sid.isEmpty ? "sharing-session-state" : "sharing-session-state-\(sid)")
       }
       if let expiry = session["expires_at"]?.integer, expiry > 0 {
-        Text("Expires \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())").font(
-          .caption)
+        let prefix = eval.effectiveState == "expired" ? "Expired" : "Expires"
+        Text("\(prefix) \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())")
+          .font(.caption)
+          .foregroundStyle(.secondary)
       }
-      HStack {
-        Button(granted ? "Release control" : requested ? "Cancel request" : "Request control") {
-          Task { await input(session, release: requested || granted) }
-        }.disabled(!available || model.writing || changingInput != nil)
-        if owned, let closeSession {
-          Button("Disconnect…") { closeSession(session) }.disabled(model.writing)
+      if eval.showsControlButton || eval.showsDisconnectButton {
+        HStack {
+          if eval.showsControlButton, let controlAction = eval.controlAction {
+            Button(controlAction.buttonTitle) {
+              Task { await executeSessionControl(sessionID: sid, actions: actions) }
+            }
+            .disabled(!eval.controlButtonEnabled)
+            .accessibilityIdentifier(
+              sid.isEmpty ? "sharing-session-control" : "sharing-session-control-\(sid)")
+          }
+          if eval.showsDisconnectButton {
+            Button("Disconnect…") {
+              performSessionDisconnect(sessionID: sid)
+            }
+            .disabled(!eval.disconnectButtonEnabled)
+            .accessibilityIdentifier(
+              sid.isEmpty ? "sharing-session-disconnect" : "sharing-session-disconnect-\(sid)")
+          }
+          Spacer()
         }
-        Spacer()
+      }
+      if let explanation = eval.explanation, !explanation.isEmpty {
+        Text(explanation)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .accessibilityIdentifier(
+            sid.isEmpty ? "sharing-session-reason" : "sharing-session-reason-\(sid)")
       }
       DisclosureGroup("Session details") {
-        Text(session.id ?? "").textSelection(.enabled).font(.caption.monospaced())
-      }.font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(session.id ?? "")
+            .textSelection(.enabled)
+            .font(.caption.monospaced())
+          if !eval.recordedResourceID.isEmpty {
+            Text(
+              "\(eval.mode == "vnc" ? "Display" : "Terminal") · \(eval.recordedResourceID)"
+            )
+            .textSelection(.enabled)
+            .font(.caption)
+          }
+          Text("State · \(eval.effectiveState)")
+            .font(.caption)
+        }
+      }
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .accessibilityIdentifier(
+        sid.isEmpty ? "sharing-session-details" : "sharing-session-details-\(sid)")
     }
   }
 
@@ -475,18 +544,67 @@ public struct SharingReview: View {
             "reason": .string("Founder selected the resource to inspect"),
           ]), revision: selection["revision"]?.integer))
       await model.load(sharingQuery, fresh: true)
+      await model.load(sessionsQuery, fresh: true)
     } catch { failure = error.localizedDescription }
   }
-  private func input(_ session: JSONValue, release: Bool) async {
-    guard changingInput == nil else { return }
-    changingInput = session.id
-    defer { changingInput = nil }
+
+  @MainActor
+  public func performSessionControl(sessionID: String) async {
+    await executeSessionControl(sessionID: sessionID, actions: injectedInputActions)
+  }
+
+  @MainActor
+  private func executeSessionControl(
+    sessionID: String, actions: SharingInputActionController?
+  ) async {
+    let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, actions?.changingSessionID == nil else { return }
+    guard
+      let current = sessions.first(where: {
+        ($0.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+      })
+    else {
+      return
+    }
+    let eval = sessionEvaluation(
+      for: current, changingInputSessionID: actions?.changingSessionID)
+    guard !eval.isRetired, eval.isLiveSharing, eval.showsControlButton, eval.controlButtonEnabled,
+      let action = eval.controlAction
+    else {
+      return
+    }
+    actions?.failure = nil
+    actions?.changingSessionID = trimmed
+    defer { actions?.changingSessionID = nil }
     do {
       _ = try await model.perform(
         Mutation(
-          release ? .sharingReleaseInput : .sharingInput, target: session.id ?? "",
-          revision: session["revision"]?.integer))
-    } catch { failure = error.localizedDescription }
+          action.releasesInput ? .sharingReleaseInput : .sharingInput,
+          target: trimmed,
+          revision: current["revision"]?.integer))
+      await model.load(sessionsQuery, fresh: true)
+    } catch {
+      actions?.failure = error.localizedDescription
+    }
+  }
+
+  @MainActor
+  public func performSessionDisconnect(sessionID: String) {
+    let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, let closeSession else { return }
+    guard
+      let current = sessions.first(where: {
+        ($0.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+      })
+    else {
+      return
+    }
+    let eval = sessionEvaluation(
+      for: current, changingInputSessionID: injectedInputActions?.changingSessionID)
+    guard !eval.isRetired, eval.showsDisconnectButton, eval.disconnectButtonEnabled else {
+      return
+    }
+    closeSession(current)
   }
   private func approve() async {
     do {
@@ -623,6 +741,22 @@ public struct SharingReview: View {
       && current.desktopFallback == candidate.desktopFallback
       && current.projectID == candidate.projectID
       && current.expiresAt == candidate.expiresAt
+  }
+}
+
+@MainActor
+@Observable
+public final class SharingInputActionController {
+  public fileprivate(set) var changingSessionID: String?
+  public fileprivate(set) var failure: String?
+
+  public init() {}
+
+  public func reset() {
+    failure = nil
+    if changingSessionID == nil {
+      changingSessionID = nil
+    }
   }
 }
 
