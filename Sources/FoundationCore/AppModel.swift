@@ -2583,6 +2583,9 @@ public final class AppModel {
         }
         setResource(ReadQuery(.operation, id: operation.id), response: result)
       }
+      if mutation.kind == .responsibilitySet {
+        try ResponsibilitySettings.validateReceipt(result.data, for: mutation)
+      }
       proposal.state = .accepted
       proposal.result = result.data
       proposal.failure = nil

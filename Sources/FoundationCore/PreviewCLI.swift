@@ -1590,8 +1590,16 @@ public actor PreviewCLI: AgentCLI {
         guard current["project_id"] == object["project_id"],
           current["revision"]?.integer == mutation.revision
         else { throw CLIFailure(code: "conflict", message: "This responsibility has changed.") }
-        for key in ["history", "last_summary", "last_checked_at", "last_outcome", "last_task_id"] {
-          object[key] = current[key]
+        let usesReaders =
+          current["trigger"] == .string("tools") || object["trigger"] == .string("tools")
+        let scopeChanged = ["owner_id", "trigger", "instructions", "tools"].contains {
+          current[$0] != object[$0]
+        }
+        if !usesReaders || !scopeChanged {
+          for key in ["history", "last_summary", "last_checked_at", "last_outcome", "last_task_id"]
+          {
+            object[key] = current[key]
+          }
         }
       }
       object["revision"] = .integer((mutation.revision ?? 0) + 1)

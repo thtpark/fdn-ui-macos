@@ -283,11 +283,10 @@ public struct EntityRecordContent: View {
     if let project = value["project_id"]?.string, !project.isEmpty {
       LabeledContent("Project") { EntityLink(project) }
     }
-    LabeledContent("Trigger", value: responsibilityTriggerLabel(value))
-    if value["trigger"]?.string == "github",
-      let repository = value["repository"]?.string, !repository.isEmpty
-    {
-      LabeledContent("Repository", value: repository)
+    let settings = ResponsibilitySettings(value)
+    LabeledContent("Trigger", value: settings.source?.label ?? "Unknown trigger")
+    if let detail = settings.detail {
+      LabeledContent(detail.label, value: detail.value)
     }
     if let interval = value["interval_minutes"]?.integer {
       LabeledContent("Interval", value: "\(interval) min")
@@ -339,14 +338,6 @@ public struct EntityRecordContent: View {
           }
         }.padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
       }.font(.callout)
-    }
-  }
-
-  private func responsibilityTriggerLabel(_ value: JSONValue) -> String {
-    switch value["trigger"]?.string {
-    case "project": "Project activity"
-    case "github": "GitHub"
-    default: "Schedule"
     }
   }
 
