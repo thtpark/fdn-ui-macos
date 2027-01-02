@@ -5,7 +5,7 @@ import SwiftUI
 struct LocalProviderTerminalRequest: Identifiable, Equatable, Sendable {
   static let geminiKeyButtonTitle = "Configure GEMINI_API_KEY..."
   static let codexLoginHelp =
-    "When prompted, press Return for ChatGPT or choose 2 for an OpenAI API key. Enter a key only at the hidden prompt. This changes the Codex login on the selected computer. API usage is billed separately."
+    "Click the terminal and press Return for ChatGPT. For an OpenAI API key, press 2 then Return, even if the number is hidden. Wait for the hidden key prompt before entering your key. This changes the Codex login on the selected computer. API usage is billed separately."
 
   enum Kind: Equatable, Sendable {
     case installOrUpdate(provider: String)
