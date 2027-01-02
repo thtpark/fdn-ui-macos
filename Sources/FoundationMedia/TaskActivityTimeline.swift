@@ -270,7 +270,10 @@ struct TaskRecordDisclosure: View {
       .object(
         fields.mapValues { redacted($0) }.merging(
           fields.filter {
-            ["private_key", "password", "token", "cookie", "authorization"].contains(
+            [
+              "private_key", "password", "token", "cookie", "authorization", "journal_id",
+              "journal", "retained_reply",
+            ].contains(
               $0.key.lowercased())
           }
           .mapValues { _ in .string("Protected value is not displayed") },

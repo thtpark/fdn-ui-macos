@@ -136,6 +136,26 @@ unchanged verified prior mode; newer/manual intent and independent work/report/
 session fences win. No app installs policies, changes privileges or force-clears
 work. Native deployment and physical/production qualification remain separate.
 
+### Controller stalls and paused tasks
+
+In **Agent diagnostics**, a controller stall means the server observed repeated
+failures without a completed action. Check its attempt count and next action.
+A recent heartbeat or poll can coexist with stalled work. The incident start
+uses server time and the last completed action uses the worker clock. Refresh
+saved observations before acting. If a report is pending, verify delivery of
+that report before repeating any work.
+
+A task can pause for reconciliation while its assignee continues other work.
+Choose **Review runs** on the task and check what the previous attempt changed.
+An inspection in progress, a retry delay and a clarification request require
+different follow-up. Opening these views never retries work or grants approval.
+
+For release, ship the shared FoundationCore and FoundationMedia changes together
+with the Apple clients. Check the existing `agent diagnose` response with both
+an older server and one that reports `controller-stalled`. Older servers retain
+their own reasons. No API or storage migration is required. Pair the rollout
+with the Foundation service and worker changes for automatic stall detection.
+
 ## Model choices
 
 Open **Agents → Model & sign-in → Set provider & model defaults** on the

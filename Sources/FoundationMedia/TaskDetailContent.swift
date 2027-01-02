@@ -38,6 +38,20 @@ public struct TaskDetailContent<ScrollBackground: View>: View {
             TaskReadStatus(state: state)
             if let task = state.value {
               TaskDetailHeading(model: model, task: task, id: id, actionsEnabled: actionsEnabled)
+              if let notice = TaskRetryNotice(task) {
+                VStack(alignment: .leading, spacing: 8) {
+                  Label(notice.title, systemImage: "exclamationmark.triangle")
+                    .font(.headline).foregroundStyle(.orange)
+                  Text(notice.detail)
+                  Button("Review runs", systemImage: "clock.arrow.circlepath") {
+                    if activityFilter == .runs {
+                      proxy.scrollTo("task-activity", anchor: .top)
+                    } else {
+                      activityFilter = .runs
+                    }
+                  }
+                }.accessibilityIdentifier("task-retry-notice")
+              }
               if geometry.size.width >= 700 && !typeSize.isAccessibilitySize {
                 HStack(alignment: .top, spacing: 24) {
                   TaskMainColumn(
