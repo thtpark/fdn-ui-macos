@@ -1312,6 +1312,214 @@ final class NativeRenderTests: XCTestCase {
       singleBluePixels, 10, "Open message should retain macOS link-blue glyph styling.")
   }
 
+  func testParentSupportPanelRetainsCapabilityOutcomeNavigationAndChildHidesSkipVerification()
+    async throws
+  {
+    _ = NSApplication.shared
+    let preview = PreviewCLI(founder: true)
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "SupportPanelRender-\(UUID().uuidString)")
+    let model = AppModel(
+      preview: true, privateStore: PrivateStore(root: root), client: preview)
+    addTeardownBlock {
+      _ = await model.shutdown()
+      try? FileManager.default.removeItem(at: root)
+    }
+
+    await model.connect()
+    let create = EditorRequest(.taskCreate)
+    var ordinaryDraft = EditorDraft(request: create, actorID: PreviewIDs.mira)
+    ordinaryDraft.title = "Ordinary project deliverable"
+    ordinaryDraft.description = "Deliver ordinary project update."
+    ordinaryDraft.criteria = "Verified by independent reviewer."
+    ordinaryDraft.project = PreviewIDs.project
+    ordinaryDraft.assignee = PreviewIDs.atlas
+    let ordinaryProposal = try await model.perform(ordinaryDraft.mutation(for: create))
+    let ordinary = try XCTUnwrap(ordinaryProposal.result)
+    let ordinaryID = try XCTUnwrap(ordinary.id)
+
+    var parentDraft = EditorDraft(request: create, actorID: PreviewIDs.mira)
+    parentDraft.title = "Finish sensor calibration"
+    parentDraft.description = "Coordinate sensor calibration through acceptance."
+    parentDraft.criteria = "Accepted calibration readings."
+    parentDraft.project = PreviewIDs.project
+    parentDraft.priority = TaskPriorityLevel.p1.rawValue
+    parentDraft.completionMode = .finishIt
+    parentDraft.assignee = PreviewIDs.atlas
+    let parentProposal = try await model.perform(parentDraft.mutation(for: create))
+    let createdParent = try XCTUnwrap(parentProposal.result)
+    let parentID = try XCTUnwrap(createdParent.id)
+
+    let capabilityLabel = "Thermal Calibration"
+    let outcomeLabel = "Measure baseline drift"
+    let supportProposal = try await model.perform(
+      TaskOwnership(createdParent).request(
+        capability: capabilityLabel, outcome: outcomeLabel,
+        acceptance: "Report calibrated drift in millimeters"))
+    let requestedParent = try XCTUnwrap(supportProposal.result)
+    let childID = try XCTUnwrap(
+      TaskOwnership(requestedParent).pending.first?["task_id"]?.string)
+    let childRef = try XCTUnwrap(EntityReference(id: childID))
+
+    await model.load(ReadQuery(.project, id: PreviewIDs.project))
+    await model.load(ReadQuery(.task, id: parentID), fresh: true)
+    await model.load(ReadQuery(.discussion, id: parentID))
+    await model.load(ReadQuery(.runs, id: parentID))
+
+    var openedReferences: [EntityReference] = []
+    let frame = NSRect(x: 0, y: 0, width: 1080, height: 1400)
+    let window = labelTestWindow(frame: frame, highResolution: false)
+    let host = NSHostingView(
+      rootView: TaskDetailContent(
+        model: model, id: parentID, activityFilter: .constant(.all), actionsEnabled: true
+      )
+      .entityLinks(model: model) { reference in
+        openedReferences.append(reference)
+        model.openReference(reference)
+      }
+      .background(Color.workspaceCanvas)
+      .environment(\.colorScheme, .light)
+      .environment(\.displayScale, window.backingScaleFactor))
+    window.appearance = NSAppearance(named: .aqua)
+    host.appearance = NSAppearance(named: .aqua)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.frame = frame
+    host.layoutSubtreeIfNeeded()
+    for _ in 0..<40 {
+      if model.referenceRecord(childRef) != nil { break }
+      try await Task.sleep(for: .milliseconds(25))
+      host.layoutSubtreeIfNeeded()
+    }
+    try await Task.sleep(for: .milliseconds(150))
+    host.layoutSubtreeIfNeeded()
+
+    // Confirm entityLinks resolved the loaded child task (whose title equals outcomeLabel), not an unloaded fallback.
+    XCTAssertEqual(model.referenceRecord(childRef)?["title"]?.string, outcomeLabel)
+    XCTAssertEqual(try model.referenceTitle(childRef), outcomeLabel)
+
+    let parentBitmap = try save(host, name: "task-finish-it-parent-support-panel")
+    let observations = try fastRecognizedObservations(in: parentBitmap)
+    let renderedText = observations.map(\.text).joined(separator: " ")
+    XCTAssertTrue(
+      renderedText.contains(capabilityLabel),
+      "Parent support panel must retain capability '\(capabilityLabel)' in: \(renderedText)")
+    XCTAssertTrue(
+      renderedText.contains(outcomeLabel),
+      "Parent support panel must retain requested outcome '\(outcomeLabel)' in: \(renderedText)")
+
+    let capabilityBoxes = observations.filter { $0.text.contains(capabilityLabel) }
+    let outcomeBoxes = observations.filter { $0.text.contains(outcomeLabel) }
+    XCTAssertEqual(
+      capabilityBoxes.count, 1,
+      "Capability label must appear once without replacement: \(observations.map(\.text))")
+    XCTAssertEqual(
+      outcomeBoxes.count, 1,
+      "Requested outcome must appear once without duplication: \(observations.map(\.text))")
+    let capabilityBox = try XCTUnwrap(capabilityBoxes.first?.boundingBox)
+    let outcomeBox = try XCTUnwrap(outcomeBoxes.first?.boundingBox)
+    XCTAssertGreaterThan(
+      capabilityBox.minY, outcomeBox.minY,
+      "Capability heading should render distinctly above the navigable child outcome.")
+    XCTAssertGreaterThan(
+      countLinkBluePixels(in: parentBitmap, visionBox: outcomeBox), 10,
+      "Navigable child outcome should keep macOS link-blue styling with entityLinks."
+    )
+
+    func accessibilityObjects(in root: Any) -> [NSObject] {
+      var result: [NSObject] = []
+      let children: [Any]
+      if let view = root as? NSView {
+        children = (view.accessibilityChildren() ?? []) + view.subviews
+      } else if let obj = root as? NSObject {
+        children =
+          (obj.responds(to: #selector(NSAccessibilityProtocol.accessibilityChildren))
+            ? (obj as? any NSAccessibilityProtocol)?.accessibilityChildren() : nil) ?? []
+      } else {
+        children = []
+      }
+      for child in children {
+        if let obj = child as? NSObject {
+          result.append(obj)
+        }
+        result.append(contentsOf: accessibilityObjects(in: child))
+      }
+      return result
+    }
+
+    window.makeKeyAndOrderFront(nil)
+    defer { window.orderOut(nil) }
+    let hostPoint = NSPoint(
+      x: outcomeBox.midX * host.bounds.width,
+      y: (host.isFlipped ? (1.0 - outcomeBox.midY) : outcomeBox.midY) * host.bounds.height)
+    let windowPoint = host.convert(hostPoint, to: nil)
+    let superPoint = host.superview?.convert(windowPoint, from: nil) ?? hostPoint
+    let hitView = host.hitTest(superPoint) ?? host
+    if let button = hitView as? NSButton {
+      button.performClick(nil)
+    } else if let down = NSEvent.mouseEvent(
+      with: .leftMouseDown, location: windowPoint, modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+      context: nil, eventNumber: 1, clickCount: 1, pressure: 1.0),
+      let up = NSEvent.mouseEvent(
+        with: .leftMouseUp, location: windowPoint, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime + 0.02,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1,
+        pressure: 0.0)
+    {
+      hitView.mouseDown(with: down)
+      hitView.mouseUp(with: up)
+    }
+    for _ in 0..<25 where openedReferences.isEmpty {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    XCTAssertEqual(openedReferences, [childRef])
+    XCTAssertEqual(model.section, .tasks)
+    XCTAssertEqual(model.selectedTaskID, childID)
+
+    // Verify shared UI verification controls: eligible ordinary task offers Skip verification; support child hides it.
+    await model.load(ReadQuery(.task, id: ordinaryID), fresh: true)
+    await model.load(ReadQuery(.discussion, id: ordinaryID))
+    await model.load(ReadQuery(.runs, id: ordinaryID))
+    let ordinaryRendered = try await renderFastText(
+      TaskDetailContent(
+        model: model, id: ordinaryID, activityFilter: .constant(.all), actionsEnabled: true
+      )
+      .entityLinks(model: model) { model.openReference($0) },
+      name: "task-ordinary-skip-verification-visible", width: 1080, height: 1200)
+    XCTAssertTrue(
+      ordinaryRendered.contains("Skip verification"),
+      "Eligible ordinary task should retain Skip verification control: \(ordinaryRendered)")
+
+    await model.load(ReadQuery(.task, id: childID), fresh: true)
+    await model.load(ReadQuery(.discussion, id: childID))
+    await model.load(ReadQuery(.runs, id: childID))
+    let childHost = NSHostingView(
+      rootView: TaskDetailContent(
+        model: model, id: childID, activityFilter: .constant(.all), actionsEnabled: true
+      )
+      .entityLinks(model: model) { model.openReference($0) }
+      .background(Color.workspaceCanvas)
+      .environment(\.colorScheme, .light)
+      .environment(\.displayScale, window.backingScaleFactor))
+    window.contentView = childHost
+    childHost.frame = frame
+    childHost.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(150))
+    childHost.layoutSubtreeIfNeeded()
+    let childRendered = try nativeLabelText(in: childHost)
+    XCTAssertFalse(
+      childRendered.contains("Skip verification"),
+      "Support child must not render Skip verification control: \(childRendered)")
+    XCTAssertTrue(childRendered.contains("Verification"), childRendered)
+    XCTAssertTrue(childRendered.contains("Required"), childRendered)
+    let hasSkipIdentifier = accessibilityObjects(in: childHost).contains { obj in
+      (obj as? any NSAccessibilityProtocol)?.accessibilityIdentifier() == "task-skip-verification"
+    }
+    XCTAssertFalse(
+      hasSkipIdentifier, "Support child must not expose task-skip-verification toggle.")
+  }
+
   private struct RecognizedBox {
     let text: String
     let boundingBox: CGRect

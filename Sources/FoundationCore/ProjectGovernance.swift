@@ -67,7 +67,8 @@ public enum TaskVerificationPolicy {
     guard let project = task["project_id"]?.string, !project.isEmpty,
       !["project_adhoc", "project_foundation"].contains(project)
     else { return false }
-    return (task["source"] ?? .null) == .null && (task["result_source"] ?? .null) == .null
+    return (task["support_for"] ?? .null) == .null
+      && (task["source"] ?? .null) == .null && (task["result_source"] ?? .null) == .null
       && (task["build_id"]?.string ?? "").isEmpty
       && (task["policy"]?["required_actors"]?.array ?? []).isEmpty
   }

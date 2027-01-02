@@ -1081,11 +1081,13 @@ public struct Mutation: Codable, Hashable, Sendable {
         [
           "edit", "recurrence", "recurrence-reconcile", "assign", "provider", "workspace", "status",
           "approve", "verify", "verification-policy", "stop",
-          "withdraw", "archive",
+          "withdraw", "archive", "completion-mode", "request-support", "dismiss-support",
+          "inherit-priority",
         ].contains(change)
       else {
         throw CLIFailure.invalid("Unsupported task action.")
       }
+      try TaskOwnership.validateChange(change, mutation: self)
       if change == "verification-policy" {
         guard EntityReference(id: target)?.kind == .task, (revision ?? 0) > 0,
           body.object?.count == 3, body["skip_verification"]?.boolean != nil

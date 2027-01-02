@@ -78,6 +78,12 @@ public enum FounderChatPrompt {
         "\n8. {\"type\":\"shell\",\"command\":\"non-interactive shell command (e.g. git ls-remote ..., gh api ..., curl -s ..., ls, rg ...)\",\"directory\":\"optional /abs/path or ~/...\"}"
     }
     lines.append(schema)
+    lines.append(
+      """
+      For “finish it”, use the current revision and taskChange with kind "completion-mode", completion_mode "finish-it", agent_id set to the requested owner (or current assignee), and reason. Ask if ownership is ambiguous. For taskCreate set completion_mode and coordination.owner_id. Use "collaborative" for normal handoffs or "review-only" for an assessment without tools. Preserve priority, project roles, and approvals. Mode changes require renewed readiness.
+      For a capability gap, keep the owner and use taskChange kind "request-support" with reason and support_request containing capability, outcome, acceptance_criteria. Read support_requests to report progress, evidence and escalations. Project delegates schedule help. Only change project support_routes on explicit instruction. If an older runtime rejects a change, explain the upgrade requirement. Never substitute a plain reassignment.
+      """
+    )
 
     let resolvedProvider = providerID ?? conversation.provider
     let resolvedModel = model ?? conversation.model

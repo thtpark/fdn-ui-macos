@@ -24,6 +24,36 @@ final class ProjectGovernanceTests: XCTestCase {
     return model
   }
 
+  func testOwnerCanRequestSupportWithoutChangingProjectPolicy() async throws {
+    let model = try await model(founder: false)
+    defer { model.disconnect() }
+    let actor = try XCTUnwrap(model.actor)
+    let binding = try XCTUnwrap(model.binding)
+    let project = try XCTUnwrap(model.projects.first { $0.id == PreviewIDs.project })
+    let task: JSONValue = .object([
+      "id": .string(PreviewIDs.task), "project_id": .string(PreviewIDs.project),
+      "revision": .integer(3), "status": .string("todo"), "assignee_id": .string(actor.id),
+      "coordination": .object(["owner_id": .string(actor.id)]),
+      "completion_mode": .string("finish-it"),
+    ])
+    let state = TaskOwnership(task)
+    let request = try state.request(
+      capability: "Review", outcome: "Measure results", acceptance: "Supply evidence")
+    XCTAssertNoThrow(
+      try HumanWritePolicy.check(
+        request, actor: actor, binding: binding, basis: task, project: project))
+    let mode = try state.changeMode(.collaborative, owner: "")
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        mode, actor: actor, binding: binding, basis: task, project: project))
+    let routes = try SupportRoutes.change(
+      project: project, replacing: nil, capability: "Review", agents: [PreviewIDs.atlas],
+      automatic: true)
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        routes, actor: actor, binding: binding, basis: project, project: project))
+  }
+
   func testGrantAndRemoveUseExactProjectAndAgent() async throws {
     let model = try await model()
     defer { model.disconnect() }
@@ -229,11 +259,13 @@ final class ProjectGovernanceTests: XCTestCase {
     for (key, value) in [
       ("project_id", JSONValue.string("project_foundation")),
       ("project_id", .string("project_adhoc")),
+      ("support_for", .object(["task_id": .string(PreviewIDs.projectBrief)])),
       ("source", .object([:])), ("result_source", .object([:])), ("build_id", .string("build")),
       ("policy", .object(["required_actors": .array([.string(PreviewIDs.atlas)])])),
     ] {
       var task = template
       task[key] = value
+      XCTAssertFalse(TaskVerificationPolicy.canSkip(.object(task)))
       XCTAssertFalse(TaskVerificationPolicy.skips(.object(task)))
       XCTAssertFalse(TaskVerificationPolicy.editable(.object(task)))
     }
@@ -255,5 +287,72 @@ final class ProjectGovernanceTests: XCTestCase {
           "reason": .string("Bypass policy"),
         ]), revision: 3
       ).validate())
+  }
+
+  func testSupportTasksRequireVerificationWhileOrdinaryTasksStayConfigurable() async throws {
+    let preview = PreviewCLI()
+    let model = try await model()
+    defer { model.disconnect() }
+
+    let create = EditorRequest(.taskCreate)
+    var ordinaryDraft = EditorDraft(request: create, actorID: PreviewIDs.mira)
+    ordinaryDraft.title = "Ordinary configurable task"
+    ordinaryDraft.project = PreviewIDs.project
+    let ordinaryProposal = try await model.perform(ordinaryDraft.mutation(for: create))
+    let ordinary = try XCTUnwrap(ordinaryProposal.result)
+    XCTAssertTrue(TaskVerificationPolicy.canSkip(ordinary))
+    XCTAssertTrue(TaskVerificationPolicy.editable(ordinary))
+    let ordinarySkip = try TaskVerificationPolicy.mutation(task: ordinary, skip: true)
+    let toggledProposal = try await model.perform(ordinarySkip)
+    let toggledOrdinary = try XCTUnwrap(toggledProposal.result)
+    XCTAssertTrue(TaskVerificationPolicy.skips(toggledOrdinary))
+
+    var parentDraft = EditorDraft(request: create, actorID: PreviewIDs.mira)
+    parentDraft.title = "Parent finish-it task"
+    parentDraft.description = "Deliver validated readings."
+    parentDraft.criteria = "All support evidence accepted."
+    parentDraft.project = PreviewIDs.project
+    parentDraft.completionMode = .finishIt
+    parentDraft.assignee = PreviewIDs.atlas
+    let parent = try await preview.mutate(
+      parentDraft.mutation(for: create), operationID: "gov.parent"
+    ).data
+    let requested = try await preview.mutate(
+      TaskOwnership(parent).request(
+        capability: "Calibration", outcome: "Measure drift", acceptance: "Report drift"),
+      operationID: "gov.support"
+    ).data
+    let childID = try XCTUnwrap(TaskOwnership(requested).pending.first?["task_id"]?.string)
+    let child = try await preview.query(ReadQuery(.task, id: childID)).data
+    XCTAssertFalse(TaskVerificationPolicy.canSkip(child))
+    XCTAssertFalse(TaskVerificationPolicy.skips(child))
+    XCTAssertFalse(TaskVerificationPolicy.editable(child))
+    XCTAssertThrowsError(try TaskVerificationPolicy.mutation(task: child, skip: true))
+    XCTAssertThrowsError(try TaskVerificationPolicy.mutation(task: child, skip: false))
+
+    let actor = try XCTUnwrap(model.actor)
+    let binding = try XCTUnwrap(model.binding)
+    let project = try await preview.query(ReadQuery(.project, id: PreviewIDs.project)).data
+    for skip in [true, false] {
+      let directPolicy = Mutation(
+        .taskChange, target: childID,
+        body: .object([
+          "kind": .string("verification-policy"), "skip_verification": .bool(skip),
+          "reason": .string("Attempt support verification change"),
+        ]),
+        revision: child["revision"]?.integer)
+      XCTAssertThrowsError(
+        try HumanWritePolicy.check(
+          directPolicy, actor: actor, binding: binding, basis: child, project: project))
+      do {
+        _ = try await preview.mutate(directPolicy, operationID: "gov.reject.\(skip)")
+        XCTFail("PreviewCLI must reject verification-policy mutations on support tasks.")
+      } catch let failure as CLIFailure {
+        XCTAssertEqual(failure.code, "permission-denied")
+      }
+    }
+    let afterReject = try await preview.query(ReadQuery(.task, id: childID)).data
+    XCTAssertEqual(afterReject["revision"], child["revision"])
+    XCTAssertEqual(afterReject["skip_verification"], .bool(false))
   }
 }

@@ -164,6 +164,39 @@ automation. Publication/deployment and authenticated paid inference are separate
 
 ## Task workspace
 
+### Completion and assistance
+
+Use **Completion** when creating a project task, or open **Finish it** in the
+task detail. **Collaborative** keeps normal handoffs. **Finish it** assigns
+one owner through acceptance. **Review only** asks for an assessment without
+tools. The Founder or a project delegate can change the mode on an eligible
+idle task. A mode change requires fresh readiness approval. It preserves
+priority and verification requirements. Finish or resolve active work,
+support, review and recovery holds before changing mode.
+
+Use **Request support** to describe the missing capability, outcome and
+acceptance criteria. The owner stays on the parent. Open each linked task
+to see assignment, scheduling, escalation or evidence. Only accepted help
+satisfies that request. Delegates can dismiss an escalated inactive request
+with a reason. This can cancel outstanding work and never records acceptance.
+
+In **Projects → Support routes**, choose qualified agents for a capability.
+Enable automatic scheduling to let Foundation compare availability and
+workload, with selection order breaking ties. Otherwise the delegate chooses.
+A support task follows parent priority until a separate priority edit.
+**Follow parent priority** removes the override. Repeated handoffs and rework
+surface a suggestion to consider one owner.
+
+New modes and routing require compatible Foundation, CLI and worker versions.
+For development, build the CLI from the sibling Foundation checkout with
+the completion and support contract. Select that executable in connection
+settings. The published source lock still names the previous release.
+Tasks without a mode remain collaborative. Saved drafts preserve explicit
+choices. The assistant proposes revision-bound changes, retaining confirmation
+for approval resets, routing policy changes and dismissals.
+
+### Views and filters
+
 Each Board lane opens a List with the same status. Draft and Paused have
 their own counts, separate from Backlog and In Progress. Cancelled and
 Won’t Do also appear separately when populated.
