@@ -257,6 +257,13 @@ final class SharingViewerController {
     if wasObservedInSharingSessions != resolved.wasObservedInSharingSessions {
       wasObservedInSharingSessions = resolved.wasObservedInSharingSessions
     }
+    if resolved.boundSessionID != nil && !resolved.vanishedFromSharingSessions,
+      failure == "Verifying sharing session state before requesting input control."
+        || failure
+          == "Session is no longer listed as active; verifying current session state before allowing input control."
+    {
+      failure = nil
+    }
     return resolved
   }
 }
@@ -634,7 +641,9 @@ struct SharingViewer: View {
     let initiallyAllowed =
       release ? initialState.canCancelOrRelease : initialState.canRequestControl
     guard initiallyAllowed else {
-      controller.failure = initialState.explanation
+      if initialState.blockReason != .selectionLoading {
+        controller.failure = initialState.explanation
+      }
       return
     }
 

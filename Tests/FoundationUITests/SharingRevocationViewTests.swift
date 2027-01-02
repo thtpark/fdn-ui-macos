@@ -1286,6 +1286,8 @@ final class SharingRevocationViewTests: XCTestCase {
     XCTAssertTrue(startupOCR.localizedCaseInsensitiveContains("View only"), startupOCR)
     XCTAssertTrue(startupOCR.localizedCaseInsensitiveContains("Request control"), startupOCR)
     XCTAssertFalse(startupOCR.localizedCaseInsensitiveContains("Closed"), startupOCR)
+    XCTAssertFalse(startupOCR.localizedCaseInsensitiveContains("Verifying"), startupOCR)
+    XCTAssertNil(controller2.failure)
 
     XCTAssertEqual(viewer2.presentation.boundSessionID, "session_founder_vnc_op_b")
     XCTAssertFalse(viewer2.presentation.isRetired)
