@@ -38,6 +38,20 @@ public struct TaskDetailContent<ScrollBackground: View>: View {
             TaskReadStatus(state: state)
             if let task = state.value {
               TaskDetailHeading(model: model, task: task, id: id, actionsEnabled: actionsEnabled)
+              if task["status"]?.string == "paused", let wait = task["waiting"], wait != .null,
+                (task["archived_at"]?.integer ?? 0) == 0, task["archived"]?.boolean != true
+              {
+                if wait["kind"]?.string == "clarification" {
+                  TaskClarificationPanel(model: model, task: task, actionsEnabled: actionsEnabled)
+                    .id(task)
+                } else {
+                  Label(
+                    wait["reason"]?.string ?? "The agent must clear this hold before work resumes.",
+                    systemImage: "pause.circle"
+                  )
+                  .foregroundStyle(.secondary).textSelection(.enabled)
+                }
+              }
               if geometry.size.width >= 700 && !typeSize.isAccessibilitySize {
                 HStack(alignment: .top, spacing: 24) {
                   TaskMainColumn(
@@ -146,7 +160,7 @@ private struct TaskOptionsMenu: View {
       Divider()
       action(
         "Change status…", .taskStatus,
-        allowed: !EditorDraft.ordinaryStatuses(from: task["status"]?.string ?? "").isEmpty)
+        allowed: !TaskStatusChange.availableStatuses(for: task).isEmpty)
       action(
         "Approve specification…", .taskApprove, allowed: model.canDecide(task, verification: false))
       if task["status"]?.string == "completed" {
@@ -264,7 +278,8 @@ private struct TaskMetadataInspector: View {
         title: "Workspace",
         value: workspaceRef.isEmpty ? "Managed by assignee" : workspaceRef)
       if let waiting = task["waiting"], waiting != .null {
-        TaskMetadataField(title: "Waiting", value: waiting["kind"]?.string ?? "Blocked")
+        TaskMetadataField(
+          title: "Waiting", value: waiting["kind"]?.string?.capitalized ?? "Blocked")
       }
       if let parent = task["parent_id"]?.string, !parent.isEmpty {
         TaskMetadataField(title: "Parent", value: parent, referenceID: parent)

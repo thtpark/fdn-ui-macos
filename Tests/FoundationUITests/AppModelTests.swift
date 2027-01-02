@@ -86,7 +86,8 @@ final class AppModelTests: XCTestCase {
     XCTAssertTrue(app.proposals.isEmpty)
     XCTAssertNil(app.resource(ReadQuery(.provider)).value)
     XCTAssertNil(app.resource(ReadQuery(.inventoryRefresh)).value)
-    XCTAssertEqual(app.resource(ReadQuery(.tasks, assignee: PreviewIDs.mira)).items.count, 3)
+    // Ember owns the paused checklist and has asked Mira for clarification.
+    XCTAssertEqual(app.resource(ReadQuery(.tasks, assignee: PreviewIDs.mira)).items.count, 2)
     XCTAssertNil(app.resource(ReadQuery(.tasks, assignee: PreviewIDs.mira)).nextCursor)
     await app.shutdown()
   }

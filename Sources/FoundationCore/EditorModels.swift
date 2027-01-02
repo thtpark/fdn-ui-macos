@@ -99,10 +99,16 @@ public struct EditorRequest: Identifiable, Codable, Sendable {
   public let kind: EditorKind
   public let target: String
   public var basis: JSONValue?
+  public private(set) var clarification: TaskClarification.Context?
   public init(_ kind: EditorKind, target: String = "", basis: JSONValue? = nil) {
     self.kind = kind
     self.target = target
     self.basis = basis
+  }
+  public static func clarificationAnswer(task: JSONValue, question: JSONValue) -> Self {
+    var reply = Self(.comment, target: task.id ?? "", basis: question)
+    reply.clarification = TaskClarification.Context(task: task)
+    return reply
   }
   public var reviewedRevision: Int64? {
     if kind == .signInRequest { return nil }
@@ -115,7 +121,10 @@ public struct EditorRequest: Identifiable, Codable, Sendable {
     }
     return basis?["revision"]?.integer
   }
-  public var draftKey: String { kind.rawValue + ":" + target + ":" + (basis?.id ?? "") }
+  public var draftKey: String {
+    let action = clarification == nil ? kind.rawValue : "clarificationAnswer"
+    return action + ":" + target + ":" + (basis?.id ?? "")
+  }
 }
 
 public struct EditorDraft: Codable, Hashable, Sendable {
@@ -247,7 +256,11 @@ public struct EditorDraft: Codable, Hashable, Sendable {
       recipient = MessageConversation.otherParty(basis, actorID: actorID) ?? ""
     case .mode: choice = basis?["mode"]?.string == "manual" ? "ai" : "manual"
     case .taskStatus:
-      choice = Self.ordinaryStatuses(from: basis?["status"]?.string ?? "").first ?? ""
+      if let basis, let first = Self.ordinaryStatuses(from: basis["status"]?.string ?? "").first,
+        TaskStatusChange.availableStatuses(for: basis).contains(first)
+      {
+        choice = first
+      }
     case .taskVerify: choice = "accept"
     case .messageReceipt, .mention: choice = "handled"
     case .requestReport: choice = "deferred"
@@ -491,7 +504,13 @@ public struct EditorDraft: Codable, Hashable, Sendable {
         try text(body, "Workspace reference", maximum: 128)
         fields["workspace_ref"] = .string(body)
       }
-      if request.kind == .taskStatus { fields["status"] = .string(choice) }
+      if request.kind == .taskStatus {
+        try text(reason, "Change reason", maximum: 8192)
+        guard let task = request.basis,
+          TaskStatusChange.availableStatuses(for: task).contains(choice)
+        else { throw CLIFailure.invalid("Choose an available status for this task.") }
+        fields["status"] = .string(choice)
+      }
       if [.taskApprove, .taskVerify].contains(request.kind) {
         fields["spec_generation"] = request.basis?["spec_generation"]
       }
@@ -502,7 +521,9 @@ public struct EditorDraft: Codable, Hashable, Sendable {
       result = Mutation(
         .taskChange, target: request.target, body: .object(fields), revision: revision)
     case .comment, .commentEdit, .worklog:
-      try text(body, "Discussion body", maximum: 65_536, required: (attachmentIDs ?? []).isEmpty)
+      try text(
+        body, "Discussion body", maximum: 65_536,
+        required: request.clarification != nil || (attachmentIDs ?? []).isEmpty)
       var fields: [String: JSONValue] = [
         "body": .string(body),
         "attachment_ids": .array((attachmentIDs ?? []).map(JSONValue.string)),
