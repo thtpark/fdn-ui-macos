@@ -371,4 +371,273 @@ final class SharingTests: XCTestCase {
       "Closed sharing viewer proposal should settle automatically on reopen")
     await model.shutdown()
   }
+
+  func testSharingSessionPolicyGatesDelegatesExecutionNonInputStaleAndRetiredSessions() throws {
+    let founderID = "agent_founder"
+    let delegateID = "agent_delegate"
+    let workerID = "agent_worker"
+    let now: Int64 = 1_800_000_000
+
+    let agents: [JSONValue] = [
+      .object([
+        "id": .string(founderID), "name": .string("Founder"), "founder": .bool(true),
+        "active": .bool(true),
+      ]),
+      .object([
+        "id": .string(delegateID), "name": .string("Agent1"), "founder": .bool(false),
+        "active": .bool(true),
+      ]),
+      .object([
+        "id": .string(workerID), "name": .string("MacWorker"), "founder": .bool(false),
+        "active": .bool(true),
+      ]),
+    ]
+    let screens: [JSONValue] = [
+      .object([
+        "id": .string("display-main"), "name": .string("Built-in Display"),
+        "scope": .string("screen"), "width": .integer(1470), "height": .integer(956),
+      ])
+    ]
+    let terminals: [JSONValue] = [
+      .object([
+        "id": .string("execution"), "name": .string("Execution mirror"),
+        "generation": .string("gen_exec"), "kind": .string("execution"),
+        "can_input": .bool(false), "protected": .bool(false),
+      ]),
+      .object([
+        "id": .string("readonly-shell"), "name": .string("Audit log shell"),
+        "generation": .string("gen_ro"), "kind": .string("shell"),
+        "can_input": .bool(false), "protected": .bool(false),
+      ]),
+      .object([
+        "id": .string("shell"), "name": .string("Managed shell"),
+        "generation": .string("gen_shell"), "kind": .string("shell"),
+        "can_input": .bool(true), "protected": .bool(false),
+      ]),
+    ]
+
+    func makeSelection(
+      terminalID: String, screenID: String = "display-main", selectionRevision: Int64 = 1
+    ) -> JSONValue {
+      .object([
+        "agent_id": .string(workerID),
+        "terminals": .array(terminals),
+        "terminal_id": .string(terminalID),
+        "screen_id": .string(screenID),
+        "selection_revision": .integer(selectionRevision),
+        "revision": .integer(selectionRevision),
+        "server_observed_at": .integer(now),
+      ])
+    }
+
+    // 1. Execution output mirror disables Request control with clear explanation.
+    let founderExecSession: JSONValue = .object([
+      "id": .string("session_exec"), "purpose": .string("sharing"),
+      "requester_id": .string(founderID), "target_id": .string(workerID),
+      "mode": .string("tmux"), "terminal_id": .string("execution"),
+      "selection_revision": .integer(1), "state": .string("active"),
+      "open_requested": .bool(true), "expires_at": .integer(0), "revision": .integer(1),
+    ])
+    let execEval = SharingSessionPolicy.evaluate(
+      session: founderExecSession,
+      sharingSelection: makeSelection(terminalID: "execution"),
+      targetScreens: screens, agents: agents,
+      actorID: founderID, actorIsFounder: true, sharingAvailable: true, hasCloseHandler: true)
+    XCTAssertEqual(execEval.statusLabel, "View only")
+    XCTAssertEqual(execEval.controlAction, .requestControl)
+    XCTAssertTrue(execEval.showsControlButton)
+    XCTAssertFalse(execEval.controlButtonEnabled)
+    XCTAssertFalse(execEval.canRequestControl)
+    XCTAssertEqual(execEval.blockReason, .executionOutput)
+    XCTAssertTrue(
+      execEval.explanation?.localizedCaseInsensitiveContains("execution output") == true)
+    XCTAssertTrue(execEval.showsDisconnectButton)
+    XCTAssertTrue(execEval.disconnectButtonEnabled)
+
+    // 2. Non-input shell terminal disables Request control with clear explanation.
+    let nonInputSession: JSONValue = .object([
+      "id": .string("session_ro"), "purpose": .string("sharing"),
+      "requester_id": .string(founderID), "target_id": .string(workerID),
+      "mode": .string("tmux"), "terminal_id": .string("readonly-shell"),
+      "selection_revision": .integer(2), "state": .string("active"),
+      "open_requested": .bool(true), "expires_at": .integer(0), "revision": .integer(2),
+    ])
+    let nonInputEval = SharingSessionPolicy.evaluate(
+      session: nonInputSession,
+      sharingSelection: makeSelection(terminalID: "readonly-shell", selectionRevision: 2),
+      targetScreens: screens, agents: agents,
+      actorID: founderID, actorIsFounder: true, sharingAvailable: true, hasCloseHandler: true)
+    XCTAssertFalse(nonInputEval.controlButtonEnabled)
+    XCTAssertEqual(nonInputEval.blockReason, .nonInputTerminal)
+    XCTAssertTrue(
+      nonInputEval.explanation?.localizedCaseInsensitiveContains("does not accept input") == true)
+
+    // 3. Delegate session omits Request control and Disconnect even when Managed shell is selected.
+    let delegateSession: JSONValue = .object([
+      "id": .string("session_delegate"), "purpose": .string("sharing"),
+      "requester_id": .string(delegateID), "target_id": .string(workerID),
+      "grant_id": .string("grant_delegate_1"), "mode": .string("tmux"),
+      "terminal_id": .string("shell"), "selection_revision": .integer(3),
+      "state": .string("active"), "open_requested": .bool(true),
+      "expires_at": .integer(now + 3600), "server_observed_at": .integer(now),
+      "revision": .integer(1),
+    ])
+    let delegateEval = SharingSessionPolicy.evaluate(
+      session: delegateSession,
+      sharingSelection: makeSelection(terminalID: "shell", selectionRevision: 3),
+      targetScreens: screens, agents: agents,
+      actorID: founderID, actorIsFounder: true, sharingAvailable: true, hasCloseHandler: true)
+    XCTAssertTrue(delegateEval.isDelegateSession)
+    XCTAssertEqual(delegateEval.statusLabel, "View only")
+    XCTAssertFalse(delegateEval.showsControlButton)
+    XCTAssertFalse(delegateEval.controlButtonEnabled)
+    XCTAssertFalse(delegateEval.showsDisconnectButton)
+    XCTAssertEqual(delegateEval.blockReason, .delegateSession)
+    XCTAssertTrue(
+      delegateEval.explanation?.localizedCaseInsensitiveContains("delegated viewing") == true)
+
+    // HumanWritePolicy also blocks Founder from requesting input on a delegate session basis.
+    XCTAssertThrowsError(
+      try HumanWritePolicy.check(
+        Mutation(.sharingInput, target: "session_delegate", revision: 1),
+        actor: actor(founder: true, mode: "ai"),
+        binding: binding(),
+        basis: delegateSession))
+
+    // 4. Stale selection (mismatched selection_revision, mismatched terminal_id, or removed terminal/screen).
+    let staleSession: JSONValue = .object([
+      "id": .string("session_stale"), "purpose": .string("sharing"),
+      "requester_id": .string(founderID), "target_id": .string(workerID),
+      "mode": .string("tmux"), "terminal_id": .string("execution"),
+      "selection_revision": .integer(1), "state": .string("active"),
+      "open_requested": .bool(true), "expires_at": .integer(0), "revision": .integer(1),
+    ])
+    let staleEval = SharingSessionPolicy.evaluate(
+      session: staleSession,
+      sharingSelection: makeSelection(terminalID: "shell", selectionRevision: 3),
+      targetScreens: screens, agents: agents,
+      actorID: founderID, actorIsFounder: true, sharingAvailable: true)
+    XCTAssertFalse(staleEval.controlButtonEnabled)
+    XCTAssertEqual(staleEval.blockReason, .staleSelection)
+    XCTAssertNotNil(staleEval.explanation)
+
+    let removedScreenEval = SharingSessionPolicy.evaluate(
+      session: .object([
+        "id": .string("session_vnc_stale"), "purpose": .string("sharing"),
+        "requester_id": .string(founderID), "target_id": .string(workerID),
+        "mode": .string("vnc"), "screen_id": .string("missing-display"),
+        "selection_revision": .integer(4), "state": .string("active"),
+        "open_requested": .bool(true), "expires_at": .integer(0), "revision": .integer(1),
+      ]),
+      sharingSelection: makeSelection(
+        terminalID: "shell", screenID: "missing-display", selectionRevision: 4),
+      targetScreens: screens, agents: agents,
+      actorID: founderID, actorIsFounder: true, sharingAvailable: true)
+    XCTAssertFalse(removedScreenEval.controlButtonEnabled)
+    XCTAssertEqual(removedScreenEval.blockReason, .unavailableScreen)
+
+    // 5. Eligible managed shell and eligible screen support request -> pending -> granted -> release.
+    let shellSession: JSONValue = .object([
+      "id": .string("session_shell"), "purpose": .string("sharing"),
+      "requester_id": .string(founderID), "target_id": .string(workerID),
+      "mode": .string("tmux"), "terminal_id": .string("shell"),
+      "selection_revision": .integer(3), "state": .string("active"),
+      "open_requested": .bool(true), "expires_at": .integer(0), "revision": .integer(2),
+    ])
+    let eligibleShell = SharingSessionPolicy.evaluate(
+      session: shellSession,
+      sharingSelection: makeSelection(terminalID: "shell", selectionRevision: 3),
+      targetScreens: screens, agents: agents,
+      actorID: founderID, actorIsFounder: true, sharingAvailable: true, hasCloseHandler: true)
+    XCTAssertTrue(eligibleShell.canRequestControl)
+    XCTAssertEqual(eligibleShell.controlAction, .requestControl)
+    XCTAssertNil(eligibleShell.explanation)
+
+    let eligibleScreen = SharingSessionPolicy.evaluate(
+      session: .object([
+        "id": .string("session_screen"), "purpose": .string("sharing"),
+        "requester_id": .string(founderID), "target_id": .string(workerID),
+        "mode": .string("vnc"), "screen_id": .string("display-main"),
+        "selection_revision": .integer(3), "state": .string("active"),
+        "open_requested": .bool(true), "expires_at": .integer(0), "revision": .integer(2),
+      ]),
+      sharingSelection: makeSelection(terminalID: "execution", selectionRevision: 3),
+      targetScreens: screens, agents: agents,
+      actorID: founderID, actorIsFounder: true, sharingAvailable: true, hasCloseHandler: true)
+    XCTAssertTrue(eligibleScreen.canRequestControl)
+    XCTAssertEqual(eligibleScreen.controlAction, .requestControl)
+    XCTAssertNil(eligibleScreen.explanation)
+
+    // 6. All server-reported retired states show actual state, omit control/cancel/release/disconnect,
+    //    ignore stale input_granted/input_requested_by, and fail closed in HumanWritePolicy.
+    for (rawState, expectedLabel) in [
+      ("closed", "Closed"),
+      ("revoked", "Revoked"),
+      ("expired", "Expired"),
+      ("denied", "Denied"),
+      ("failed", "Failed"),
+    ] {
+      let retiredSession: JSONValue = .object([
+        "id": .string("session_\(rawState)"), "purpose": .string("sharing"),
+        "requester_id": .string(founderID), "target_id": .string(workerID),
+        "mode": .string("tmux"), "terminal_id": .string("shell"),
+        "selection_revision": .integer(3), "state": .string(rawState),
+        "input_requested_by": .string(founderID), "input_granted": .bool(true),
+        "expires_at": .integer(0), "revision": .integer(5),
+      ])
+      let eval = SharingSessionPolicy.evaluate(
+        session: retiredSession,
+        sharingSelection: makeSelection(terminalID: "shell", selectionRevision: 3),
+        targetScreens: screens, agents: agents,
+        actorID: founderID, actorIsFounder: true, sharingAvailable: true, hasCloseHandler: true)
+      XCTAssertTrue(eval.isRetired, rawState)
+      XCTAssertFalse(eval.isLiveSharing, rawState)
+      XCTAssertEqual(eval.statusLabel, expectedLabel, rawState)
+      XCTAssertFalse(eval.inputGranted, rawState)
+      XCTAssertFalse(eval.inputRequested, rawState)
+      XCTAssertNil(eval.controlAction, rawState)
+      XCTAssertFalse(eval.showsControlButton, rawState)
+      XCTAssertFalse(eval.controlButtonEnabled, rawState)
+      XCTAssertFalse(eval.showsDisconnectButton, rawState)
+      XCTAssertFalse(eval.disconnectButtonEnabled, rawState)
+      XCTAssertEqual(eval.recordedResourceID, "shell", rawState)
+      XCTAssertNotNil(eval.explanation, rawState)
+
+      for blockedMutation in [
+        Mutation(.sharingInput, target: "session_\(rawState)", revision: 5),
+        Mutation(.sharingReleaseInput, target: "session_\(rawState)", revision: 5),
+        Mutation(
+          .sessionClose, target: "session_\(rawState)",
+          body: .object(["action": .string("close")]), revision: 5),
+      ] {
+        XCTAssertThrowsError(
+          try HumanWritePolicy.check(
+            blockedMutation,
+            actor: actor(founder: true, mode: "manual"),
+            binding: binding(),
+            basis: retiredSession),
+          "Expected WritePolicy conflict for \(blockedMutation.kind) on \(rawState) session")
+      }
+    }
+
+    // Server-observed timed expiry also retires an active bounded delegate session deterministically.
+    let timedExpiredSession: JSONValue = .object([
+      "id": .string("session_timed_expired"), "purpose": .string("sharing"),
+      "requester_id": .string(delegateID), "target_id": .string(workerID),
+      "grant_id": .string("grant_delegate_1"), "mode": .string("tmux"),
+      "terminal_id": .string("shell"), "selection_revision": .integer(3),
+      "state": .string("active"), "expires_at": .integer(now - 5),
+      "server_observed_at": .integer(now), "revision": .integer(2),
+    ])
+    let timedEval = SharingSessionPolicy.evaluate(
+      session: timedExpiredSession,
+      sharingSelection: makeSelection(terminalID: "shell", selectionRevision: 3),
+      targetScreens: screens, agents: agents,
+      actorID: founderID, actorIsFounder: true, sharingAvailable: true, hasCloseHandler: true)
+    XCTAssertTrue(timedEval.isRetired)
+    XCTAssertEqual(timedEval.effectiveState, "expired")
+    XCTAssertEqual(timedEval.statusLabel, "Expired")
+    XCTAssertFalse(timedEval.showsControlButton)
+    XCTAssertFalse(timedEval.showsDisconnectButton)
+  }
 }

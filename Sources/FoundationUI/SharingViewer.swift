@@ -132,11 +132,54 @@ struct SharingViewer: View {
   private var sharingQuery: ReadQuery { ReadQuery(.sharing, id: target) }
   private var sessionsQuery: ReadQuery { ReadQuery(.sharingSessions, id: target) }
   private var selection: JSONValue { model.resource(sharingQuery).value ?? .null }
+  private var targetScreens: [JSONValue] {
+    model.agents.first { $0.id == target }?["screens"]?.array ?? []
+  }
+  private var sharingAvailable: Bool {
+    model.connected && model.actor?.founder == true && !model.preview
+      && model.availableCommands.contains("share open")
+  }
   private var mySession: JSONValue? {
     model.resource(sessionsQuery).items.first {
       $0["mode"]?.string == mode && $0["requester_id"]?.string == model.actor?.id
-        && ["consented", "active"].contains($0["state"]?.string ?? "")
+        && !SharingSessionPolicy.isRetired($0, treatEmptyStateAsRetired: true)
+        && SharingSessionPolicy.liveSharingStates.contains(
+          SharingSessionPolicy.effectiveState(of: $0))
+        && !SharingSessionPolicy.isDelegateSession(
+          $0, agents: model.agents, actorID: model.actor?.id,
+          actorIsFounder: model.actor?.founder == true)
     }
+  }
+  private var sessionEvaluation: SharingSessionEvaluation? {
+    guard let mySession else { return nil }
+    return SharingSessionPolicy.evaluate(
+      session: mySession,
+      sharingSelection: model.resource(sharingQuery).value,
+      targetScreens: targetScreens,
+      agents: model.agents,
+      actorID: model.actor?.id,
+      actorIsFounder: model.actor?.founder == true,
+      sharingAvailable: sharingAvailable,
+      isWriting: model.writing,
+      changingInputSessionID: busyInput ? mySession.id : nil,
+      hasCloseHandler: false)
+  }
+  private var canToggleViewerInput: Bool {
+    guard !busyInput, terminal.running, model.actor?.founder == true else { return false }
+    if mode == "vnc" && terminal.browserBridge.canRequestInput {
+      if let eval = sessionEvaluation {
+        return eval.canRequestControl || eval.canCancelOrRelease
+      }
+      return true
+    }
+    guard let eval = sessionEvaluation else { return false }
+    return eval.canRequestControl || eval.canCancelOrRelease
+  }
+  private var viewerInputExplanation: String? {
+    if mode == "vnc" && terminal.browserBridge.canRequestInput && sessionEvaluation == nil {
+      return nil
+    }
+    return sessionEvaluation?.explanation
   }
   private var effectiveRemoteSize: CGSize? {
     terminal.browserBridge.remoteSize
@@ -206,7 +249,12 @@ struct SharingViewer: View {
           .buttonStyle(.borderedProminent)
           .tint(inputGranted ? .green : .accentColor)
           .controlSize(.small)
-          .disabled(busyInput || (mode == "tmux" && mySession == nil))
+          .disabled(!canToggleViewerInput)
+          .help(
+            viewerInputExplanation
+              ?? (inputGranted
+                ? "Release input control"
+                : (inputRequested ? "Cancel pending input request" : "Request input control")))
 
           Button {
             terminal.pasteFromSystemClipboard()
@@ -262,6 +310,21 @@ struct SharingViewer: View {
       .background(.bar)
 
       Divider()
+
+      if model.actor?.founder == true && terminal.running && !canToggleViewerInput,
+        let explanation = viewerInputExplanation, !explanation.isEmpty
+      {
+        HStack(spacing: 6) {
+          Image(systemName: "eye")
+          Text(explanation)
+          Spacer()
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.secondary.opacity(0.08))
+      }
 
       if let msg = failure ?? terminal.browserFailure ?? terminal.controlFailure {
         ErrorNotice(message: msg)
@@ -337,6 +400,13 @@ struct SharingViewer: View {
     guard !busyInput, terminal.running else { return }
     failure = nil
     if mode == "vnc" && terminal.browserBridge.canRequestInput {
+      if let eval = sessionEvaluation {
+        let allowed = release ? eval.canCancelOrRelease : eval.canRequestControl
+        guard allowed else {
+          failure = eval.explanation
+          return
+        }
+      }
       terminal.browserBridge.setInput(!release)
       return
     }
@@ -347,37 +417,41 @@ struct SharingViewer: View {
       await model.load(sessionsQuery)
       await selectionRead
       guard terminal.running, release == (inputGranted || inputRequested) else { return }
-      if !release && mode == "tmux" {
-        let currentTermID = selection["terminal_id"]?.string ?? ""
-        let terminals = selection["terminals"]?.array ?? []
-        let currentTerm = terminals.first { $0.id == currentTermID }
-        if currentTerm?["can_input"]?.boolean != true,
-          let inputCapable = terminals.first(where: { $0["can_input"]?.boolean == true }),
-          let nextID = inputCapable.id
-        {
-          _ = try await model.perform(
-            Mutation(
-              .sharingSelect, target: target,
-              body: .object([
-                "mode": .string("tmux"),
-                "resource_id": .string(nextID),
-                "protected": .bool(selection["protected"]?.boolean ?? false),
-                "reason": .string("Switch to input-capable shell terminal for Founder input"),
-              ]),
-              revision: selection["revision"]?.integer))
-          await model.load(sessionsQuery, fresh: true)
-        }
-      }
-      guard terminal.running, let session = mySession, let sid = session.id else {
+      guard let session = mySession, let sid = session.id else {
         throw CLIFailure.invalid(
           "Wait a moment for the sharing session to become active, then retry.")
+      }
+      let eval = SharingSessionPolicy.evaluate(
+        session: session,
+        sharingSelection: model.resource(sharingQuery).value,
+        targetScreens: targetScreens,
+        agents: model.agents,
+        actorID: model.actor?.id,
+        actorIsFounder: model.actor?.founder == true,
+        sharingAvailable: sharingAvailable,
+        isWriting: model.writing,
+        changingInputSessionID: nil,
+        hasCloseHandler: false)
+      if release {
+        guard eval.canCancelOrRelease else {
+          throw CLIFailure(
+            code: "prerequisite",
+            message: eval.explanation ?? "No active input handoff can be released on this session.")
+        }
+      } else {
+        guard eval.canRequestControl else {
+          throw CLIFailure(
+            code: "prerequisite",
+            message: eval.explanation
+              ?? "Select an input-capable managed shell before requesting input control.")
+        }
       }
       _ = try await model.perform(
         Mutation(
           release ? .sharingReleaseInput : .sharingInput,
           target: sid,
           revision: session["revision"]?.integer))
-      await model.load(sessionsQuery)
+      await model.load(sessionsQuery, fresh: true)
     } catch {
       failure = error.localizedDescription
     }

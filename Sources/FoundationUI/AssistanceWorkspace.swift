@@ -126,14 +126,24 @@ struct AssistanceAgentPane: View {
       "Close this exact live session?",
       isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } })
     ) {
-      if let session = closing {
-        Button("Close session", role: .destructive) { Task { await close(session) } }
+      if let session = closing,
+        let id = session.id,
+        let current = liveSession(matching: id),
+        Self.canDisconnect(current, model: model)
+      {
+        Button("Close session", role: .destructive) { Task { await close(current) } }
       }
       Button("Cancel", role: .cancel) { closing = nil }
     } message: {
       Text(
         "Closing disconnects this session. Any persistent permission stays active. Native cleanup may still be pending."
       )
+    }
+    .onChange(of: sessions) { _, _ in
+      dismissRetiredClosingCandidateIfNeeded()
+    }
+    .onChange(of: model.resource(.init(.sharingSessions, id: targetID)).items) { _, _ in
+      dismissRetiredClosingCandidateIfNeeded()
     }
   }
 
@@ -231,27 +241,41 @@ struct AssistanceAgentPane: View {
       WorkspaceCard {
         Text("Current sessions").font(.headline)
         ForEach(others, id: \.id) { session in
+          let sid = (session.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          let effectiveState = SharingSessionPolicy.effectiveState(of: session)
+          let retired = SharingSessionPolicy.isRetired(session, treatEmptyStateAsRetired: true)
           HStack {
             let mode = session["mode"]?.string == "vnc" ? "Screen" : "Terminal"
             Label(mode, systemImage: mode == "Screen" ? "display" : "terminal")
             Text(session["provider"]?.string ?? session["purpose"]?.string ?? "").foregroundStyle(
               .secondary)
-            StateBadge(text: session["state"]?.string ?? "unknown")
+            StateBadge(text: effectiveState.isEmpty ? "unknown" : effectiveState)
             Spacer()
-            if session["requester_id"]?.string == model.actor?.id {
-              Button("Disconnect…") { closing = session }
-                .disabled(
-                  !model.manualAvailable && !(founder && session["purpose"]?.string == "sharing"))
+            if Self.showsDisconnectButton(for: session, actorID: model.actor?.id) {
+              Button("Disconnect…") { beginClosing(session) }
+                .disabled(!Self.canDisconnect(session, model: model))
+                .accessibilityIdentifier(
+                  sid.isEmpty
+                    ? "assistance-session-disconnect"
+                    : "assistance-session-disconnect-\(sid)")
             }
           }
           if let expiry = session["expires_at"]?.integer {
             Text(
               expiry > 0
-                ? "Expires \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())"
+                ? "\(effectiveState == "expired" ? "Expired" : "Expires") \(Date(timeIntervalSince1970: TimeInterval(expiry)).formatted())"
                 : ((session["grant_id"]?.string ?? "").isEmpty
                   ? "Until closed or revoked" : "Expired")
             )
             .font(.caption).foregroundStyle(.secondary)
+          }
+          if retired {
+            Text(
+              SharingSessionPolicy.retiredExplanation(
+                for: effectiveState.isEmpty ? "unknown" : effectiveState)
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
           }
           JSONInspector(value: session, title: "Session details")
         }
@@ -260,7 +284,7 @@ struct AssistanceAgentPane: View {
     if founder && permittedTarget {
       WorkspaceCard {
         SharingReview(
-          model: model, target: targetID, section: .live, closeSession: { closing = $0 }
+          model: model, target: targetID, section: .live, closeSession: { beginClosing($0) }
         ) { agent, mode in
           SharingWindowPresenter.shared.present(model: model, target: agent, mode: mode)
         }
@@ -491,13 +515,84 @@ struct AssistanceAgentPane: View {
     }
   }
 
+  static func showsDisconnectButton(for session: JSONValue, actorID: String?) -> Bool {
+    let requester = (session["requester_id"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    let actor = (actorID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return !actor.isEmpty && requester == actor
+      && !SharingSessionPolicy.isRetired(session, treatEmptyStateAsRetired: true)
+  }
+
+  static func canDisconnect(_ session: JSONValue, model: AppModel) -> Bool {
+    guard showsDisconnectButton(for: session, actorID: model.actor?.id), !model.writing else {
+      return false
+    }
+    let isFounder = model.actor?.founder == true
+    return model.manualAvailable || (isFounder && session["purpose"]?.string == "sharing")
+  }
+
+  private func liveSession(matching id: String) -> JSONValue? {
+    let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let sharingResource = model.resource(.init(.sharingSessions, id: targetID))
+    if let found = sharingResource.items.first(where: {
+      ($0.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+    }) {
+      return found
+    }
+    let allSessionsResource = model.resource(.init(.sessions))
+    if let found = allSessionsResource.items.first(where: {
+      ($0.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+    }) {
+      return found
+    }
+    if let found = sessions.first(where: {
+      ($0.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+    }) {
+      return found
+    }
+    if sharingResource.value != nil || allSessionsResource.value != nil {
+      return nil
+    }
+    return nil
+  }
+
+  private func beginClosing(_ session: JSONValue) {
+    guard let id = session.id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return
+    }
+    let current = liveSession(matching: id) ?? session
+    guard Self.canDisconnect(current, model: model) else { return }
+    failure = nil
+    closing = current
+  }
+
+  private func dismissRetiredClosingCandidateIfNeeded() {
+    guard let candidate = closing else { return }
+    guard let id = candidate.id,
+      let current = liveSession(matching: id),
+      Self.showsDisconnectButton(for: current, actorID: model.actor?.id)
+    else {
+      closing = nil
+      return
+    }
+    closing = current
+  }
+
   private func close(_ session: JSONValue) async {
     defer { closing = nil }
+    guard let id = session.id,
+      !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      let current = liveSession(matching: id),
+      Self.canDisconnect(current, model: model)
+    else {
+      return
+    }
     do {
       _ = try await model.perform(
         Mutation(
-          .sessionClose, target: session.id ?? "", body: .object(["action": .string("close")]),
-          revision: session["revision"]?.integer))
+          .sessionClose, target: id, body: .object(["action": .string("close")]),
+          revision: current["revision"]?.integer))
     } catch { failure = error.localizedDescription }
   }
   private func revoke(_ grant: JSONValue) async {

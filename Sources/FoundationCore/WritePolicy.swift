@@ -116,6 +116,39 @@ public enum HumanWritePolicy {
             message: "This delegated viewing approval is no longer active.")
         }
       }
+      if mutation.kind == .sharingInput || mutation.kind == .sharingReleaseInput, let basis {
+        let state = SharingSessionPolicy.effectiveState(of: basis)
+        if !state.isEmpty {
+          if !SharingSessionPolicy.nonRetiredStates.contains(state) {
+            throw CLIFailure(
+              code: "conflict",
+              message: "This sharing session is already retired.")
+          }
+          if !SharingSessionPolicy.liveSharingStates.contains(state) {
+            throw CLIFailure(
+              code: "prerequisite",
+              message: "Input handoff requires an active sharing session.")
+          }
+        }
+        if mutation.kind == .sharingInput {
+          if let grantID = basis["grant_id"]?.string,
+            !grantID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          {
+            throw denied("Delegated viewing sessions are view-only and cannot request input.")
+          }
+          if let requester = basis["requester_id"]?.string,
+            !requester.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            requester != actor.id
+          {
+            throw denied("Input control can only be requested on Founder's own sharing session.")
+          }
+          if basis["open_requested"]?.boolean == false {
+            throw CLIFailure(
+              code: "prerequisite",
+              message: "Open a live viewer before requesting input control.")
+          }
+        }
+      }
     case .fileFinalize, .filePublish, .fileGrant, .fileDelete:
       guard basis?["owner_id"]?.string == actor.id else {
         throw denied("Only a file's owner may finalize, publish, grant or delete it.")
@@ -144,6 +177,14 @@ public enum HumanWritePolicy {
     case .sessionClose:
       guard basis?["requester_id"]?.string == actor.id else {
         throw denied("Only this session's requester may close it from this app.")
+      }
+      if let basis {
+        let state = SharingSessionPolicy.effectiveState(of: basis)
+        if !state.isEmpty && !SharingSessionPolicy.nonRetiredStates.contains(state) {
+          throw CLIFailure(
+            code: "conflict",
+            message: "This session is already retired.")
+        }
       }
     case .agentAdd, .signInRequest, .assistanceGrant, .assistanceRevoke:
       guard actor.founder else {
