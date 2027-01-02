@@ -200,7 +200,7 @@ final class NativeRenderTests: XCTestCase {
       name: "agent-diagnostics-offline-target", width: 1100, height: 1300)
     for expected in [
       "Atlas", "offline", "Stale observations", "heartbeat-missing", "No worker health",
-      "Founder controls", "Reset runtime", "Restart native services",
+      "Founder controls", "Recover Agent", "Reset runtime", "Restart native services",
     ] {
       XCTAssertTrue(text.localizedCaseInsensitiveContains(expected), text)
     }

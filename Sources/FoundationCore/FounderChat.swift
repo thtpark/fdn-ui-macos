@@ -299,6 +299,8 @@ public enum DirectCLICommand {
       )
     }
     switch pair {
+    case "agent recover-work":
+      return .protectedUI("Use Recover Agent in diagnostics or the recoverAgent action to track its result.")
     case "agent add":
       return .protectedUI(
         "Adding an agent requires SSH host-key and credential prompts in the protected human terminal. Use ui_open_sheet with sheet='add_agent'."

@@ -1977,6 +1977,11 @@ public final class AppModel {
         }
       }
     }
+    if mutation.kind == .recoverAgent && recoveryPending(for: mutation.target) {
+      throw CLIFailure(
+        code: "prerequisite",
+        message: "Check the existing operation in Agent diagnostics before requesting recovery.")
+    }
     if mutation.kind == .agentAdd {
       for existing in unresolved where existing.mutation == mutation {
         await reconcilePreInstallAdditionIfProvenUnmodified(
@@ -2104,6 +2109,10 @@ public final class AppModel {
     else {
       throw CLIFailure(
         code: "prerequisite", message: "Confirm manual mode before reconciling this human action.")
+    }
+    if original.mutation.kind == .recoverAgent && (!fresh.founder || !supportsAgentRecovery) {
+      throw CLIFailure(
+        code: "prerequisite", message: "Reconciliation needs Founder access and recovery support.")
     }
     try VerificationFeatures.validate(original.mutation, supported: supportsVerificationFeatures)
     var proposal = original
@@ -2362,7 +2371,7 @@ public final class AppModel {
     }
     let query: ReadQuery?
     switch mutation.kind {
-    case .diagnosticRefresh, .runtimeReset, .nativeRestart, .localModelInit:
+    case .diagnosticRefresh, .runtimeReset, .nativeRestart, .recoverAgent, .localModelInit:
       query = ReadQuery(.agent, id: mutation.target)
     case .sharingOpen, .sharingSelect: query = ReadQuery(.sharing, id: mutation.target)
     case .sharingRevoke: query = ReadQuery(.grant, id: mutation.target)
@@ -2567,16 +2576,7 @@ public final class AppModel {
       }
       if mutation.isAgentControl {
         let operation = try AgentControlOperation(result.data)
-        let expectedKind: String
-        switch mutation.kind {
-        case .diagnosticRefresh: expectedKind = "diagnostics"
-        case .sessionRepair: expectedKind = "session-recovery"
-        case .runtimeReset: expectedKind = "runtime-reset"
-        case .localModelInit: expectedKind = "local-model-init"
-        default: expectedKind = "native-restart"
-        }
-        guard operation.targetID == mutation.target, operation.kind == expectedKind,
-          operation.value["requester_id"]?.string == proposal.binding.agentID
+        guard operation.matches(mutation, requester: proposal.binding.agentID)
         else {
           throw CLIFailure.protocolError(
             "Agent control receipt belongs to another target, requester or action.")
@@ -2795,6 +2795,22 @@ extension AppModel {
       && settings == connectedSettings
   }
 
+  public var supportsAgentRecovery: Bool {
+    availableCommands.isSuperset(of: ["agent recover-work", "agent operation"])
+  }
+
+  public func recoveryPending(for agentID: String) -> Bool {
+    diagnosticActions(agentID).contains { proposal in
+      if [.prepared, .sending, .uncertain].contains(proposal.state) { return true }
+      guard proposal.state == .accepted, let value = diagnosticOperation(proposal),
+        let control = try? AgentControlOperation(value)
+      else { return false }
+      guard !control.terminal else { return false }
+      if operationObservedAt[control.id] != nil { return diagnosticRemainingSeconds(value) > 0 }
+      return control.remainingSeconds() > 0
+    }
+  }
+
   public func canReadDiagnostics(_ agentID: String) -> Bool {
     if let actor { return actor.active && (actor.founder || actor.id == agentID) }
     guard let cache = diagnosticCache, cache.settings == settings else { return false }
@@ -2826,8 +2842,17 @@ extension AppModel {
 
   public func diagnosticOperation(_ proposal: Proposal) -> JSONValue? {
     guard let id = proposal.result?["id"]?.string else { return proposal.result }
-    if connected, let value = resource(ReadQuery(.operation, id: id)).value { return value }
-    return diagnosticCache?.operations.first { $0.id == id } ?? proposal.result
+    let latest =
+      (connected ? resource(ReadQuery(.operation, id: id)).value : nil)
+      ?? diagnosticCache?.operations.first { $0.id == id }
+    guard let latest, let operation = try? AgentControlOperation(latest), operation.id == id,
+      operation.matches(proposal.mutation, requester: proposal.binding.agentID),
+      let original = proposal.result,
+      ["kind", "target_generation", "requester_generation", "expected_fence", "session_id"].allSatisfy({
+        latest[$0] == original[$0]
+      })
+    else { return proposal.result }
+    return latest
   }
 
   public func diagnosticRemainingSeconds(_ value: JSONValue, at now: ContinuousClock.Instant = .now)

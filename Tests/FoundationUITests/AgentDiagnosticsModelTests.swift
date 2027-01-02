@@ -7,7 +7,19 @@ private actor DiagnosticLostResponseCLI: AgentCLI {
   let preview = PreviewCLI()
   var lose = true
   private(set) var ids: [String] = []
-  func query(_ query: ReadQuery) async throws -> CLIResponse { try await preview.query(query) }
+  private let supportsRecovery: Bool
+
+  init(supportsRecovery: Bool = true) {
+    self.supportsRecovery = supportsRecovery
+  }
+
+  func query(_ query: ReadQuery) async throws -> CLIResponse {
+    let response = try await preview.query(query)
+    guard query.kind == .help, !supportsRecovery else { return response }
+    var help = response.data.object ?? [:]
+    help["commands"] = .array((help["commands"]?.array ?? []).filter { $0.string != "agent recover-work" })
+    return CLIResponse(data: .object(help), operationID: nil, warnings: [])
+  }
   func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
     ids.append(operationID)
     let result = try await preview.mutate(mutation, operationID: operationID)
@@ -109,6 +121,49 @@ final class AgentDiagnosticsModelTests: XCTestCase {
     XCTAssertEqual(model.actor?.mode, "ai")
     model.disconnect()
     XCTAssertEqual(model.diagnosticActions(PreviewIDs.atlas).first?.id, accepted.id)
+  }
+
+  func testRecoverAgentReplaysOnlyTheExactProposalAndTracksTheSelectedAction() async throws {
+    let client = DiagnosticLostResponseCLI()
+    let model = fixture(client: client)
+    await model.connect()
+    XCTAssertTrue(model.supportsAgentRecovery)
+    let request = Mutation.recoverAgent(PreviewIDs.atlas)
+    do {
+      _ = try await model.perform(request)
+      XCTFail("The initial response was lost")
+    } catch { XCTAssertEqual((error as? CLIFailure)?.code, "unavailable") }
+    let original = try XCTUnwrap(model.unresolved.first)
+    XCTAssertTrue(model.recoveryPending(for: PreviewIDs.atlas))
+    XCTAssertFalse(model.recoveryPending(for: PreviewIDs.ember))
+    try await model.replay(original)
+    let accepted = try XCTUnwrap(model.diagnosticActions(PreviewIDs.atlas).first)
+    let receipt = try AgentControlOperation(try XCTUnwrap(model.diagnosticOperation(accepted)))
+    XCTAssertEqual(receipt.kind, "work-recovery")
+    XCTAssertEqual(receipt.state, "queued")
+    XCTAssertFalse(receipt.terminal)
+    XCTAssertTrue(model.recoveryPending(for: PreviewIDs.atlas))
+    do {
+      _ = try await model.perform(request)
+      XCTFail("A pending recovery cannot be replaced")
+    } catch { XCTAssertEqual((error as? CLIFailure)?.code, "prerequisite") }
+    let ids = await client.ids
+    XCTAssertEqual(ids, [original.id, original.id])
+  }
+
+  func testOldCLIDoesNotFallBackToResetOrRestart() async throws {
+    let client = DiagnosticLostResponseCLI(supportsRecovery: false)
+    let model = fixture(client: client)
+    await model.connect()
+    XCTAssertTrue(model.connected)
+    XCTAssertFalse(model.supportsAgentRecovery)
+    do {
+      _ = try await model.perform(.recoverAgent(PreviewIDs.atlas))
+      XCTFail("Recovery needs an explicit capability")
+    } catch { XCTAssertEqual((error as? CLIFailure)?.code, "prerequisite") }
+    let ids = await client.ids
+    XCTAssertTrue(ids.isEmpty)
+    XCTAssertTrue(model.proposals.isEmpty)
   }
 
   func testDiagnosticsRouteAndBackKeepTheOriginalAgentSelection() async throws {

@@ -55,11 +55,16 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
-    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit:
+    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .recoverAgent, .localModelInit:
       guard actor.founder else {
         throw denied(
           "Only Founder may inspect, recover, reset, restart or initialize a local model on an agent through protected controls."
         )
+      }
+      if mutation.kind == .recoverAgent {
+        guard let basis, let target = try? AgentSnapshot(basis), target.id == mutation.target,
+          target.id != actor.id, target.active, !target.founder, target.mode == "ai"
+        else { throw denied("Recovery requires an active worker in AI mode.") }
       }
       if mutation.kind == .sessionRepair {
         guard let basis else {

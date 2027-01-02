@@ -523,7 +523,7 @@ public struct Mutation: Codable, Hashable, Sendable {
       mentionAcknowledge, requestReport
     case workspaceBind, workspaceEnable, workspaceDisable
     case agentAdd, signInRequest, assistanceGrant, assistanceRevoke, assistanceOpen, sessionClose
-    case diagnosticRefresh, sessionRepair, runtimeReset, nativeRestart, localModelInit
+    case diagnosticRefresh, sessionRepair, runtimeReset, nativeRestart, recoverAgent, localModelInit
     case announcementSend
     case fileBegin, filePutChunk, fileFinalize, filePublish, fileGrant, fileDelete, fileDownloaded
     case publicationCreate, publicationChange
@@ -548,6 +548,12 @@ public struct Mutation: Codable, Hashable, Sendable {
     self.revision = revision
     self.localFilePath = localFilePath
     self.inspectionID = inspectionID
+  }
+
+  public static func recoverAgent(_ id: String) -> Mutation {
+    Mutation(
+      .recoverAgent, target: id,
+      body: .object(["reason": .string("Founder requested recovery for the selected agent")]))
   }
 
   public static func cliCommand(
@@ -586,7 +592,7 @@ public struct Mutation: Codable, Hashable, Sendable {
   }
   public var isPause: Bool { kind == .mode && body["mode"]?.string == "manual" }
   public var isAgentControl: Bool {
-    [.diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit].contains(
+    [.diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .recoverAgent, .localModelInit].contains(
       kind)
   }
 
@@ -602,6 +608,9 @@ public struct Mutation: Codable, Hashable, Sendable {
       return ["agent", "diagnose", target, "--refresh"]
     case .sessionRepair:
       prefix = ["agent", "repair"]
+      needsTarget = true
+    case .recoverAgent:
+      prefix = ["agent", "recover-work"]
       needsTarget = true
     case .runtimeReset:
       prefix = ["agent", "reset"]

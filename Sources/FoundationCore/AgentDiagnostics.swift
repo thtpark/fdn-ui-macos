@@ -32,6 +32,17 @@ public struct AgentDiagnosticsRecord: Codable, Hashable, Sendable, Identifiable 
 }
 
 public struct AgentControlOperation: Sendable {
+  public static let recoveryWarning =
+    "Foundation checks this worker and chooses a safe action. It may request a fresh AI review that uses credits, clear a proven closed session, reset the runtime or restart native services. Existing holds and approvals stay in place."
+  private static let recoveryKinds: Set<String> = [
+    "diagnostics", "session-recovery", "runtime-reset", "native-restart", "work-recovery",
+  ]
+
+  private static func validReference(_ ref: String?) -> Bool {
+    guard let ref, ref.utf8.count == 64 else { return false }
+    return ref.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+
   public let value: JSONValue
   public var id: String { value["id"]?.string ?? "" }
   public var targetID: String { value["target_id"]?.string ?? "" }
@@ -44,8 +55,7 @@ public struct AgentControlOperation: Sendable {
     let expectedTTL: Int64 = kind == "local-model-init" ? 3600 : 900
     guard value["version"]?.integer == 1, value["id"]?.string?.isEmpty == false,
       value["target_id"]?.string?.isEmpty == false, value["requester_id"]?.string?.isEmpty == false,
-      ["diagnostics", "session-recovery", "runtime-reset", "native-restart", "local-model-init"]
-        .contains(kind),
+      Self.recoveryKinds.contains(kind) || kind == "local-model-init",
       [
         "queued", "checking", "refreshed", "recovered", "reset", "restarted", "initialized",
         "rejected", "operator-required", "expired",
@@ -67,7 +77,78 @@ public struct AgentControlOperation: Sendable {
         (result["captured_at"]?.integer ?? -1) >= 0
       else { throw CLIFailure.protocolError("Agent operation result is incomplete.") }
     }
+    if kind == "work-recovery" || (kind == "runtime-reset" && value["expected_fence"] != nil) {
+      guard value["session_id"] == nil, value["local_model"] == nil,
+        Self.validReference(value["expected_fence"]?.string)
+      else { throw CLIFailure.protocolError("Recovery requires a valid work reference.") }
+    }
+    if kind == "work-recovery" {
+      let state = value["state"]?.string ?? ""
+      let code = value["result"]?["code"]?.string
+      guard ["queued", "checking", "recovered", "rejected", "operator-required", "expired"].contains(state),
+        (state == "recovered") == (code == "work-rechecked" || code == "review-authorized"),
+        ["queued", "checking"].contains(state) == (code == nil)
+      else { throw CLIFailure.protocolError("The work recovery reference or outcome is invalid.") }
+      if state == "recovered" {
+        guard let result = value["result"], result["mode_at_check"]?.string == "ai",
+          (result["captured_at"]?.integer ?? 0) > 0,
+          result["observation"]?["work_slot"]?.string == "free",
+          result["observation"]?["session_fence"] == nil
+        else { throw CLIFailure.protocolError("Work recovery lacks a clear worker observation.") }
+      }
+    }
     self.value = value
+  }
+
+  // A server-selected action must have the matching scope and completion evidence.
+  // In particular a plain manual reset cannot stand in for a guarded idle reset.
+  private var validRecoveryAction: Bool {
+    guard Self.recoveryKinds.contains(kind), value["local_model"] == nil else { return false }
+    let ref = value["expected_fence"]?.string
+    if kind == "session-recovery" {
+      guard value["session_id"]?.string?.isEmpty == false, Self.validReference(ref)
+      else { return false }
+    } else {
+      guard value["session_id"] == nil,
+        (ref != nil) == ["runtime-reset", "work-recovery"].contains(kind)
+      else { return false }
+    }
+    let result = value["result"]
+    let code = result?["code"]?.string
+    let observed = result?["observation"]
+    switch (kind, state) {
+    case (_, "queued"), (_, "checking"): return code == nil
+    case (_, "expired"): return code == "operation-expired"
+    case (_, "rejected"), (_, "operator-required"): return code != nil
+    case ("work-recovery", "recovered"): return true  // Checked in init.
+    case ("diagnostics", "refreshed"):
+      return code == "observations-collected" && observed != nil
+    case ("native-restart", "restarted"):
+      return code == "native-services-restarted" && result?["native_runtime"]?["services_running"]?.boolean == true
+    case ("runtime-reset", "reset"):
+      return code == "runtime-reset" && observed?["work_slot"]?.string == "free"
+        && observed?["session_fence"] == nil
+    case ("session-recovery", "recovered"):
+      let fence = observed?["session_fence"]
+      return code == "session-recovered" && observed?["work_slot"]?.string == "free"
+        && fence?["session_id"] == value["session_id"] && fence?["fingerprint"]?.string == ref
+        && fence?["cleanup_proven"]?.boolean == true && fence?["recovery_state"]?.string == "recoverable"
+    default: return false
+    }
+  }
+
+  func matches(_ mutation: Mutation, requester: String) -> Bool {
+    guard targetID == mutation.target, value["requester_id"]?.string == requester else { return false }
+    switch mutation.kind {
+    case .recoverAgent:
+      return validRecoveryAction && value["reason"] == mutation.body["reason"]
+    case .diagnosticRefresh: return kind == "diagnostics"
+    case .sessionRepair: return kind == "session-recovery"
+    case .runtimeReset: return kind == "runtime-reset" && value["expected_fence"] == nil
+    case .nativeRestart: return kind == "native-restart"
+    case .localModelInit: return kind == "local-model-init"
+    default: return false
+    }
   }
 
   public var recoverableFence: JSONValue? {
@@ -93,15 +174,25 @@ public struct AgentControlOperation: Sendable {
       - max(0, elapsed)
   }
 
+  public var recoveryStatus: String {
+    guard kind == "work-recovery", state == "recovered" else { return state }
+    return value["result"]?["code"]?.string == "review-authorized"
+      ? "Review authorized" : "Eligibility checked"
+  }
+
   public var explanation: String {
     switch state {
     case "queued":
-      "Accepted and waiting for its independent receiver. No diagnostic, reset or restart has completed."
-    case "checking": "The target is processing this exact control. Completion is not yet verified."
+      "Queued. Waiting for the target to process this request."
+    case "checking": "The target is checking this request. Awaiting its result."
     case "refreshed":
       "Fresh inspection recorded. Provider readiness and work progress remain separate observations."
+    case "recovered" where kind == "work-recovery":
+      value["result"]?["code"]?.string == "review-authorized"
+        ? "A fresh review is authorized. Check the worker’s progress to verify it runs."
+        : "The worker rechecked eligibility. Work may still be waiting for a prerequisite."
     case "recovered":
-      "The exact proven closed-session fence was retired. Other work and retry fences remain."
+      "The closed session was cleared. Other work and retry limits remain in place."
     case "reset":
       "Owned runtime activity was reset. Identity, sign-in, mode, journals and retry budgets were preserved."
     case "restarted":

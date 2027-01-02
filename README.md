@@ -120,6 +120,21 @@ cooperation. Private snapshots remain available when disconnected, scoped to
 the original connection, identity/device and key generation. Stale, missing
 and offline observations are explicitly labelled, never called healthy.
 
+Select **Recover Agent** on the worker’s detail page or in **Agent diagnostics**.
+The confirmation names the worker. Foundation checks current conditions and
+selects one action, which may be an inspection, an eligibility check, a fresh
+AI review that uses credits, closed-session recovery, an idle runtime reset or
+a supervised native restart. Check **Exact control operations** for the
+selected action and result. If the result authorizes a review, check subsequent
+work progress separately. Reconcile any missing response using the original
+request.
+
+The control requires an active worker in AI mode, a live Founder connection,
+and support for \`agent recover-work\` and \`agent operation\` in the connected CLI.
+The server and worker must also support recovery. An incompatible installation
+does not trigger a fallback reset. The worker’s independent watchdog runs
+outside this app. Closing the window does not disable it.
+
 Founder can request a fresh inspection, recover an exact proven closed-session
 fence, reset the responsive runtime, or request an independent native service
 restart. Recovery/reset/restart require a reviewed non-secret reason and explicit
