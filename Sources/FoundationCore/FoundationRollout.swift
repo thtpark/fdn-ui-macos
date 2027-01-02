@@ -86,6 +86,15 @@
     }
   }
 
+  // Compare the exact terminal observation that the Founder saw, even when
+  // two failures could otherwise look like the same request for the same build.
+  struct ServerRetryProof: Codable, Sendable, Equatable {
+    enum Cause: String, Codable { case expiredWait, backupSpace }
+    let planID: String
+    let cause: Cause
+    let recordDigest: Data
+  }
+
   public struct FoundationUpdateSnapshot: Sendable, Codable, Equatable {
     public var server: FoundationUpdateTarget
     public var founder: FoundationUpdateTarget
@@ -120,11 +129,16 @@
     // Display hints only. Neither the Mac clock nor a saved observation can
     // establish that a server request expired before dispatch.
     public internal(set) var serverStartDeadline: Int64?
-    var expiredServerPlanID: String?
+    var serverRetry: ServerRetryProof?
+    public var canRetryServer: Bool {
+      guard state == .blocked, automaticWorkers == true, followServer != true,
+        server.needsUpdate, workers.isEmpty, founder.mode == "manual",
+        inventoryComplete, let serverRetry
+      else { return false }
+      return server.phase == (serverRetry.cause == .expiredWait ? "blocked" : "failed")
+    }
     public var canRetryServerWait: Bool {
-      state == .blocked && server.phase == "blocked" && automaticWorkers == true
-        && server.needsUpdate && workers.isEmpty && founder.mode == "manual"
-        && inventoryComplete && expiredServerPlanID != nil
+      canRetryServer && serverRetry?.cause == .expiredWait
     }
     public var latestVersion: String
     public var latestCommit: String
@@ -819,19 +833,25 @@
       return try await submit(fresh, store, recovery: recovery)
     }
 
-    // An expired wait never authorizes a replacement. Only an explicit new
-    // approval can enter here, and it must still refer to this exact wait.
     public func retryServerWait(_ approved: FoundationUpdateSnapshot) async throws
+      -> FoundationUpdateSnapshot
+    {
+      try require(approved.canRetryServerWait, "Refresh the expired Foundation update.")
+      return try await retryServer(approved)
+    }
+
+    // Only a new, explicit Founder approval can replace this terminal request.
+    public func retryServer(_ approved: FoundationUpdateSnapshot) async throws
       -> FoundationUpdateSnapshot
     {
       let store = try journal()
       defer { store.unlock() }
-      guard approved.canRetryServerWait, let request = try store.pending(),
-        approved.expiredServerPlanID == request.planID
-      else { throw CLIFailure.invalid("Refresh the expired Foundation update.") }
+      guard approved.canRetryServer, let proof = approved.serverRetry,
+        let request = try store.pending(), proof.planID == request.planID
+      else { throw CLIFailure.invalid("Refresh the original Foundation update.") }
       let live = try await inspect(request, store).snapshot
       try require(
-        live.canRetryServerWait && live.expiredServerPlanID == request.planID,
+        live.canRetryServer && live.serverRetry == proof,
         "The original update has changed. Refresh its status.")
       try match(approved, live)
       let fresh = try await inventory(scope: .server)
@@ -839,7 +859,7 @@
       try require(
         fresh.snapshot.founder.needsUpdate == live.founder.needsUpdate,
         "The local Founder installation changed. Check versions again.")
-      return try await submit(fresh, store, expiredWait: request)
+      return try await submit(fresh, store, replacingServer: (request, proof))
     }
 
     private func validateReplacement(
@@ -868,13 +888,13 @@
 
     private func submit(
       _ fresh: Inventory, _ store: UpdateJournal, recovery: Recovery? = nil,
-      expiredWait: UpdateJournal.Intent? = nil
+      replacingServer: (UpdateJournal.Intent, ServerRetryProof)? = nil
     )
       async throws -> Snapshot
     {
       let current = fresh.snapshot
       let automatic = current.automaticWorkers == true
-      try require(expiredWait == nil || automatic, "Automatic server updates are unavailable.")
+      try require(replacingServer == nil || automatic, "Automatic server updates are unavailable.")
       if automatic {
         try require(
           current.server.needsUpdate && current.workers.isEmpty && current.followServer == nil
@@ -968,18 +988,6 @@
           "An agent or its mode changed during planning.")
         try await requireQuiet(target)
       }
-      if let expiredWait {
-        let original = try privateJSON(store.plan(expiredWait))
-        try validateReplacement(
-          plan, replacing: original, challengeID: expiredWait.planID + ".0")
-        let latest = try await inspect(expiredWait, store).snapshot
-        try require(
-          latest.canRetryServerWait && latest.expiredServerPlanID == expiredWait.planID,
-          "The server no longer confirms the previous wait expired before installation.")
-        try match(current, latest)
-        try require(try privateJSON(store.plan(expiredWait)) == original, "The prior plan changed.")
-        try store.preserve(expiredWait)
-      }
       if let recovery {
         try validateReplacement(
           plan, replacing: recovery.plan, challengeID: recovery.proof.challengeID)
@@ -992,7 +1000,19 @@
         try require(try privateJSON(recovery.url) == recovery.plan, "The original plan changed.")
         try store.preserve(recovery.request)
       }
-      _ = try await authority(forWrite: true)
+      if let (request, proof) = replacingServer {
+        let original = try privateJSON(store.plan(request))
+        try validateReplacement(plan, replacing: original, challengeID: request.planID + ".0")
+        let latest = try await inspect(request, store, forWrite: true).snapshot
+        try require(
+          latest.canRetryServer && latest.serverRetry == proof,
+          "The original server failure changed. Refresh before retrying.")
+        try match(current, latest)
+        try require(try privateJSON(store.plan(request)) == original, "The prior plan changed.")
+        try store.preserve(request)
+      } else {
+        _ = try await authority(forWrite: true)
+      }
       try require(try privateJSON(url) == plan, "Native plan changed before approval.")
       var baseline = recovery?.request.snapshot ?? current
       var recoveryPeers: [String]?
@@ -1049,13 +1069,53 @@
       } && (step["result"] == nil || step["result"] == .null)
     }
 
-    private func inspect(_ request: UpdateJournal.Intent, _ store: UpdateJournal) async throws
-      -> Inspection
+    // A capacity refusal can occur on either side of lease issuance, but
+    // always before shutdown. Require the authenticated terminal failure of
+    // this exact dispatch. Never infer it from a clock, low disk or a timeout.
+    private func serverRetryProof(_ request: UpdateJournal.Intent, _ record: JSONValue)
+      throws -> ServerRetryProof?
     {
+      guard request.snapshot.automaticWorkers == true, request.snapshot.server.needsUpdate,
+        request.target == binding.instanceID, record["state"]?.string == "blocked",
+        let steps = record["steps"]?.array, steps.count == 1, let step = steps.first
+      else { return nil }
+      let expired =
+        "The server challenge expired while waiting for active work. No installation started or modes changed."
+      let failed =
+        "The native upgrade request ended with state failed. No modes were restored. Inspect the original request and target before authorizing more work."
+      let cause: ServerRetryProof.Cause
+      if record["reason"]?.string == expired, step["state"]?.string == "blocked",
+        step["reason"]?.string == expired, undispatched(step)
+      {
+        cause = .expiredWait
+      } else if record["reason"]?.string == failed, step["state"]?.string == "failed",
+        step["result"] == nil || step["result"] == .null,
+        let challenge = step["proposal"]?["challenge"],
+        challenge["role"]?.string == "foundation",
+        challenge["target_id"]?.string == binding.instanceID,
+        challenge["id"]?.string == request.planID + ".0",
+        step["challenge_id"] == challenge["id"],
+        let message = step["message_id"]?.string, message.hasPrefix("message_"),
+        hex(String(message.dropFirst("message_".count)), 32),
+        let permit = step["permit_sha256"]?.string, hex(permit, 64),
+        WorkerRecovery.shortage(step["reason"]?.string ?? "") != nil
+      {
+        cause = .backupSpace
+      } else {
+        return nil
+      }
+      return ServerRetryProof(
+        planID: request.planID, cause: cause,
+        recordDigest: Data(SHA256.hash(data: try record.encoded())))
+    }
+
+    private func inspect(
+      _ request: UpdateJournal.Intent, _ store: UpdateJournal, forWrite: Bool = false
+    ) async throws -> Inspection {
       let url = try store.plan(request)
       let plan = try privateJSON(url)
       var result = request.snapshot
-      result.expiredServerPlanID = nil
+      result.serverRetry = nil
       result.serverStartDeadline = nil
       result.state = .running
       let combined = request.snapshot.followServer == true
@@ -1097,7 +1157,7 @@
 
       let reply: JSONValue
       do {
-        _ = try await authority()
+        _ = try await authority(forWrite: forWrite)
         reply = try await command(["upgrade", "status", "--input", url.path])
       } catch let error as CLIFailure
         where
@@ -1194,17 +1254,7 @@
       }
       switch state {
       case "blocked":
-        // v0.3.94 returns this specific pair of reasons only when the server
-        // timed out before dispatch. Generic errors and partial receipts stay
-        // blocked, even when the challenge is past its local display deadline.
-        let expired =
-          "The server challenge expired while waiting for active work. No installation started or modes changed."
-        if automatic, steps.count == 1, let step = steps.first,
-          step["state"]?.string == "blocked", record["reason"]?.string == expired,
-          step["reason"]?.string == expired, undispatched(step)
-        {
-          result.expiredServerPlanID = request.planID
-        }
+        result.serverRetry = try serverRetryProof(request, record)
         if let offer = try await recoveryOffer(request, record: record, verified: verified) {
           return try retain(offer.snapshot, inventory: offer.inventory)
         }

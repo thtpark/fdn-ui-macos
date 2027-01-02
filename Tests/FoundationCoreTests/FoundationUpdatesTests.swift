@@ -210,7 +210,8 @@
       XCTAssertTrue(center.upToDate, center.failure ?? "")
     }
 
-    private func reopenServerWait(_ helper: SimulatedFounder, expired: Bool) async throws
+    private func reopenServerWait(_ helper: SimulatedFounder, expired: Bool, shortage: Bool = false)
+      async throws
       -> FoundationUpdates
     {
       let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
@@ -224,6 +225,7 @@
       let previous = FoundationRollout(settings: settings, binding: binding, root: dir, runner: cli)
       _ = try await previous.start(previous.check())
       if expired { await cli.expireServerWait() }
+      if shortage { await cli.failServerBackup() }
       let remote = FoundationRollout(
         settings: settings, binding: binding, root: dir,
         runner: AutoFinish(cli: cli, firstCompletion: 2))
@@ -298,6 +300,31 @@
       XCTAssertTrue(calls.isEmpty)
       XCTAssertEqual(plans, 1)
       XCTAssertEqual(applies, 1)
+    }
+
+    func testReopenedServerShortageWaitsForOneExplicitRetry() async throws {
+      let helper = SimulatedFounder(cli)
+      let center = try await reopenServerWait(helper, expired: false, shortage: true)
+      XCTAssertFalse(center.busy)
+      XCTAssertTrue(center.canStart)
+      center.refresh()
+      for _ in 0..<500 where center.checking { try await Task.sleep(for: .milliseconds(2)) }
+      let offer = try XCTUnwrap(center.snapshot)
+      XCTAssertTrue(offer.canRetryServer)
+      XCTAssertFalse(offer.canRetryServerWait)
+      let initial = await cli.applyCalls
+      XCTAssertEqual(initial, 1)
+      let first = Task { await center.install(offer) }
+      let second = Task { await center.install(offer) }
+      await first.value
+      await second.value
+      XCTAssertTrue(center.upToDate, center.failure ?? "")
+      let calls = await helper.calls
+      let scopes = await cli.scopes
+      let workers = await cli.workerReads
+      XCTAssertEqual(calls, ["precheck", "apply"])
+      XCTAssertEqual(scopes, [["server"], ["server"]])
+      XCTAssertEqual(workers, 0)
     }
 
     func testAutomaticWorkersNeverBlockServerOrLocalFounder() async throws {
