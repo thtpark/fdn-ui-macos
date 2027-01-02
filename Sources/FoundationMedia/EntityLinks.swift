@@ -198,8 +198,24 @@ public struct EntityRecordContent: View {
       if let thread = value["thread_id"]?.string, thread != reference.id {
         LabeledContent("Starting message") { EntityLink(thread) }
       }
-      if reference.kind == .publicationVersion, let publication = record["publication_id"]?.string {
-        LabeledContent("Current publication") { EntityLink(publication) }
+      if reference.kind == .publicationVersion {
+        LabeledContent("Access", value: "Read-only version")
+        if let publication = record["publication_id"]?.string,
+          let current = EntityReference(id: publication), current.kind == .publication
+        {
+          LabeledContent("Current publication") {
+            Link("Open current publication", destination: current.url)
+              .help(publication)
+              .accessibilityHint("Open current publication")
+              .accessibilityIdentifier("open-current-publication")
+              .entityReferenceContent("", markdown: false)
+          }
+        }
+      }
+      if [.publication, .publicationVersion].contains(reference.kind),
+        let revision = value["revision"], !revision.display.isEmpty
+      {
+        LabeledContent("Revision", value: revision.display)
       }
       ForEach(
         [
@@ -267,11 +283,10 @@ public struct EntityRecordContent: View {
     if let project = value["project_id"]?.string, !project.isEmpty {
       LabeledContent("Project") { EntityLink(project) }
     }
-    LabeledContent("Trigger", value: responsibilityTriggerLabel(value))
-    if value["trigger"]?.string == "github",
-      let repository = value["repository"]?.string, !repository.isEmpty
-    {
-      LabeledContent("Repository", value: repository)
+    let settings = ResponsibilitySettings(value)
+    LabeledContent("Trigger", value: settings.source?.label ?? "Unknown trigger")
+    if let detail = settings.detail {
+      LabeledContent(detail.label, value: detail.value)
     }
     if let interval = value["interval_minutes"]?.integer {
       LabeledContent("Interval", value: "\(interval) min")
@@ -323,14 +338,6 @@ public struct EntityRecordContent: View {
           }
         }.padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
       }.font(.callout)
-    }
-  }
-
-  private func responsibilityTriggerLabel(_ value: JSONValue) -> String {
-    switch value["trigger"]?.string {
-    case "project": "Project activity"
-    case "github": "GitHub"
-    default: "Schedule"
     }
   }
 

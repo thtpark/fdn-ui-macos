@@ -366,6 +366,16 @@ public final class AppModel {
             ?? cached.items.first(where: { $0.id == reference.id }).flatMap(reference.record(in:)))
       }.first
     }
+    if reference.kind == .publicationVersion {
+      guard state.failure == nil else { return nil }
+      if let record = reference.record(in: state.value) { return record }
+      return resources.values.sorted {
+        ($0.capturedAt ?? .distantPast) > ($1.capturedAt ?? .distantPast)
+      }.lazy.compactMap { cached in
+        reference.record(in: cached.value)
+          ?? cached.items.first(where: { $0.id == reference.id }).flatMap(reference.record(in:))
+      }.first
+    }
     if let record = reference.record(in: state.value) { return record }
     return resources.values.sorted {
       ($0.capturedAt ?? .distantPast) > ($1.capturedAt ?? .distantPast)
@@ -758,7 +768,7 @@ public final class AppModel {
       let value = response.data
       if [
         .diagnostics, .workRecovery, .operation, .responsibility, .responsibilities, .modelOptions,
-        .environment,
+        .environment, .publicationVersion,
       ].contains(query.kind) {
         try actual.validate(value)
       }
@@ -794,6 +804,7 @@ public final class AppModel {
     } catch {
       guard session == attempt, !Task.isCancelled else { return }
       if query.kind == .modelOptions
+        || query.kind == .publicationVersion
         || (query.kind == .responsibility
           && ["permission-denied", "not-found"].contains((error as? CLIFailure)?.code ?? ""))
       {
@@ -2590,6 +2601,9 @@ public final class AppModel {
             "Agent control receipt belongs to another target, requester or action.")
         }
         setResource(ReadQuery(.operation, id: operation.id), response: result)
+      }
+      if mutation.kind == .responsibilitySet {
+        try ResponsibilitySettings.validateReceipt(result.data, for: mutation)
       }
       proposal.state = .accepted
       proposal.result = result.data

@@ -1,5 +1,41 @@
 import Foundation
 
+/// The wire value is a scheduling weight. Keep it unchanged in drafts, requests and receipts.
+public enum TaskPriorityLevel: Int, CaseIterable, Sendable {
+  case p1 = 4
+  case p2 = 3
+  case p3 = 2
+  case p4 = 1
+
+  public init?(task: JSONValue) {
+    guard let rank = task["priority"]?.integer, let value = Int(exactly: rank) else { return nil }
+    self.init(rawValue: value)
+  }
+
+  public var label: String { "P\(5 - rawValue)" }
+
+  public var title: String {
+    switch self {
+    case .p1: "\(label) · Highest"
+    case .p2: "\(label) · High"
+    case .p3: "\(label) · Normal"
+    case .p4: "\(label) · Lowest"
+    }
+  }
+
+  /// Sort the loaded page without changing server pagination or inventing unknown ranks.
+  public static func sorted(_ tasks: [JSONValue]) -> [JSONValue] {
+    tasks.sorted {
+      let first = TaskPriorityLevel(task: $0)?.rawValue ?? 0
+      let second = TaskPriorityLevel(task: $1)?.rawValue ?? 0
+      if first != second { return first > second }
+      let updated = $0["updated_at"]?.integer ?? 0
+      let other = $1["updated_at"]?.integer ?? 0
+      return updated == other ? ($0.id ?? "") < ($1.id ?? "") : updated > other
+    }
+  }
+}
+
 /// A recurring template stores the schedule. Each occurrence owns its result.
 public struct LatestTaskOccurrence: Sendable {
   public let child: EntityReference

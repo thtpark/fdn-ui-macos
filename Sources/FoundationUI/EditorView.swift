@@ -551,12 +551,20 @@ struct EditorView: View {
       }
       multiline("Instructions", text: $draft.body, height: 100)
       Picker("Trigger", selection: settings.trigger) {
-        Text("Schedule").tag("schedule")
-        Text("Project activity").tag("project")
-        Text("GitHub pull requests").tag("github")
-      }.pickerStyle(.segmented)
-      if settings.wrappedValue.trigger == "github" {
-        field("GitHub repository (owner/repository)", text: settings.repository)
+        ForEach(ResponsibilityTrigger.standard, id: \.self) { trigger in
+          Text(trigger.label).tag(trigger.rawValue)
+        }
+        Section("Integrations") {
+          ForEach(ResponsibilityTrigger.integrations, id: \.self) { trigger in
+            Text(trigger.label).tag(trigger.rawValue)
+          }
+        }
+      }.pickerStyle(.menu)
+      if let input = settings.wrappedValue.input {
+        VStack(alignment: .leading, spacing: 6) {
+          field(input.label, text: settings[dynamicMember: input.field])
+          Text(input.hint).font(.caption).foregroundStyle(.secondary)
+        }
       }
       HStack {
         Text("Check interval")
@@ -630,7 +638,7 @@ struct EditorView: View {
       }
       HStack {
         Picker("Priority", selection: $draft.priority) {
-          ForEach(1...4, id: \.self) { Text(String($0)).tag($0) }
+          ForEach(TaskPriorityLevel.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
         }
         Picker("Importance", selection: $draft.importance) {
           ForEach(1...3, id: \.self) { Text(String($0)).tag($0) }

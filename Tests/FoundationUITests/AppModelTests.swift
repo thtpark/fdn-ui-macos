@@ -7,8 +7,12 @@ import XCTest
 private actor LostAcknowledgementCLI: AgentCLI {
   let preview = PreviewCLI()
   private var loseNext: Bool
+  private let omitReaders: Bool
   private(set) var operations: [String] = []
-  init(loseNext: Bool = true) { self.loseNext = loseNext }
+  init(loseNext: Bool = true, omitReaders: Bool = false) {
+    self.loseNext = loseNext
+    self.omitReaders = omitReaders
+  }
   func query(_ query: ReadQuery) async throws -> CLIResponse { try await preview.query(query) }
   func mutate(_ mutation: Mutation, operationID: String) async throws -> CLIResponse {
     operations.append(operationID)
@@ -17,6 +21,11 @@ private actor LostAcknowledgementCLI: AgentCLI {
       loseNext = false
       throw CLIFailure(
         code: "unavailable", message: "Fixture lost the accepted response", retryable: true)
+    }
+    if omitReaders, var record = result.data.object, record["trigger"] == .string("tools") {
+      record["trigger"] = .string("schedule")
+      record["tools"] = nil
+      return CLIResponse(data: .object(record), operationID: result.operationID, warnings: [])
     }
     return CLIResponse(data: result.data, operationID: result.operationID, warnings: [])
   }
@@ -627,6 +636,33 @@ final class AppModelTests: XCTestCase {
 }
 
 extension AppModelTests {
+  func testResponsibilityWithDowngradedReaderReceiptRemainsUnresolved() async throws {
+    let transport = LostAcknowledgementCLI(loseNext: false, omitReaders: true)
+    let app = model(client: transport)
+    await app.connect()
+    let create = EditorRequest(.responsibilityCreate)
+    var draft = EditorDraft(request: create, actorID: PreviewIDs.mira)
+    draft.title = "Monitor capacity"
+    draft.body = "Identify shortages."
+    draft.assignee = PreviewIDs.atlas
+    draft.project = PreviewIDs.project
+    draft.responsibility?.trigger = "tools"
+    draft.responsibility?.readerNames = "capacity"
+    let mutation = try draft.mutation(for: create)
+    do {
+      _ = try await app.perform(mutation)
+      XCTFail("A mismatched receipt cannot confirm the reviewed responsibility.")
+    } catch {
+      XCTAssertEqual((error as? CLIFailure)?.code, "incompatible")
+    }
+    let proposal = try XCTUnwrap(app.unresolved.first)
+    XCTAssertEqual(proposal.state, .uncertain)
+    XCTAssertEqual(proposal.mutation, mutation)
+    let operations = await transport.operations
+    XCTAssertEqual(operations, [proposal.id])
+    await app.shutdown()
+  }
+
   func testFounderCanCreateReassignPauseAndResumeWithFreshBasis() async throws {
     let app = model()
     await app.connect()

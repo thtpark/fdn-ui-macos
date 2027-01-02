@@ -417,7 +417,24 @@ public struct ReadQuery: Codable, Hashable, Sendable {
         _ = try publication.requiredString("id")
         _ = try publication.requiredString("version_id")
         _ = try publication.requiredString("created_by")
+        if kind == .publication {
+          guard publication.id == id else {
+            throw CLIFailure.protocolError("Publication response does not match requested ID.")
+          }
+        }
         if [.publicationVersions, .publicationVersion].contains(kind) {
+          if kind == .publicationVersion {
+            guard record.id == id else {
+              throw CLIFailure.protocolError(
+                "Publication version response does not match requested version.")
+            }
+          }
+          if kind == .publicationVersions {
+            guard record["publication_id"]?.string == id else {
+              throw CLIFailure.protocolError(
+                "Publication versions response does not match requested publication.")
+            }
+          }
           guard record.id == publication["version_id"]?.string,
             record["publication_id"]?.string == publication.id
           else {

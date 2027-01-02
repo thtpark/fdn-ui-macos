@@ -132,7 +132,8 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var choice = ""
   public var name = ""
   public var knowledgeKind = "memory"
-  public var priority = 2
+  /// Keep the existing rank in saved drafts. The picker displays the corresponding P-level.
+  public var priority: Int
   public var importance = 2
   public var urgent = false
   public var responseRequested = true
@@ -170,6 +171,10 @@ public struct EditorDraft: Codable, Hashable, Sendable {
   public var reconcileEffectiveFromAt: Int64 = 0
   public var reconcileSkipPeriodKeys = ""
 
+  private static func storedPriority(_ task: JSONValue?) -> Int {
+    task?["priority"]?.integer.map(Int.init) ?? TaskPriorityLevel.p3.rawValue
+  }
+
   public init(request: EditorRequest, actorID: String) {
     let basis = request.basis
     title = basis?["title"]?.string ?? basis?["name"]?.string ?? ""
@@ -193,7 +198,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
     let preferenceBasis = remotePreferences ? basis?["preferences"] : basis
     provider = preferenceBasis?["provider"]?.string ?? (remotePreferences ? "" : "copilot")
     model = preferenceBasis?["model"]?.string ?? ""
-    priority = Int(basis?["priority"]?.integer ?? 2)
+    priority = Self.storedPriority(basis)
     importance = Int(basis?["importance"]?.integer ?? 2)
     name = basis?["name"]?.string ?? ""
     knowledgeKind = basis?["kind"]?.string ?? "memory"
@@ -406,7 +411,7 @@ public struct EditorDraft: Codable, Hashable, Sendable {
           if criteria != (basis["acceptance_criteria"]?.string ?? "") {
             fields["acceptance_criteria"] = .string(criteria)
           }
-          if priority != Int(basis["priority"]?.integer ?? 2) {
+          if priority != Self.storedPriority(basis) {
             fields["priority"] = .integer(Int64(priority))
           }
           if importance != Int(basis["importance"]?.integer ?? 2) {
