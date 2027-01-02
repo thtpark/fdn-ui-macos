@@ -199,6 +199,7 @@ final class SharingRevocationViewTests: XCTestCase {
     ctx.draw(rawCG, in: CGRect(x: 0, y: 0, width: width, height: height))
     let composited = try XCTUnwrap(ctx.makeImage())
     let request = VNRecognizeTextRequest()
+    request.revision = VNRecognizeTextRequestRevision2
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["en-US"]
     request.usesLanguageCorrection = false
@@ -592,6 +593,7 @@ final class SharingRevocationViewTests: XCTestCase {
     ctx.draw(rawCG, in: CGRect(x: 0, y: 0, width: width, height: height))
     let composited = try XCTUnwrap(ctx.makeImage())
     let request = VNRecognizeTextRequest()
+    request.revision = VNRecognizeTextRequestRevision2
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["en-US"]
     request.usesLanguageCorrection = false
@@ -859,6 +861,255 @@ final class SharingRevocationViewTests: XCTestCase {
 
     await model.shutdown()
   }
+
+  func testSharingViewerRetainsRetiredSessionBlocksStaleBridgeAndIsolatesReconnect() async throws {
+    _ = NSApplication.shared
+    let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "SharingViewerRetirementTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(
+      at: tempRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    let cli = SharingEligibilityLifecycleFixtureCLI(founder: true)
+    let model = AppModel(
+      settings: ConnectionSettings(executable: "/synthetic-founder-viewer"),
+      privateStore: PrivateStore(root: tempRoot.appendingPathComponent("founder")),
+      client: cli)
+    model.setVisible(true)
+    await model.connect()
+    await model.load(ReadQuery(.agents))
+    await model.load(ReadQuery(.sessions))
+    await model.load(ReadQuery(.sharing, id: PreviewIDs.atlas))
+    await model.load(ReadQuery(.sharingSessions, id: PreviewIDs.atlas))
+
+    let terminal1 = ProtectedTerminalSession()
+    terminal1.configureForTesting(running: true, vnc: true)
+    terminal1.browserBridge.handleMessage([
+      "type": "inputState",
+      "allowed": false,
+      "requested": false,
+      "canRequest": true,
+    ])
+    let controller1 = SharingViewerController(
+      terminal: terminal1, autoOpen: false, autoPoll: false)
+    var closedViewer1 = false
+    let viewer1 = SharingViewer(
+      model: model,
+      target: PreviewIDs.atlas,
+      mode: "vnc",
+      controller: controller1,
+      onCloseWindow: { closedViewer1 = true })
+
+    let window = labelTestWindow(
+      frame: NSRect(x: -16000, y: -16000, width: 920, height: 420), highResolution: true)
+    window.appearance = NSAppearance(named: .aqua)
+    let host1 = NSHostingController(
+      rootView: viewer1.frame(width: 920, height: 420).environment(\.colorScheme, .light))
+    window.contentViewController = host1
+    window.orderBack(nil)
+    defer {
+      window.orderOut(nil)
+      window.contentViewController = nil
+    }
+
+    func settleViewer(_ host: NSHostingController<some View>, capture filename: String? = nil)
+      async throws -> String?
+    {
+      host.view.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(180))
+      host.view.layoutSubtreeIfNeeded()
+      guard let filename else { return nil }
+      return try saveEligibilityEvidenceBitmap(host.view, filename: filename)
+    }
+
+    // 1. Live active VNC viewer binds session_founder_vnc and permits bridge input toggle.
+    _ = try await settleViewer(host1)
+    viewer1.synchronizeSession()
+    XCTAssertEqual(viewer1.presentation.boundSessionID, "session_founder_vnc")
+    XCTAssertFalse(viewer1.presentation.isRetired)
+    XCTAssertEqual(viewer1.presentation.statusLabel, "View only")
+    XCTAssertTrue(viewer1.presentation.canRequestControl)
+    XCTAssertTrue(viewer1.presentation.showsDisconnectButton)
+
+    await viewer1.performViewerInputToggle()
+    XCTAssertEqual(terminal1.browserBridge.setInputHistory, [true])
+
+    // Bridge reports active input control granted while helper stays live.
+    await cli.acknowledgeNativeInputHandoff(sessionID: "session_founder_vnc")
+    await model.load(ReadQuery(.sharingSessions, id: PreviewIDs.atlas), fresh: true)
+    terminal1.browserBridge.handleMessage([
+      "type": "inputState",
+      "allowed": true,
+      "requested": false,
+      "canRequest": true,
+    ])
+    _ = try await settleViewer(host1)
+    XCTAssertEqual(viewer1.presentation.statusLabel, "Control enabled")
+    XCTAssertTrue(viewer1.presentation.inputGranted)
+    XCTAssertTrue(viewer1.presentation.canCancelOrRelease)
+    XCTAssertTrue(viewer1.presentation.pasteButtonEnabled)
+
+    // 2. Server retires session_founder_vnc (closed) while helper (terminal1.running) and bridge
+    //    (canRequestInput=true, inputAllowed=true) remain live and stale!
+    await cli.retireSession(
+      sessionID: "session_founder_vnc", state: "closed", omitFromSharingSessions: false)
+    await model.load(ReadQuery(.sharingSessions, id: PreviewIDs.atlas), fresh: true)
+    viewer1.synchronizeSession()
+    let rawRetiredOCR = try await settleViewer(
+      host1, capture: "macos-eligibility-07-viewer-retired-stale-bridge-blocked.png")
+    let retiredOCR = try XCTUnwrap(rawRetiredOCR)
+    XCTAssertTrue(retiredOCR.localizedCaseInsensitiveContains("Closed"), retiredOCR)
+    XCTAssertTrue(
+      retiredOCR.localizedCaseInsensitiveContains("This session is closed"), retiredOCR)
+    XCTAssertFalse(retiredOCR.localizedCaseInsensitiveContains("Control enabled"), retiredOCR)
+    XCTAssertFalse(retiredOCR.localizedCaseInsensitiveContains("Release control"), retiredOCR)
+    XCTAssertFalse(retiredOCR.localizedCaseInsensitiveContains("Request control"), retiredOCR)
+
+    let retiredState = viewer1.presentation
+    XCTAssertEqual(retiredState.boundSessionID, "session_founder_vnc")
+    XCTAssertTrue(retiredState.isRetired)
+    XCTAssertEqual(retiredState.statusLabel, "Closed")
+    XCTAssertFalse(retiredState.inputGranted)
+    XCTAssertFalse(retiredState.inputRequested)
+    XCTAssertFalse(retiredState.showsControlButton)
+    XCTAssertFalse(retiredState.controlButtonEnabled)
+    XCTAssertFalse(retiredState.showsPasteButton)
+    XCTAssertFalse(retiredState.pasteButtonEnabled)
+    XCTAssertFalse(retiredState.showsDisconnectButton)
+    XCTAssertTrue(retiredState.showsCloseButton)
+
+    // Every toggle/request/release/paste/disconnect path is blocked with zero bridge or CLI dispatch.
+    await viewer1.performViewerInputToggle()
+    await viewer1.performViewerInputAction(release: false)
+    await viewer1.performViewerInputAction(release: true)
+    viewer1.performViewerPaste()
+    viewer1.performViewerDisconnect()
+    XCTAssertEqual(
+      terminal1.browserBridge.setInputHistory, [true],
+      "Retired viewer must never call browserBridge.setInput despite stale bridge state")
+    XCTAssertEqual(terminal1.browserBridge.pasteCallCount, 0)
+    XCTAssertTrue(
+      terminal1.running, "Blocked disconnect on retired session must not send PTY disconnect")
+    let mutationsAfterRetired = await cli.recordedMutations()
+    XCTAssertTrue(mutationsAfterRetired.isEmpty)
+
+    // Also verify live-server omit behavior: when sharingSessions omits retired rows and
+    // retirement occurs on the server right before a click on an active cached viewer,
+    // toggleInput refreshes ReadQuery(.session, id:) and blocks setInput!
+    let terminalMid = ProtectedTerminalSession()
+    terminalMid.configureForTesting(running: true, vnc: true)
+    terminalMid.browserBridge.handleMessage([
+      "type": "inputState",
+      "allowed": false,
+      "requested": false,
+      "canRequest": true,
+    ])
+    await cli.addActiveVNCSession(id: "session_vnc_mid_retire")
+    await cli.setOmitRetiredFromSharingSessions(true)
+    await model.load(ReadQuery(.sharingSessions, id: PreviewIDs.atlas), fresh: true)
+    let controllerMid = SharingViewerController(
+      terminal: terminalMid, initialSessionID: "session_vnc_mid_retire",
+      autoOpen: false, autoPoll: false)
+    let viewerMid = SharingViewer(
+      model: model, target: PreviewIDs.atlas, mode: "vnc", controller: controllerMid)
+    viewerMid.synchronizeSession()
+    XCTAssertTrue(viewerMid.presentation.canRequestControl)
+
+    // Server revokes session_vnc_mid_retire and omits it from sharingSessions right before click:
+    await cli.retireSession(
+      sessionID: "session_vnc_mid_retire", state: "revoked", omitFromSharingSessions: true)
+    await viewerMid.performViewerInputToggle()
+    XCTAssertTrue(
+      terminalMid.browserBridge.setInputHistory.isEmpty,
+      "Pre-dispatch refresh must catch server revocation and block browserBridge.setInput")
+    XCTAssertTrue(viewerMid.presentation.isRetired)
+    XCTAssertEqual(viewerMid.presentation.statusLabel, "Revoked")
+    await cli.setOmitRetiredFromSharingSessions(false)
+
+    // 3. Reconnect isolation: add a new active VNC session alongside retired sessions.
+    //    Old bound viewer1 stays retired on session_founder_vnc; fresh viewer2 binds the new active session.
+    await cli.addActiveVNCSession(id: "session_founder_vnc_reconnected")
+    await model.load(ReadQuery(.sharingSessions, id: PreviewIDs.atlas), fresh: true)
+    viewer1.synchronizeSession()
+    XCTAssertEqual(viewer1.presentation.boundSessionID, "session_founder_vnc")
+    XCTAssertTrue(viewer1.presentation.isRetired)
+    XCTAssertEqual(viewer1.presentation.statusLabel, "Closed")
+    await viewer1.performViewerInputToggle()
+    XCTAssertEqual(terminal1.browserBridge.setInputHistory, [true])
+
+    let terminal2 = ProtectedTerminalSession()
+    terminal2.configureForTesting(running: true, vnc: true)
+    terminal2.browserBridge.handleMessage([
+      "type": "inputState",
+      "allowed": false,
+      "requested": false,
+      "canRequest": true,
+    ])
+    let controller2 = SharingViewerController(
+      terminal: terminal2, autoOpen: false, autoPoll: false)
+    let viewer2 = SharingViewer(
+      model: model, target: PreviewIDs.atlas, mode: "vnc", controller: controller2)
+    let window2 = labelTestWindow(
+      frame: NSRect(x: -16000, y: -15000, width: 920, height: 420), highResolution: true)
+    window2.appearance = NSAppearance(named: .aqua)
+    let host2 = NSHostingController(
+      rootView: viewer2.frame(width: 920, height: 420).environment(\.colorScheme, .light))
+    window2.contentViewController = host2
+    window2.orderBack(nil)
+    defer {
+      window2.orderOut(nil)
+      window2.contentViewController = nil
+    }
+    let rawReconnectedOCR = try await settleViewer(
+      host2, capture: "macos-eligibility-08-viewer-reconnected-isolated.png")
+    let reconnectedOCR = try XCTUnwrap(rawReconnectedOCR)
+    viewer2.synchronizeSession()
+    XCTAssertTrue(reconnectedOCR.localizedCaseInsensitiveContains("View only"), reconnectedOCR)
+    XCTAssertTrue(
+      reconnectedOCR.localizedCaseInsensitiveContains("Request control"), reconnectedOCR)
+    XCTAssertEqual(viewer2.presentation.boundSessionID, "session_founder_vnc_reconnected")
+    XCTAssertFalse(viewer2.presentation.isRetired)
+    XCTAssertTrue(viewer2.presentation.canRequestControl)
+
+    await viewer2.performViewerInputToggle()
+    XCTAssertEqual(terminal2.browserBridge.setInputHistory, [true])
+    XCTAssertEqual(
+      terminal1.browserBridge.setInputHistory, [true],
+      "Reconnect dispatch must stay isolated to the new viewer instance")
+
+    // Closing retired viewer1 cleans up local helper/bridge without server mutations.
+    viewer1.performViewerClose()
+    XCTAssertTrue(closedViewer1)
+    XCTAssertFalse(terminal1.running)
+    XCTAssertFalse(terminal1.browserBridge.canRequestInput)
+
+    // 4. Terminal (tmux) viewer gates execution output mirror without auto-switching and preserves retired state.
+    let tmuxTerminal = ProtectedTerminalSession()
+    tmuxTerminal.configureForTesting(running: true, vnc: false)
+    let tmuxController = SharingViewerController(
+      terminal: tmuxTerminal, autoOpen: false, autoPoll: false)
+    let tmuxViewer = SharingViewer(
+      model: model, target: PreviewIDs.atlas, mode: "tmux", controller: tmuxController)
+    tmuxViewer.synchronizeSession()
+    XCTAssertEqual(tmuxViewer.presentation.boundSessionID, "session_founder_tmux")
+    XCTAssertFalse(tmuxViewer.presentation.controlButtonEnabled)
+    XCTAssertEqual(tmuxViewer.presentation.blockReason, .executionOutput)
+    await tmuxViewer.performViewerInputToggle()
+    let tmuxBlockedMutations = await cli.recordedMutations()
+    XCTAssertTrue(tmuxBlockedMutations.isEmpty)
+
+    await cli.retireSession(
+      sessionID: "session_founder_tmux", state: "expired", omitFromSharingSessions: false)
+    await model.load(ReadQuery(.sharingSessions, id: PreviewIDs.atlas), fresh: true)
+    tmuxViewer.synchronizeSession()
+    XCTAssertTrue(tmuxViewer.presentation.isRetired)
+    XCTAssertEqual(tmuxViewer.presentation.statusLabel, "Expired")
+    await tmuxViewer.performViewerInputToggle()
+    let finalMutations = await cli.recordedMutations()
+    XCTAssertTrue(finalMutations.isEmpty)
+
+    await model.shutdown()
+  }
 }
 
 private struct RecordedSharingMutation: Equatable, Sendable {
@@ -873,6 +1124,7 @@ private actor SharingEligibilityLifecycleFixtureCLI: AgentCLI {
   private var sharingRecord: JSONValue
   private var sessions: [JSONValue]
   private var mutations: [RecordedSharingMutation] = []
+  private var omitRetiredFromSharingSessions = false
 
   init(founder: Bool) {
     self.preview = PreviewCLI(founder: founder)
@@ -977,6 +1229,42 @@ private actor SharingEligibilityLifecycleFixtureCLI: AgentCLI {
     sessions[idx] = .object(obj)
   }
 
+  func setOmitRetiredFromSharingSessions(_ omit: Bool) {
+    omitRetiredFromSharingSessions = omit
+  }
+
+  func retireSession(sessionID: String, state: String, omitFromSharingSessions: Bool) {
+    omitRetiredFromSharingSessions = omitFromSharingSessions
+    guard let idx = sessions.firstIndex(where: { $0.id == sessionID }),
+      var obj = sessions[idx].object
+    else { return }
+    obj["state"] = .string(state)
+    obj["server_observed_at"] = .integer(now + 180)
+    obj["revision"] = .integer((obj["revision"]?.integer ?? 1) + 1)
+    sessions[idx] = .object(obj)
+  }
+
+  func addActiveVNCSession(id: String) {
+    let selRev = sharingRecord["selection_revision"]?.integer ?? 1
+    sessions.append(
+      .object([
+        "id": .string(id),
+        "purpose": .string("sharing"),
+        "requester_id": .string(PreviewIDs.mira),
+        "target_id": .string(PreviewIDs.atlas),
+        "mode": .string("vnc"),
+        "screen_id": .string("atlas-display-1"),
+        "selection_revision": .integer(selRev),
+        "state": .string("active"),
+        "open_requested": .bool(true),
+        "input_granted": .bool(false),
+        "expires_at": .integer(0),
+        "created_at": .integer(now + 240),
+        "server_observed_at": .integer(now + 240),
+        "revision": .integer(1),
+      ]))
+  }
+
   func injectRetiredStaleAndReconnectedScenario() {
     let selRev = sharingRecord["selection_revision"]?.integer ?? 3
     sessions = [
@@ -1076,7 +1364,13 @@ private actor SharingEligibilityLifecycleFixtureCLI: AgentCLI {
       return CLIResponse(data: .array(list), operationID: nil, warnings: [])
     case .sharing:
       return CLIResponse(data: sharingRecord, operationID: nil, warnings: [])
-    case .sharingSessions, .sessions:
+    case .sharingSessions:
+      let list =
+        omitRetiredFromSharingSessions
+        ? sessions.filter { !SharingSessionPolicy.isRetired($0, treatEmptyStateAsRetired: true) }
+        : sessions
+      return CLIResponse(data: .array(list), operationID: nil, warnings: [])
+    case .sessions:
       return CLIResponse(data: .array(sessions), operationID: nil, warnings: [])
     case .session:
       guard let found = sessions.first(where: { $0.id == query.id }) else {

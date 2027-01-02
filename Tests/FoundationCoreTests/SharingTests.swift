@@ -640,4 +640,331 @@ final class SharingTests: XCTestCase {
     XCTAssertFalse(timedEval.showsControlButton)
     XCTAssertFalse(timedEval.showsDisconnectButton)
   }
+
+  func testSharingViewerBinderAndControlEvaluationBlockStaleBridgeOnRetirementAndIsolateReconnect()
+    throws
+  {
+    let founderID = "agent_founder"
+    let workerID = "agent_worker"
+    let now: Int64 = 1_800_000_000
+
+    let agents: [JSONValue] = [
+      .object([
+        "id": .string(founderID), "name": .string("Founder"), "founder": .bool(true),
+        "active": .bool(true),
+      ]),
+      .object([
+        "id": .string(workerID), "name": .string("MacWorker"), "founder": .bool(false),
+        "active": .bool(true),
+      ]),
+    ]
+    let screens: [JSONValue] = [
+      .object([
+        "id": .string("display-main"), "name": .string("Built-in Display"),
+        "scope": .string("screen"), "width": .integer(1470), "height": .integer(956),
+      ])
+    ]
+    let selection: JSONValue = .object([
+      "agent_id": .string(workerID),
+      "terminals": .array([]),
+      "terminal_id": .string(""),
+      "screen_id": .string("display-main"),
+      "selection_revision": .integer(1),
+      "revision": .integer(1),
+      "server_observed_at": .integer(now),
+    ])
+
+    // 1. Fail closed when no session record is loaded yet, even if VNC bridge reports canRequestInput=true.
+    let emptyRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: nil,
+      retainedSession: nil,
+      sharingSessions: [],
+      sharingSessionsLoaded: false,
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    let emptyEval = SharingSessionPolicy.evaluateViewer(
+      resolution: emptyRes,
+      mode: "vnc",
+      sharingSelection: selection,
+      targetScreens: screens,
+      agents: agents,
+      actorID: founderID,
+      actorIsFounder: true,
+      sharingAvailable: true,
+      helperRunning: true,
+      opening: true,
+      bridgeCanRequestInput: true,
+      bridgeInputAllowed: true,
+      bridgeInputRequested: true)
+    XCTAssertNil(emptyEval.boundSessionID)
+    XCTAssertFalse(emptyEval.controlButtonEnabled)
+    XCTAssertFalse(emptyEval.canRequestControl)
+    XCTAssertFalse(emptyEval.canCancelOrRelease)
+    XCTAssertFalse(emptyEval.inputGranted)
+    XCTAssertFalse(emptyEval.pasteButtonEnabled)
+
+    // 2. Active VNC session binds boundSessionID and permits bridge-backed control lifecycle.
+    let activeVNC: JSONValue = .object([
+      "id": .string("session_vnc_1"),
+      "purpose": .string("sharing"),
+      "requester_id": .string(founderID),
+      "target_id": .string(workerID),
+      "mode": .string("vnc"),
+      "screen_id": .string("display-main"),
+      "selection_revision": .integer(1),
+      "state": .string("active"),
+      "open_requested": .bool(true),
+      "expires_at": .integer(0),
+      "created_at": .integer(now),
+      "server_observed_at": .integer(now),
+      "revision": .integer(1),
+    ])
+    let boundRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: nil,
+      retainedSession: nil,
+      sharingSessions: [activeVNC],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertEqual(boundRes.boundSessionID, "session_vnc_1")
+
+    let grantedEval = SharingSessionPolicy.evaluateViewer(
+      resolution: boundRes,
+      mode: "vnc",
+      sharingSelection: selection,
+      targetScreens: screens,
+      agents: agents,
+      actorID: founderID,
+      actorIsFounder: true,
+      sharingAvailable: true,
+      helperRunning: true,
+      opening: true,
+      bridgeCanRequestInput: true,
+      bridgeInputAllowed: true,
+      bridgeInputRequested: false)
+    XCTAssertEqual(grantedEval.statusLabel, "Control enabled")
+    XCTAssertEqual(grantedEval.controlAction, .releaseControl)
+    XCTAssertTrue(grantedEval.canCancelOrRelease)
+    XCTAssertTrue(grantedEval.pasteButtonEnabled)
+
+    // 3. Vanished from active sharingSessions (before direct session fetch completes) fails closed immediately.
+    let vanishedRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: boundRes.boundSessionID,
+      retainedSession: boundRes.retainedSession,
+      wasObservedInSharingSessions: boundRes.wasObservedInSharingSessions,
+      sharingSessions: [],
+      sharingSessionsLoaded: true,
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertTrue(vanishedRes.vanishedFromSharingSessions)
+    let vanishedEval = SharingSessionPolicy.evaluateViewer(
+      resolution: vanishedRes,
+      mode: "vnc",
+      sharingSelection: selection,
+      targetScreens: screens,
+      agents: agents,
+      actorID: founderID,
+      actorIsFounder: true,
+      sharingAvailable: true,
+      helperRunning: true,
+      opening: true,
+      bridgeCanRequestInput: true,
+      bridgeInputAllowed: true,
+      bridgeInputRequested: false)
+    XCTAssertFalse(vanishedEval.controlButtonEnabled)
+    XCTAssertFalse(vanishedEval.canRequestControl)
+    XCTAssertFalse(vanishedEval.canCancelOrRelease)
+    XCTAssertFalse(vanishedEval.inputGranted)
+    XCTAssertFalse(vanishedEval.pasteButtonEnabled)
+
+    // 4. Every server-reported retired state overrides stale bridge state, hides control/paste/disconnect, and stays latched.
+    for (rawState, expectedLabel) in [
+      ("closed", "Closed"),
+      ("revoked", "Revoked"),
+      ("expired", "Expired"),
+      ("denied", "Denied"),
+      ("failed", "Failed"),
+    ] {
+      let retiredVNC: JSONValue = .object([
+        "id": .string("session_vnc_1"),
+        "purpose": .string("sharing"),
+        "requester_id": .string(founderID),
+        "target_id": .string(workerID),
+        "mode": .string("vnc"),
+        "screen_id": .string("display-main"),
+        "selection_revision": .integer(1),
+        "state": .string(rawState),
+        "input_requested_by": .string(founderID),
+        "input_granted": .bool(true),
+        "expires_at": .integer(0),
+        "server_observed_at": .integer(now + 30),
+        "revision": .integer(3),
+      ])
+      let retiredRes = SharingViewerSessionBinder.resolve(
+        boundSessionID: boundRes.boundSessionID,
+        retainedSession: boundRes.retainedSession,
+        wasObservedInSharingSessions: true,
+        sharingSessions: [retiredVNC],
+        target: workerID,
+        mode: "vnc",
+        actorID: founderID,
+        actorIsFounder: true,
+        agents: agents)
+      let viewerEval = SharingSessionPolicy.evaluateViewer(
+        resolution: retiredRes,
+        mode: "vnc",
+        sharingSelection: selection,
+        targetScreens: screens,
+        agents: agents,
+        actorID: founderID,
+        actorIsFounder: true,
+        sharingAvailable: true,
+        helperRunning: true,
+        opening: true,
+        bridgeCanRequestInput: true,
+        bridgeInputAllowed: true,
+        bridgeInputRequested: true)
+      XCTAssertEqual(viewerEval.boundSessionID, "session_vnc_1", rawState)
+      XCTAssertTrue(viewerEval.isRetired, rawState)
+      XCTAssertEqual(viewerEval.statusLabel, expectedLabel, rawState)
+      XCTAssertFalse(viewerEval.inputGranted, rawState)
+      XCTAssertFalse(viewerEval.inputRequested, rawState)
+      XCTAssertFalse(viewerEval.showsControlButton, rawState)
+      XCTAssertFalse(viewerEval.controlButtonEnabled, rawState)
+      XCTAssertFalse(viewerEval.canRequestControl, rawState)
+      XCTAssertFalse(viewerEval.canCancelOrRelease, rawState)
+      XCTAssertFalse(viewerEval.showsPasteButton, rawState)
+      XCTAssertFalse(viewerEval.pasteButtonEnabled, rawState)
+      XCTAssertFalse(viewerEval.showsDisconnectButton, rawState)
+      XCTAssertTrue(viewerEval.showsCloseButton, rawState)
+      XCTAssertNotNil(viewerEval.explanation, rawState)
+
+      // Even if subsequent sharingSessions polls omit retired records, retainedSession preserves retirement.
+      let postOmitRes = SharingViewerSessionBinder.resolve(
+        boundSessionID: retiredRes.boundSessionID,
+        retainedSession: retiredRes.retainedSession,
+        wasObservedInSharingSessions: true,
+        sharingSessions: [],
+        sharingSessionsLoaded: true,
+        target: workerID,
+        mode: "vnc",
+        actorID: founderID,
+        actorIsFounder: true,
+        agents: agents)
+      XCTAssertFalse(postOmitRes.vanishedFromSharingSessions, rawState)
+      let postOmitEval = SharingSessionPolicy.evaluateViewer(
+        resolution: postOmitRes,
+        mode: "vnc",
+        sharingSelection: selection,
+        targetScreens: screens,
+        agents: agents,
+        actorID: founderID,
+        actorIsFounder: true,
+        sharingAvailable: true,
+        helperRunning: true,
+        opening: true,
+        bridgeCanRequestInput: true,
+        bridgeInputAllowed: true)
+      XCTAssertTrue(postOmitEval.isRetired, rawState)
+      XCTAssertEqual(postOmitEval.statusLabel, expectedLabel, rawState)
+      XCTAssertFalse(postOmitEval.canRequestControl, rawState)
+      XCTAssertFalse(postOmitEval.canCancelOrRelease, rawState)
+    }
+
+    // 5. Reconnect isolation: old bound viewer stays retired on session_vnc_1 while new viewer binds session_vnc_2.
+    let closedOld: JSONValue = .object([
+      "id": .string("session_vnc_1"),
+      "purpose": .string("sharing"),
+      "requester_id": .string(founderID),
+      "target_id": .string(workerID),
+      "mode": .string("vnc"),
+      "screen_id": .string("display-main"),
+      "selection_revision": .integer(1),
+      "state": .string("closed"),
+      "expires_at": .integer(0),
+      "created_at": .integer(now),
+      "server_observed_at": .integer(now + 40),
+      "revision": .integer(4),
+    ])
+    let activeNew: JSONValue = .object([
+      "id": .string("session_vnc_2"),
+      "purpose": .string("sharing"),
+      "requester_id": .string(founderID),
+      "target_id": .string(workerID),
+      "mode": .string("vnc"),
+      "screen_id": .string("display-main"),
+      "selection_revision": .integer(1),
+      "state": .string("active"),
+      "open_requested": .bool(true),
+      "expires_at": .integer(0),
+      "created_at": .integer(now + 45),
+      "server_observed_at": .integer(now + 45),
+      "revision": .integer(1),
+    ])
+
+    let oldViewerWithReconnectPresent = SharingViewerSessionBinder.resolve(
+      boundSessionID: "session_vnc_1",
+      retainedSession: closedOld,
+      wasObservedInSharingSessions: true,
+      sharingSessions: [closedOld, activeNew],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertEqual(oldViewerWithReconnectPresent.boundSessionID, "session_vnc_1")
+    let oldViewerEval = SharingSessionPolicy.evaluateViewer(
+      resolution: oldViewerWithReconnectPresent,
+      mode: "vnc",
+      sharingSelection: selection,
+      targetScreens: screens,
+      agents: agents,
+      actorID: founderID,
+      actorIsFounder: true,
+      sharingAvailable: true,
+      helperRunning: true,
+      opening: true,
+      bridgeCanRequestInput: true,
+      bridgeInputAllowed: true)
+    XCTAssertTrue(oldViewerEval.isRetired)
+    XCTAssertEqual(oldViewerEval.statusLabel, "Closed")
+    XCTAssertFalse(oldViewerEval.canRequestControl)
+    XCTAssertFalse(oldViewerEval.canCancelOrRelease)
+
+    let reconnectedViewerRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: nil,
+      retainedSession: nil,
+      sharingSessions: [closedOld, activeNew],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertEqual(reconnectedViewerRes.boundSessionID, "session_vnc_2")
+    let reconnectedViewerEval = SharingSessionPolicy.evaluateViewer(
+      resolution: reconnectedViewerRes,
+      mode: "vnc",
+      sharingSelection: selection,
+      targetScreens: screens,
+      agents: agents,
+      actorID: founderID,
+      actorIsFounder: true,
+      sharingAvailable: true,
+      helperRunning: true,
+      opening: true,
+      bridgeCanRequestInput: true,
+      bridgeInputAllowed: false,
+      bridgeInputRequested: false)
+    XCTAssertFalse(reconnectedViewerEval.isRetired)
+    XCTAssertEqual(reconnectedViewerEval.statusLabel, "View only")
+    XCTAssertTrue(reconnectedViewerEval.canRequestControl)
+  }
 }

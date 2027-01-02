@@ -154,6 +154,272 @@ public struct SharingSessionEvaluation: Equatable, Sendable, Identifiable {
   }
 }
 
+public struct SharingViewerResolution: Equatable, Sendable {
+  public let boundSessionID: String?
+  public let retainedSession: JSONValue?
+  public let wasObservedInSharingSessions: Bool
+  public let effectiveSession: JSONValue?
+  public let vanishedFromSharingSessions: Bool
+
+  public init(
+    boundSessionID: String?,
+    retainedSession: JSONValue?,
+    wasObservedInSharingSessions: Bool,
+    effectiveSession: JSONValue?,
+    vanishedFromSharingSessions: Bool
+  ) {
+    self.boundSessionID = boundSessionID
+    self.retainedSession = retainedSession
+    self.wasObservedInSharingSessions = wasObservedInSharingSessions
+    self.effectiveSession = effectiveSession
+    self.vanishedFromSharingSessions = vanishedFromSharingSessions
+  }
+}
+
+public struct SharingViewerControlEvaluation: Equatable, Sendable {
+  public let boundSessionID: String?
+  public let sessionEvaluation: SharingSessionEvaluation?
+  public let isRetired: Bool
+  public let effectiveState: String
+  public let statusLabel: String
+  public let inputGranted: Bool
+  public let inputRequested: Bool
+  public let controlAction: SharingControlAction?
+  public let showsStatusLabel: Bool
+  public let showsControlButton: Bool
+  public let controlButtonEnabled: Bool
+  public let showsPasteButton: Bool
+  public let pasteButtonEnabled: Bool
+  public let showsDisconnectButton: Bool
+  public let showsCloseButton: Bool
+  public let blockReason: SharingControlBlockReason?
+  public let explanation: String?
+
+  public var canRequestControl: Bool {
+    !isRetired && controlAction == .requestControl && controlButtonEnabled
+  }
+
+  public var canCancelOrRelease: Bool {
+    !isRetired
+      && (controlAction == .cancelRequest || controlAction == .releaseControl)
+      && controlButtonEnabled
+  }
+}
+
+public enum SharingViewerSessionBinder {
+  private static func normalizedID(_ session: JSONValue?) -> String {
+    (session?.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private static func matchesTargetAndMode(
+    _ session: JSONValue, target: String, mode: String
+  ) -> Bool {
+    guard !normalizedID(session).isEmpty else { return false }
+    let sessionMode = (session["mode"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    guard sessionMode == mode else { return false }
+    let sessionTarget = (session["target_id"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    guard sessionTarget.isEmpty || sessionTarget == target else { return false }
+    let purpose = (session["purpose"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    return purpose.isEmpty || purpose == "sharing"
+  }
+
+  private static func matchesViewerActor(
+    _ session: JSONValue,
+    target: String,
+    mode: String,
+    actorID: String?,
+    actorIsFounder: Bool,
+    agents: [JSONValue]
+  ) -> Bool {
+    guard matchesTargetAndMode(session, target: target, mode: mode) else { return false }
+    let trimmedActor = (actorID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let requester = (session["requester_id"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    guard !trimmedActor.isEmpty, requester == trimmedActor else { return false }
+    if actorIsFounder {
+      return !SharingSessionPolicy.isDelegateSession(
+        session, agents: agents, actorID: actorID, actorIsFounder: true)
+    }
+    return true
+  }
+
+  public static func preferredSnapshot(
+    _ current: JSONValue?, _ candidate: JSONValue
+  ) -> JSONValue {
+    guard let current else { return candidate }
+    let curRetired = SharingSessionPolicy.isRetired(current, treatEmptyStateAsRetired: false)
+    let candRetired = SharingSessionPolicy.isRetired(candidate, treatEmptyStateAsRetired: false)
+    if candRetired != curRetired {
+      return candRetired ? candidate : current
+    }
+    let curRev = current["revision"]?.integer ?? 0
+    let candRev = candidate["revision"]?.integer ?? 0
+    if candRev != curRev {
+      return candRev > curRev ? candidate : current
+    }
+    let curObs = current["server_observed_at"]?.integer ?? 0
+    let candObs = candidate["server_observed_at"]?.integer ?? 0
+    if candObs != curObs {
+      return candObs > curObs ? candidate : current
+    }
+    return candidate
+  }
+
+  public static func resolve(
+    boundSessionID: String?,
+    retainedSession: JSONValue?,
+    wasObservedInSharingSessions: Bool = false,
+    sharingStatusSession: JSONValue? = nil,
+    directSession: JSONValue? = nil,
+    sharingSessions: [JSONValue],
+    sharingSessionsLoaded: Bool = true,
+    allSessions: [JSONValue] = [],
+    target: String,
+    mode: String,
+    actorID: String?,
+    actorIsFounder: Bool,
+    agents: [JSONValue]
+  ) -> SharingViewerResolution {
+    var activeBoundID = (boundSessionID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if activeBoundID.isEmpty, let status = sharingStatusSession,
+      matchesTargetAndMode(status, target: target, mode: mode)
+    {
+      activeBoundID = normalizedID(status)
+    }
+
+    if !activeBoundID.isEmpty {
+      var best: JSONValue?
+      if normalizedID(retainedSession) == activeBoundID, let retainedSession {
+        best = preferredSnapshot(best, retainedSession)
+      }
+      for item in allSessions where normalizedID(item) == activeBoundID {
+        best = preferredSnapshot(best, item)
+      }
+      for item in sharingSessions where normalizedID(item) == activeBoundID {
+        best = preferredSnapshot(best, item)
+      }
+      if normalizedID(directSession) == activeBoundID, let directSession {
+        best = preferredSnapshot(best, directSession)
+      }
+      if normalizedID(sharingStatusSession) == activeBoundID, let sharingStatusSession {
+        best = preferredSnapshot(best, sharingStatusSession)
+      }
+      let inSharing = sharingSessions.contains { normalizedID($0) == activeBoundID }
+      let observed = wasObservedInSharingSessions || inSharing
+      let retired =
+        best.map { SharingSessionPolicy.isRetired($0, treatEmptyStateAsRetired: true) } ?? false
+      let vanished = observed && sharingSessionsLoaded && !inSharing && !retired
+      return SharingViewerResolution(
+        boundSessionID: activeBoundID,
+        retainedSession: best,
+        wasObservedInSharingSessions: observed,
+        effectiveSession: best,
+        vanishedFromSharingSessions: vanished)
+    }
+
+    var orderedIDs: [String] = []
+    var mergedByID: [String: JSONValue] = [:]
+    for item in sharingSessions + allSessions
+    where matchesViewerActor(
+      item, target: target, mode: mode, actorID: actorID, actorIsFounder: actorIsFounder,
+      agents: agents)
+    {
+      let sid = normalizedID(item)
+      if mergedByID[sid] == nil {
+        orderedIDs.append(sid)
+      }
+      mergedByID[sid] = preferredSnapshot(mergedByID[sid], item)
+    }
+
+    let candidates = orderedIDs.compactMap { mergedByID[$0] }
+    let nonRetired = candidates.filter {
+      !SharingSessionPolicy.isRetired($0, treatEmptyStateAsRetired: true)
+    }
+    if !nonRetired.isEmpty {
+      var chosen = nonRetired[0]
+      for item in nonRetired.dropFirst() {
+        if isBetterLiveCandidate(item, than: chosen) {
+          chosen = item
+        }
+      }
+      let chosenID = normalizedID(chosen)
+      let inSharing = sharingSessions.contains { normalizedID($0) == chosenID }
+      return SharingViewerResolution(
+        boundSessionID: chosenID,
+        retainedSession: chosen,
+        wasObservedInSharingSessions: inSharing,
+        effectiveSession: chosen,
+        vanishedFromSharingSessions: false)
+    }
+
+    let retired = candidates.filter {
+      SharingSessionPolicy.isRetired($0, treatEmptyStateAsRetired: true)
+    }
+    if !retired.isEmpty {
+      var latestRetired = retired[0]
+      for item in retired.dropFirst() {
+        if isNewerRetiredCandidate(item, than: latestRetired) {
+          latestRetired = item
+        }
+      }
+      return SharingViewerResolution(
+        boundSessionID: nil,
+        retainedSession: nil,
+        wasObservedInSharingSessions: false,
+        effectiveSession: latestRetired,
+        vanishedFromSharingSessions: false)
+    }
+
+    return SharingViewerResolution(
+      boundSessionID: nil,
+      retainedSession: nil,
+      wasObservedInSharingSessions: false,
+      effectiveSession: nil,
+      vanishedFromSharingSessions: false)
+  }
+
+  private static func isBetterLiveCandidate(_ candidate: JSONValue, than incumbent: JSONValue)
+    -> Bool
+  {
+    let candState = SharingSessionPolicy.effectiveState(of: candidate)
+    let incState = SharingSessionPolicy.effectiveState(of: incumbent)
+    let candLive = SharingSessionPolicy.liveSharingStates.contains(candState)
+    let incLive = SharingSessionPolicy.liveSharingStates.contains(incState)
+    if candLive != incLive { return candLive }
+    let candActive = candState == "active"
+    let incActive = incState == "active"
+    if candActive != incActive { return candActive }
+    let candOpen = candidate["open_requested"]?.boolean == true
+    let incOpen = incumbent["open_requested"]?.boolean == true
+    if candOpen != incOpen { return candOpen }
+    let candCreated = candidate["created_at"]?.integer ?? 0
+    let incCreated = incumbent["created_at"]?.integer ?? 0
+    if candCreated != incCreated { return candCreated > incCreated }
+    let candRev = candidate["revision"]?.integer ?? 0
+    let incRev = incumbent["revision"]?.integer ?? 0
+    if candRev != incRev { return candRev > incRev }
+    return true
+  }
+
+  private static func isNewerRetiredCandidate(_ candidate: JSONValue, than incumbent: JSONValue)
+    -> Bool
+  {
+    let candCreated = candidate["created_at"]?.integer ?? 0
+    let incCreated = incumbent["created_at"]?.integer ?? 0
+    if candCreated != incCreated { return candCreated > incCreated }
+    let candObs = candidate["server_observed_at"]?.integer ?? 0
+    let incObs = incumbent["server_observed_at"]?.integer ?? 0
+    if candObs != incObs { return candObs > incObs }
+    let candRev = candidate["revision"]?.integer ?? 0
+    let incRev = incumbent["revision"]?.integer ?? 0
+    if candRev != incRev { return candRev > incRev }
+    return true
+  }
+}
+
 public enum SharingSessionPolicy {
   public static let terminalStates: Set<String> = [
     "denied", "revoked", "closed", "expired", "failed",
@@ -476,6 +742,212 @@ public enum SharingSessionPolicy {
       blockReason: check.reason,
       explanation: check.explanation,
       recordedResourceID: recordedResourceID)
+  }
+
+  public static func evaluateViewer(
+    resolution: SharingViewerResolution,
+    mode: String,
+    sharingSelection: JSONValue?,
+    targetScreens: [JSONValue],
+    agents: [JSONValue],
+    actorID: String?,
+    actorIsFounder: Bool,
+    sharingAvailable: Bool,
+    helperRunning: Bool,
+    opening: Bool,
+    busyInput: Bool = false,
+    isWriting: Bool = false,
+    bridgeCanRequestInput: Bool = false,
+    bridgeInputAllowed: Bool = false,
+    bridgeInputRequested: Bool = false
+  ) -> SharingViewerControlEvaluation {
+    let baseEval: SharingSessionEvaluation? = resolution.effectiveSession.map { session in
+      evaluate(
+        session: session,
+        sharingSelection: sharingSelection,
+        targetScreens: targetScreens,
+        agents: agents,
+        actorID: actorID,
+        actorIsFounder: actorIsFounder,
+        sharingAvailable: sharingAvailable,
+        isWriting: isWriting,
+        changingInputSessionID: busyInput ? session.id : nil,
+        hasCloseHandler: false)
+    }
+
+    if let eval = baseEval, eval.isRetired {
+      let resolvedID = resolution.boundSessionID ?? (eval.id.isEmpty ? nil : eval.id)
+      return SharingViewerControlEvaluation(
+        boundSessionID: resolvedID,
+        sessionEvaluation: eval,
+        isRetired: true,
+        effectiveState: eval.effectiveState,
+        statusLabel: eval.statusLabel,
+        inputGranted: false,
+        inputRequested: false,
+        controlAction: nil,
+        showsStatusLabel: true,
+        showsControlButton: false,
+        controlButtonEnabled: false,
+        showsPasteButton: false,
+        pasteButtonEnabled: false,
+        showsDisconnectButton: false,
+        showsCloseButton: true,
+        blockReason: eval.blockReason,
+        explanation: eval.explanation)
+    }
+
+    if resolution.vanishedFromSharingSessions || baseEval == nil {
+      let showsToolbarControls = actorIsFounder && helperRunning
+      let reason: String?
+      if resolution.vanishedFromSharingSessions {
+        reason =
+          "Session is no longer listed as active; verifying current session state before allowing input control."
+      } else if showsToolbarControls {
+        reason = "Verifying sharing session state before requesting input control."
+      } else {
+        reason = nil
+      }
+      return SharingViewerControlEvaluation(
+        boundSessionID: resolution.boundSessionID,
+        sessionEvaluation: baseEval,
+        isRetired: false,
+        effectiveState: baseEval?.effectiveState ?? "",
+        statusLabel: "View only",
+        inputGranted: false,
+        inputRequested: false,
+        controlAction: showsToolbarControls ? .requestControl : nil,
+        showsStatusLabel: showsToolbarControls,
+        showsControlButton: showsToolbarControls,
+        controlButtonEnabled: false,
+        showsPasteButton: showsToolbarControls,
+        pasteButtonEnabled: false,
+        showsDisconnectButton: helperRunning,
+        showsCloseButton: !helperRunning && !opening,
+        blockReason: .selectionLoading,
+        explanation: reason)
+    }
+
+    let eval = baseEval!
+    let resolvedID = resolution.boundSessionID ?? (eval.id.isEmpty ? nil : eval.id)
+    guard helperRunning else {
+      return SharingViewerControlEvaluation(
+        boundSessionID: resolvedID,
+        sessionEvaluation: eval,
+        isRetired: false,
+        effectiveState: eval.effectiveState,
+        statusLabel: eval.statusLabel,
+        inputGranted: false,
+        inputRequested: false,
+        controlAction: nil,
+        showsStatusLabel: false,
+        showsControlButton: false,
+        controlButtonEnabled: false,
+        showsPasteButton: false,
+        pasteButtonEnabled: false,
+        showsDisconnectButton: false,
+        showsCloseButton: !opening,
+        blockReason: eval.blockReason,
+        explanation: nil)
+    }
+
+    if !actorIsFounder || eval.isDelegateSession || !eval.isLiveSharing {
+      return SharingViewerControlEvaluation(
+        boundSessionID: resolvedID,
+        sessionEvaluation: eval,
+        isRetired: false,
+        effectiveState: eval.effectiveState,
+        statusLabel: eval.statusLabel,
+        inputGranted: false,
+        inputRequested: false,
+        controlAction: nil,
+        showsStatusLabel: actorIsFounder,
+        showsControlButton: false,
+        controlButtonEnabled: false,
+        showsPasteButton: false,
+        pasteButtonEnabled: false,
+        showsDisconnectButton: true,
+        showsCloseButton: false,
+        blockReason: eval.blockReason,
+        explanation: eval.explanation)
+    }
+
+    let session = resolution.effectiveSession!
+    let requestCheck = checkRequestEligibility(
+      session: session,
+      mode: mode,
+      sharingSelection: sharingSelection,
+      targetScreens: targetScreens,
+      sharingAvailable: sharingAvailable)
+    let useBridgeState =
+      mode == "vnc" && bridgeCanRequestInput
+      && (requestCheck.eligible || eval.inputGranted || eval.inputRequested)
+    let effectiveGranted = useBridgeState ? bridgeInputAllowed : eval.inputGranted
+    let effectiveRequested =
+      !effectiveGranted && (useBridgeState ? bridgeInputRequested : eval.inputRequested)
+
+    if effectiveGranted {
+      let enabled = sharingAvailable && !isWriting && !busyInput
+      return SharingViewerControlEvaluation(
+        boundSessionID: resolvedID,
+        sessionEvaluation: eval,
+        isRetired: false,
+        effectiveState: eval.effectiveState,
+        statusLabel: "Control enabled",
+        inputGranted: true,
+        inputRequested: false,
+        controlAction: .releaseControl,
+        showsStatusLabel: true,
+        showsControlButton: true,
+        controlButtonEnabled: enabled,
+        showsPasteButton: true,
+        pasteButtonEnabled: !busyInput,
+        showsDisconnectButton: true,
+        showsCloseButton: false,
+        blockReason: sharingAvailable ? nil : .founderRequired,
+        explanation: nil)
+    }
+
+    if effectiveRequested {
+      let enabled = sharingAvailable && !isWriting && !busyInput
+      return SharingViewerControlEvaluation(
+        boundSessionID: resolvedID,
+        sessionEvaluation: eval,
+        isRetired: false,
+        effectiveState: eval.effectiveState,
+        statusLabel: "Waiting for handoff",
+        inputGranted: false,
+        inputRequested: true,
+        controlAction: .cancelRequest,
+        showsStatusLabel: true,
+        showsControlButton: true,
+        controlButtonEnabled: enabled,
+        showsPasteButton: true,
+        pasteButtonEnabled: false,
+        showsDisconnectButton: true,
+        showsCloseButton: false,
+        blockReason: sharingAvailable ? nil : .founderRequired,
+        explanation: nil)
+    }
+
+    return SharingViewerControlEvaluation(
+      boundSessionID: resolvedID,
+      sessionEvaluation: eval,
+      isRetired: false,
+      effectiveState: eval.effectiveState,
+      statusLabel: "View only",
+      inputGranted: false,
+      inputRequested: false,
+      controlAction: .requestControl,
+      showsStatusLabel: true,
+      showsControlButton: true,
+      controlButtonEnabled: requestCheck.eligible && !isWriting && !busyInput,
+      showsPasteButton: true,
+      pasteButtonEnabled: false,
+      showsDisconnectButton: true,
+      showsCloseButton: false,
+      blockReason: requestCheck.reason,
+      explanation: requestCheck.explanation)
   }
 
   private static func checkRequestEligibility(

@@ -7,13 +7,15 @@ import SwiftUI
 final class SharingWindowEntry: NSObject, NSWindowDelegate {
   let key: String
   let window: NSWindow
+  let controller: SharingViewerController
   var userResized = false
   var programmaticResize = false
   var onWillClose: (() -> Void)?
 
-  init(key: String, window: NSWindow) {
+  init(key: String, window: NSWindow, controller: SharingViewerController) {
     self.key = key
     self.window = window
+    self.controller = controller
     super.init()
     window.delegate = self
   }
@@ -79,9 +81,23 @@ final class SharingWindowPresenter {
   func present(model: AppModel, target: String, mode: String) {
     let key = "\(target):\(mode)"
     if let existing = entries[key] {
-      existing.window.makeKeyAndOrderFront(nil)
-      NSApplication.shared.activate(ignoringOtherApps: true)
-      return
+      existing.controller.synchronize(
+        model: model, target: target, mode: mode,
+        operationID: existing.controller.terminal.operationID)
+      let retired =
+        existing.controller.retainedSession.map {
+          SharingSessionPolicy.isRetired($0, treatEmptyStateAsRetired: true)
+        } ?? false
+      if !retired && (existing.controller.terminal.running || existing.controller.opening) {
+        existing.window.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        return
+      }
+      existing.controller.terminal.cancel()
+      existing.controller.terminal.erase()
+      existing.onWillClose = nil
+      existing.window.close()
+      entries.removeValue(forKey: key)
     }
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
@@ -93,7 +109,8 @@ final class SharingWindowPresenter {
     window.collectionBehavior = [.fullScreenPrimary]
     window.title = "\(model.name(for: target)) — \(mode == "vnc" ? "Screen" : "Terminal")"
 
-    let entry = SharingWindowEntry(key: key, window: window)
+    let controller = SharingViewerController()
+    let entry = SharingWindowEntry(key: key, window: window, controller: controller)
     entry.onWillClose = { [weak self] in
       self?.entries.removeValue(forKey: key)
     }
@@ -105,6 +122,7 @@ final class SharingWindowPresenter {
 
     let rootView = SharingViewer(
       model: model, target: target, mode: mode,
+      controller: controller,
       onCloseWindow: { [weak window] in window?.close() },
       onRemoteSizeChanged: { [weak entry] size, force in
         entry?.applyIdealSize(remoteSize: size, mode: mode, force: force)
@@ -116,19 +134,110 @@ final class SharingWindowPresenter {
   }
 }
 
+@MainActor @Observable
+final class SharingViewerController {
+  let terminal: ProtectedTerminalSession
+  let autoOpen: Bool
+  let autoPoll: Bool
+  private(set) var boundSessionID: String?
+  private(set) var retainedSession: JSONValue?
+  private(set) var wasObservedInSharingSessions = false
+  var failure: String?
+  var busyInput = false
+  var opening: Bool
+
+  init(
+    terminal: ProtectedTerminalSession = ProtectedTerminalSession(),
+    initialSessionID: String? = nil,
+    autoOpen: Bool = true,
+    autoPoll: Bool = true
+  ) {
+    self.terminal = terminal
+    let trimmed = (initialSessionID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    self.boundSessionID = trimmed.isEmpty ? nil : trimmed
+    self.autoOpen = autoOpen
+    self.autoPoll = autoPoll
+    self.opening = autoOpen
+  }
+
+  func resolve(
+    model: AppModel,
+    target: String,
+    mode: String,
+    operationID: String?
+  ) -> SharingViewerResolution {
+    let trimmedOp = (operationID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let statusSession =
+      trimmedOp.isEmpty ? nil : model.resource(ReadQuery(.sharingStatus, id: trimmedOp)).value
+    let directSession =
+      boundSessionID.flatMap { sid in
+        sid.isEmpty ? nil : model.resource(ReadQuery(.session, id: sid)).value
+      }
+    let sharingResource = model.resource(ReadQuery(.sharingSessions, id: target))
+    return SharingViewerSessionBinder.resolve(
+      boundSessionID: boundSessionID,
+      retainedSession: retainedSession,
+      wasObservedInSharingSessions: wasObservedInSharingSessions,
+      sharingStatusSession: statusSession,
+      directSession: directSession,
+      sharingSessions: sharingResource.items,
+      sharingSessionsLoaded: sharingResource.value != nil,
+      allSessions: model.resource(ReadQuery(.sessions)).items,
+      target: target,
+      mode: mode,
+      actorID: model.actor?.id,
+      actorIsFounder: model.actor?.founder == true,
+      agents: model.agents)
+  }
+
+  @discardableResult
+  func synchronize(
+    model: AppModel,
+    target: String,
+    mode: String,
+    operationID: String?
+  ) -> SharingViewerResolution {
+    let resolved = resolve(model: model, target: target, mode: mode, operationID: operationID)
+    if boundSessionID != resolved.boundSessionID {
+      boundSessionID = resolved.boundSessionID
+    }
+    if retainedSession != resolved.retainedSession {
+      retainedSession = resolved.retainedSession
+    }
+    if wasObservedInSharingSessions != resolved.wasObservedInSharingSessions {
+      wasObservedInSharingSessions = resolved.wasObservedInSharingSessions
+    }
+    return resolved
+  }
+}
+
 struct SharingViewer: View {
   let model: AppModel
   let target: String
   let mode: String
   var onCloseWindow: (() -> Void)? = nil
   var onRemoteSizeChanged: ((CGSize?, Bool) -> Void)? = nil
-  @State private var terminal = ProtectedTerminalSession()
-  @State private var failure: String?
+  @State private var controller: SharingViewerController
   @State private var showOptions = false
-  @State private var busyInput = false
-  @State private var opening = true
   @Environment(\.dismiss) private var dismiss
 
+  init(
+    model: AppModel,
+    target: String,
+    mode: String,
+    controller: SharingViewerController? = nil,
+    onCloseWindow: (() -> Void)? = nil,
+    onRemoteSizeChanged: ((CGSize?, Bool) -> Void)? = nil
+  ) {
+    self.model = model
+    self.target = target
+    self.mode = mode
+    self.onCloseWindow = onCloseWindow
+    self.onRemoteSizeChanged = onRemoteSizeChanged
+    _controller = State(initialValue: controller ?? SharingViewerController())
+  }
+
+  private var terminal: ProtectedTerminalSession { controller.terminal }
   private var sharingQuery: ReadQuery { ReadQuery(.sharing, id: target) }
   private var sessionsQuery: ReadQuery { ReadQuery(.sharingSessions, id: target) }
   private var selection: JSONValue { model.resource(sharingQuery).value ?? .null }
@@ -139,66 +248,40 @@ struct SharingViewer: View {
     model.connected && model.actor?.founder == true && !model.preview
       && model.availableCommands.contains("share open")
   }
-  private var mySession: JSONValue? {
-    model.resource(sessionsQuery).items.first {
-      $0["mode"]?.string == mode && $0["requester_id"]?.string == model.actor?.id
-        && !SharingSessionPolicy.isRetired($0, treatEmptyStateAsRetired: true)
-        && SharingSessionPolicy.liveSharingStates.contains(
-          SharingSessionPolicy.effectiveState(of: $0))
-        && !SharingSessionPolicy.isDelegateSession(
-          $0, agents: model.agents, actorID: model.actor?.id,
-          actorIsFounder: model.actor?.founder == true)
-    }
+  private var currentResolution: SharingViewerResolution {
+    controller.resolve(
+      model: model, target: target, mode: mode, operationID: terminal.operationID)
   }
-  private var sessionEvaluation: SharingSessionEvaluation? {
-    guard let mySession else { return nil }
-    return SharingSessionPolicy.evaluate(
-      session: mySession,
+  var presentation: SharingViewerControlEvaluation {
+    evaluateCurrentViewerState(ignoringBusyInput: false)
+  }
+  private func evaluateCurrentViewerState(ignoringBusyInput: Bool)
+    -> SharingViewerControlEvaluation
+  {
+    SharingSessionPolicy.evaluateViewer(
+      resolution: currentResolution,
+      mode: mode,
       sharingSelection: model.resource(sharingQuery).value,
       targetScreens: targetScreens,
       agents: model.agents,
       actorID: model.actor?.id,
       actorIsFounder: model.actor?.founder == true,
       sharingAvailable: sharingAvailable,
+      helperRunning: terminal.running,
+      opening: controller.opening,
+      busyInput: ignoringBusyInput ? false : controller.busyInput,
       isWriting: model.writing,
-      changingInputSessionID: busyInput ? mySession.id : nil,
-      hasCloseHandler: false)
-  }
-  private var canToggleViewerInput: Bool {
-    guard !busyInput, terminal.running, model.actor?.founder == true else { return false }
-    if mode == "vnc" && terminal.browserBridge.canRequestInput {
-      if let eval = sessionEvaluation {
-        return eval.canRequestControl || eval.canCancelOrRelease
-      }
-      return true
-    }
-    guard let eval = sessionEvaluation else { return false }
-    return eval.canRequestControl || eval.canCancelOrRelease
-  }
-  private var viewerInputExplanation: String? {
-    if mode == "vnc" && terminal.browserBridge.canRequestInput && sessionEvaluation == nil {
-      return nil
-    }
-    return sessionEvaluation?.explanation
+      bridgeCanRequestInput: terminal.browserBridge.canRequestInput,
+      bridgeInputAllowed: terminal.browserBridge.inputAllowed,
+      bridgeInputRequested: terminal.browserBridge.inputRequested)
   }
   private var effectiveRemoteSize: CGSize? {
     terminal.browserBridge.remoteSize
       ?? SharingWindowPresenter.configuredScreenSize(model: model, target: target)
   }
-  private var inputGranted: Bool {
-    if mode == "vnc" && terminal.browserBridge.canRequestInput {
-      return terminal.browserBridge.inputAllowed
-    }
-    return mySession?["input_granted"]?.boolean == true
-  }
-  private var inputRequested: Bool {
-    if mode == "vnc" && terminal.browserBridge.canRequestInput {
-      return terminal.browserBridge.inputRequested
-    }
-    return !(mySession?["input_requested_by"]?.string ?? "").isEmpty
-  }
 
   var body: some View {
+    let state = presentation
     VStack(spacing: 0) {
       HStack(spacing: 10) {
         Label(
@@ -226,45 +309,49 @@ struct SharingViewer: View {
 
         Spacer()
 
-        if model.actor?.founder == true && terminal.running {
-          if busyInput {
+        if state.showsStatusLabel {
+          if controller.busyInput && !state.isRetired {
             ProgressView().controlSize(.small)
           } else {
-            Text(
-              inputGranted
-                ? "Control enabled" : inputRequested ? "Waiting for handoff" : "View only"
-            )
-            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(state.statusLabel)
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.secondary)
+              .accessibilityIdentifier("sharing-viewer-state")
           }
+        }
+        if state.showsControlButton, let action = state.controlAction {
           Button {
-            let release = inputGranted || inputRequested
+            let release = action.releasesInput
             Task { await toggleInput(release: release) }
           } label: {
             Label(
-              inputGranted
-                ? "Release control"
-                : (inputRequested ? "Cancel request" : "Request control"),
-              systemImage: inputGranted ? "hand.tap.fill" : "hand.tap")
+              action.buttonTitle,
+              systemImage: state.inputGranted ? "hand.tap.fill" : "hand.tap")
           }
           .buttonStyle(.borderedProminent)
-          .tint(inputGranted ? .green : .accentColor)
+          .tint(state.inputGranted ? .green : .accentColor)
           .controlSize(.small)
-          .disabled(!canToggleViewerInput)
+          .disabled(!state.controlButtonEnabled)
+          .accessibilityIdentifier("sharing-viewer-control")
           .help(
-            viewerInputExplanation
-              ?? (inputGranted
+            state.explanation
+              ?? (state.inputGranted
                 ? "Release input control"
-                : (inputRequested ? "Cancel pending input request" : "Request input control")))
+                : (state.inputRequested
+                  ? "Cancel pending input request" : "Request input control")))
+        }
 
+        if state.showsPasteButton {
           Button {
-            terminal.pasteFromSystemClipboard()
+            performViewerPaste()
           } label: {
             Label("Paste", systemImage: "doc.on.clipboard")
           }
           .controlSize(.small)
-          .disabled(!inputGranted)
+          .disabled(!state.pasteButtonEnabled)
+          .accessibilityIdentifier("sharing-viewer-paste")
           .help(
-            inputGranted
+            state.pasteButtonEnabled
               ? "Send current Mac clipboard text to the remote session"
               : "Wait for control before pasting")
         }
@@ -294,15 +381,14 @@ struct SharingViewer: View {
           .frame(width: 480, height: 500)
         }
 
-        if terminal.running {
-          Button("Disconnect") { terminal.disconnect() }
+        if state.showsDisconnectButton {
+          Button("Disconnect") { performViewerDisconnect() }
             .controlSize(.small)
-        } else if !opening {
-          Button("Close") {
-            terminal.erase()
-            if let onCloseWindow { onCloseWindow() } else { dismiss() }
-          }
-          .controlSize(.small)
+            .accessibilityIdentifier("sharing-viewer-disconnect")
+        } else if state.showsCloseButton {
+          Button("Close") { performViewerClose() }
+            .controlSize(.small)
+            .accessibilityIdentifier("sharing-viewer-close")
         }
       }
       .padding(.horizontal, 12)
@@ -311,8 +397,9 @@ struct SharingViewer: View {
 
       Divider()
 
-      if model.actor?.founder == true && terminal.running && !canToggleViewerInput,
-        let explanation = viewerInputExplanation, !explanation.isEmpty
+      if model.actor?.founder == true && (terminal.running || state.isRetired)
+        && !state.controlButtonEnabled,
+        let explanation = state.explanation, !explanation.isEmpty
       {
         HStack(spacing: 6) {
           Image(systemName: "eye")
@@ -324,14 +411,15 @@ struct SharingViewer: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(Color.secondary.opacity(0.08))
+        .accessibilityIdentifier("sharing-viewer-reason")
       }
 
-      if let msg = failure ?? terminal.browserFailure ?? terminal.controlFailure {
+      if let msg = controller.failure ?? terminal.browserFailure ?? terminal.controlFailure {
         ErrorNotice(message: msg)
           .padding(10)
       }
 
-      if opening && !terminal.running {
+      if controller.opening && !terminal.running {
         ProgressView("Connecting to \(model.name(for: target))…")
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if mode == "vnc" {
@@ -368,15 +456,39 @@ struct SharingViewer: View {
       }
     }
     .frame(minWidth: 560, minHeight: 380)
-    .task { await open() }
+    .onAppear {
+      synchronizeSession()
+    }
+    .onChange(of: model.resource(sessionsQuery).items) { _, _ in
+      synchronizeSession()
+    }
+    .onChange(of: model.resource(ReadQuery(.sessions)).items) { _, _ in
+      synchronizeSession()
+    }
+    .onChange(of: terminal.operationID) { _, _ in
+      synchronizeSession()
+    }
+    .task {
+      guard controller.autoOpen else { return }
+      await open()
+    }
     .task(id: [terminal.running, showOptions]) {
-      guard terminal.running else { return }
+      guard controller.autoPoll, terminal.running else { return }
       while !Task.isCancelled && terminal.running {
         async let resources: Void = model.load(sharingQuery)
-        if mode != "vnc" || showOptions || !terminal.browserBridge.canRequestInput {
-          await model.load(sessionsQuery)
+        await model.load(sessionsQuery)
+        if let opID = terminal.operationID, !opID.isEmpty, controller.boundSessionID == nil {
+          await model.load(ReadQuery(.sharingStatus, id: opID))
         }
         await resources
+        synchronizeSession()
+        if let boundID = controller.boundSessionID, !boundID.isEmpty,
+          !model.resource(sessionsQuery).items.contains(where: { $0.id == boundID }),
+          !(controller.retainedSession.map { SharingSessionPolicy.isRetired($0) } ?? false)
+        {
+          await model.load(ReadQuery(.session, id: boundID), fresh: true)
+          synchronizeSession()
+        }
         let delayMs =
           (mode == "vnc" && terminal.bootstrapURL != nil && !showOptions) ? 10_000 : 1_500
         try? await Task.sleep(for: .milliseconds(delayMs))
@@ -396,55 +508,109 @@ struct SharingViewer: View {
     }
   }
 
+  @MainActor
+  @discardableResult
+  func synchronizeSession() -> SharingViewerResolution {
+    controller.synchronize(
+      model: model, target: target, mode: mode, operationID: terminal.operationID)
+  }
+
+  @MainActor
+  func performViewerInputToggle() async {
+    let state = presentation
+    let release = state.inputGranted || state.inputRequested
+    await toggleInput(release: release)
+  }
+
+  @MainActor
+  func performViewerInputAction(release: Bool) async {
+    await toggleInput(release: release)
+  }
+
+  @MainActor
+  func performViewerPaste() {
+    synchronizeSession()
+    let state = presentation
+    guard !state.isRetired, state.pasteButtonEnabled else { return }
+    terminal.pasteFromSystemClipboard()
+  }
+
+  @MainActor
+  func performViewerDisconnect() {
+    synchronizeSession()
+    let state = presentation
+    guard !state.isRetired, state.showsDisconnectButton else { return }
+    terminal.disconnect()
+  }
+
+  @MainActor
+  func performViewerClose() {
+    terminal.cancel()
+    terminal.erase()
+    if let onCloseWindow { onCloseWindow() } else { dismiss() }
+  }
+
   private func toggleInput(release: Bool) async {
-    guard !busyInput, terminal.running else { return }
-    failure = nil
-    if mode == "vnc" && terminal.browserBridge.canRequestInput {
-      if let eval = sessionEvaluation {
-        let allowed = release ? eval.canCancelOrRelease : eval.canRequestControl
-        guard allowed else {
-          failure = eval.explanation
-          return
-        }
+    guard !controller.busyInput, terminal.running, model.actor?.founder == true else { return }
+    synchronizeSession()
+    let initialState = presentation
+    guard !initialState.isRetired else { return }
+    let initiallyAllowed =
+      release ? initialState.canCancelOrRelease : initialState.canRequestControl
+    guard initiallyAllowed else {
+      controller.failure = initialState.explanation
+      return
+    }
+
+    controller.failure = nil
+    controller.busyInput = true
+    defer { controller.busyInput = false }
+
+    async let selectionRead: Void = model.load(sharingQuery, fresh: true)
+    await model.load(sessionsQuery, fresh: true)
+    if let opID = terminal.operationID, !opID.isEmpty {
+      await model.load(ReadQuery(.sharingStatus, id: opID), fresh: true)
+    }
+    await selectionRead
+    synchronizeSession()
+    if let boundID = controller.boundSessionID, !boundID.isEmpty,
+      !model.resource(sessionsQuery).items.contains(where: { $0.id == boundID }),
+      !(controller.retainedSession.map { SharingSessionPolicy.isRetired($0) } ?? false)
+    {
+      await model.load(ReadQuery(.session, id: boundID), fresh: true)
+      synchronizeSession()
+    }
+
+    guard terminal.running else { return }
+    let refreshed = evaluateCurrentViewerState(ignoringBusyInput: true)
+    guard !refreshed.isRetired else { return }
+    guard release == (refreshed.inputGranted || refreshed.inputRequested) else { return }
+
+    if release {
+      guard refreshed.canCancelOrRelease else {
+        controller.failure =
+          refreshed.explanation ?? "No active input handoff can be released on this session."
+        return
       }
+    } else {
+      guard refreshed.canRequestControl else {
+        controller.failure =
+          refreshed.explanation
+          ?? "Select an input-capable managed shell before requesting input control."
+        return
+      }
+    }
+
+    if mode == "vnc" && terminal.browserBridge.canRequestInput {
       terminal.browserBridge.setInput(!release)
       return
     }
-    busyInput = true
-    defer { busyInput = false }
+
     do {
-      async let selectionRead: Void = model.load(sharingQuery)
-      await model.load(sessionsQuery)
-      await selectionRead
-      guard terminal.running, release == (inputGranted || inputRequested) else { return }
-      guard let session = mySession, let sid = session.id else {
+      guard let session = currentResolution.effectiveSession, let sid = session.id, !sid.isEmpty
+      else {
         throw CLIFailure.invalid(
           "Wait a moment for the sharing session to become active, then retry.")
-      }
-      let eval = SharingSessionPolicy.evaluate(
-        session: session,
-        sharingSelection: model.resource(sharingQuery).value,
-        targetScreens: targetScreens,
-        agents: model.agents,
-        actorID: model.actor?.id,
-        actorIsFounder: model.actor?.founder == true,
-        sharingAvailable: sharingAvailable,
-        isWriting: model.writing,
-        changingInputSessionID: nil,
-        hasCloseHandler: false)
-      if release {
-        guard eval.canCancelOrRelease else {
-          throw CLIFailure(
-            code: "prerequisite",
-            message: eval.explanation ?? "No active input handoff can be released on this session.")
-        }
-      } else {
-        guard eval.canRequestControl else {
-          throw CLIFailure(
-            code: "prerequisite",
-            message: eval.explanation
-              ?? "Select an input-capable managed shell before requesting input control.")
-        }
       }
       _ = try await model.perform(
         Mutation(
@@ -452,13 +618,14 @@ struct SharingViewer: View {
           target: sid,
           revision: session["revision"]?.integer))
       await model.load(sessionsQuery, fresh: true)
+      synchronizeSession()
     } catch {
-      failure = error.localizedDescription
+      controller.failure = error.localizedDescription
     }
   }
 
   private func open() async {
-    defer { opening = false }
+    defer { controller.opening = false }
     do {
       var body: [String: JSONValue] = ["mode": .string(mode)]
       if mode == "vnc" {
@@ -474,6 +641,6 @@ struct SharingViewer: View {
         try await session.run(
           ProtectedInvocation(settings: settings, mutation: mutation, operationID: operation))
       }
-    } catch { failure = error.localizedDescription }
+    } catch { controller.failure = error.localizedDescription }
   }
 }
