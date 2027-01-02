@@ -206,19 +206,28 @@ private struct InlineAttachment: View {
 public struct AttachmentDownload: View {
   public let model: AppModel
   public let file: FileAttachment
+  public let displayName: String?
+  public let sanitizeError: (@Sendable (String) -> String)?
   @State private var local: URL?
   @State private var failure: String?
   @State private var downloading = false
 
-  public init(model: AppModel, file: FileAttachment) {
+  public init(
+    model: AppModel,
+    file: FileAttachment,
+    displayName: String? = nil,
+    sanitizeError: (@Sendable (String) -> String)? = nil
+  ) {
     self.model = model
     self.file = file
+    self.displayName = displayName
+    self.sanitizeError = sanitizeError
   }
   public var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
         Label(
-          file.name,
+          displayName ?? file.name,
           systemImage: file.inlineVideo ? "film" : file.inlineImage ? "photo" : "paperclip")
         Text(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))
           .font(.caption).foregroundStyle(.secondary)
@@ -232,7 +241,8 @@ public struct AttachmentDownload: View {
             Task {
               defer { downloading = false }
               do { local = try await model.downloadFile(file) } catch {
-                failure = error.localizedDescription
+                let raw = error.localizedDescription
+                failure = sanitizeError?(raw) ?? raw
               }
             }
           } label: {
@@ -240,7 +250,7 @@ public struct AttachmentDownload: View {
           }.disabled(downloading || !model.manualAvailable || model.writing || model.preview)
         }
       }
-      if let failure { problem(failure) }
+      if let failure { problem(sanitizeError?(failure) ?? failure) }
     }
   }
 }
@@ -248,6 +258,7 @@ public struct AttachmentDownload: View {
 public struct FileUploadPanel: View {
   public let model: AppModel
   public let allowsTransfers: Bool
+  public let sanitizeError: (@Sendable (String) -> String)?
   public var uploaded: (JSONValue) -> Void
   @State private var importing = false
   @State private var transfer = false
@@ -257,10 +268,14 @@ public struct FileUploadPanel: View {
   @State private var uploading = false
 
   public init(
-    model: AppModel, allowsTransfers: Bool = true, uploaded: @escaping (JSONValue) -> Void
+    model: AppModel,
+    allowsTransfers: Bool = true,
+    sanitizeError: (@Sendable (String) -> String)? = nil,
+    uploaded: @escaping (JSONValue) -> Void
   ) {
     self.model = model
     self.allowsTransfers = allowsTransfers
+    self.sanitizeError = sanitizeError
     self.uploaded = uploaded
   }
   public var body: some View {
@@ -289,14 +304,16 @@ public struct FileUploadPanel: View {
       .disabled(
         uploading || !model.manualAvailable || model.writing || model.preview
           || (allowsTransfers && transfer && recipient.isEmpty))
-      if let failure { problem(failure) }
+      if let failure { problem(sanitizeError?(failure) ?? failure) }
     }
     .fileImporter(
       isPresented: $importing, allowedContentTypes: [.data, .content],
       allowsMultipleSelection: false
     ) { result in
       switch result {
-      case .failure(let error): failure = error.localizedDescription
+      case .failure(let error):
+        let raw = error.localizedDescription
+        failure = sanitizeError?(raw) ?? raw
       case .success(let urls):
         guard let source = urls.first else {
           failure = "No file was selected."
@@ -315,7 +332,10 @@ public struct FileUploadPanel: View {
               recipient: allowsTransfers && transfer ? recipient : "",
               deleteAfterDownload: allowsTransfers && transfer && remove)
             uploaded(file)
-          } catch { failure = error.localizedDescription }
+          } catch {
+            let raw = error.localizedDescription
+            failure = sanitizeError?(raw) ?? raw
+          }
         }
       }
     }
@@ -442,15 +462,24 @@ public struct AttachmentPicker: View {
 public struct SharedFileActions: View {
   public let model: AppModel
   public let file: JSONValue
+  public let displayName: String?
+  public let sanitizeError: (@Sendable (String) -> String)?
   @State private var publishing = false
   @State private var deleting = false
   @State private var reader = ""
   @State private var revoke = false
   @State private var failure: String?
 
-  public init(model: AppModel, file: JSONValue) {
+  public init(
+    model: AppModel,
+    file: JSONValue,
+    displayName: String? = nil,
+    sanitizeError: (@Sendable (String) -> String)? = nil
+  ) {
     self.model = model
     self.file = file
+    self.displayName = displayName
+    self.sanitizeError = sanitizeError
   }
   public var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -461,8 +490,16 @@ public struct SharedFileActions: View {
       .font(.caption).foregroundStyle(.secondary)
       if file["state"]?.string == "ready" {
         switch Result(catching: { try FileAttachment(file) }) {
-        case .success(let attachment): AttachmentDownload(model: model, file: attachment)
-        case .failure(let error): problem(error.localizedDescription)
+        case .success(let attachment):
+          AttachmentDownload(
+            model: model,
+            file: attachment,
+            displayName: displayName,
+            sanitizeError: sanitizeError
+          )
+        case .failure(let error):
+          let raw = error.localizedDescription
+          problem(sanitizeError?(raw) ?? raw)
         }
       } else {
         Text("Content \(file["state"]?.string ?? "unavailable"); immutable reference retained.")
@@ -499,7 +536,7 @@ public struct SharedFileActions: View {
           }
         }
       }
-      if let failure { problem(failure) }
+      if let failure { problem(sanitizeError?(failure) ?? failure) }
     }
     .confirmationDialog(
       "Publish this file to every active enrolled agent? This is not private project readership.",
@@ -534,7 +571,10 @@ public struct SharedFileActions: View {
         _ = try await model.perform(
           .init(kind, target: id, body: body, revision: file["revision"]?.integer))
         await model.load(.init(.files), reset: true)
-      } catch { failure = error.localizedDescription }
+      } catch {
+        let raw = error.localizedDescription
+        failure = sanitizeError?(raw) ?? raw
+      }
     }
   }
 }

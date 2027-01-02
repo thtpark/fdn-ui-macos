@@ -20,6 +20,8 @@ struct FilesWorkspace: View {
   @State private var uploading = false
   @State private var dropTargeted = false
   @State private var failure: String?
+  @State private var retryFailures: [String: String] = [:]
+  @State private var reconcilingJournalID: String?
 
   private var viewMode: SharedFileViewMode {
     SharedFileViewMode(rawValue: viewModeRaw) ?? .icons
@@ -46,8 +48,8 @@ struct FilesWorkspace: View {
   }
 
   private var displayedItems: [SharedFileItem] {
-    SharedFileItem.filtered(
-      from: allLoadedItems.map(\.raw),
+    InterruptedTransferPresentation.filteredFileItems(
+      from: allLoadedItems,
       location: location,
       search: search,
       sort: sortField,
@@ -67,8 +69,24 @@ struct FilesWorkspace: View {
     displayedItems.reduce(0) { $0 + $1.size }
   }
 
-  private var incompleteTransfers: [FileTransferJournal] {
-    model.transferJournals.filter { !$0.complete }
+  private var incompleteTransferEntries: [InterruptedTransferPresentation.RowEntry] {
+    InterruptedTransferPresentation.entries(
+      for: model.transferJournals,
+      retryFailures: retryFailures
+    )
+  }
+
+  private var canReconcileTransfers: Bool {
+    model.manualAvailable && !model.writing && !model.preview && reconcilingJournalID == nil
+  }
+
+  private var reconcileDisabledNotice: String? {
+    guard !canReconcileTransfers, !model.writing, reconcilingJournalID == nil else { return nil }
+    return InterruptedTransferPresentation.reconcileDisabledNotice(
+      preview: model.preview,
+      connected: model.connected,
+      actorMode: model.actor?.mode
+    )
   }
 
   var body: some View {
@@ -79,11 +97,11 @@ struct FilesWorkspace: View {
         finderToolbar
         Divider()
         if let failure {
-          ErrorNotice(message: failure)
+          ErrorNotice(message: InterruptedTransferPresentation.sanitizeErrorText(failure))
             .padding(.horizontal, 16)
             .padding(.top, 10)
         }
-        if !incompleteTransfers.isEmpty {
+        if !incompleteTransferEntries.isEmpty {
           interruptedTransfersBanner
           Divider()
         }
@@ -107,7 +125,7 @@ struct FilesWorkspace: View {
       case .success(let urls):
         Task { await uploadFiles(urls: urls) }
       case .failure(let error):
-        failure = error.localizedDescription
+        failure = InterruptedTransferPresentation.sanitizeErrorText(error.localizedDescription)
       }
     }
     .sheet(isPresented: $showingUploadSheet) {
@@ -119,7 +137,10 @@ struct FilesWorkspace: View {
       }
     }
     .sheet(item: $sharingItem) { item in
-      ShareFileSheet(model: model, item: item) {
+      ShareFileSheet(
+        model: model,
+        item: InterruptedTransferPresentation.safeDisplayFileItem(for: item)
+      ) {
         Task { await model.load(query, reset: true) }
       }
     }
@@ -131,14 +152,15 @@ struct FilesWorkspace: View {
       ),
       presenting: deletingItem
     ) { item in
-      Button("Delete \"\(item.name)\"", role: .destructive) {
+      Button(
+        InterruptedTransferPresentation.deleteConfirmationButtonTitle(for: item),
+        role: .destructive
+      ) {
         Task { await deleteFile(item) }
       }
       Button("Cancel", role: .cancel) { deletingItem = nil }
     } message: { item in
-      Text(
-        "Deletes stored content for \(item.name). Immutable attachment references and receipts remain."
-      )
+      Text(InterruptedTransferPresentation.deleteConfirmationMessage(for: item))
     }
     .task(id: [includeDeleted ? "deleted" : "active", model.selectedFileID ?? ""]) {
       var active: [ReadQuery] = [query]
@@ -153,7 +175,7 @@ struct FilesWorkspace: View {
       do {
         try await model.refreshTransfers()
       } catch {
-        failure = error.localizedDescription
+        failure = InterruptedTransferPresentation.sanitizeErrorText(error.localizedDescription)
       }
       if model.selectedFileID == nil, let first = displayedItems.first {
         model.selectedFileID = first.id
@@ -356,39 +378,109 @@ struct FilesWorkspace: View {
   }
 
   private var interruptedTransfersBanner: some View {
+    ViewThatFits(in: .vertical) {
+      interruptedTransfersList
+      ScrollView(.vertical) {
+        interruptedTransfersList
+      }
+      .frame(maxHeight: 240)
+    }
+    .background(Color.orange.opacity(0.08))
+    .accessibilityElement(children: .contain)
+    .accessibilityIdentifier("files-interrupted-transfers-banner")
+  }
+
+  private var interruptedTransfersList: some View {
     VStack(alignment: .leading, spacing: 8) {
-      ForEach(incompleteTransfers) { journal in
-        HStack(spacing: 10) {
-          Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
-            .foregroundStyle(.orange)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(
-              "Interrupted transfer: \(journal.declaration["name"]?.string ?? journal.file?["name"]?.string ?? journal.id)"
-            )
-            .font(.callout.weight(.medium))
-            if let err = journal.failure {
-              Text(err).font(.caption).foregroundStyle(.orange)
+      if let disabledNotice = reconcileDisabledNotice {
+        Label(disabledNotice, systemImage: "lock.fill")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.secondary)
+          .accessibilityIdentifier("files-interrupted-disabled-notice")
+      }
+      ForEach(Array(incompleteTransferEntries.enumerated()), id: \.element.id) { index, entry in
+        let presentation = entry.presentation
+        let buttonTitle = presentation.direction.reconcileButtonTitle
+        let hint = InterruptedTransferPresentation.reconcileAccessibilityHint(
+          for: presentation,
+          canReconcile: canReconcileTransfers,
+          preview: model.preview,
+          writing: model.writing || reconcilingJournalID != nil
+        )
+        HStack(alignment: .center, spacing: 12) {
+          VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+              Label(
+                presentation.direction.badgeTitle,
+                systemImage: presentation.direction.symbolName
+              )
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(.orange)
+              .padding(.horizontal, 8)
+              .padding(.vertical, 2)
+              .background(Color.orange.opacity(0.16), in: Capsule())
+
+              Text(presentation.displayTitle)
+                .font(.callout.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(presentation.fullFileName)
             }
+            Text(presentation.reason)
+              .font(.caption)
+              .foregroundStyle(presentation.hasRecordedFailure ? .orange : .secondary)
+              .fixedSize(horizontal: false, vertical: true)
           }
-          Spacer()
-          Button("Reconcile") {
-            Task {
-              do {
-                try await model.resumeTransfer(journal)
-                await model.load(query, reset: true)
-              } catch {
-                failure = error.localizedDescription
-              }
-            }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .accessibilityElement(children: .ignore)
+          .accessibilityAddTraits(.isStaticText)
+          .accessibilityLabel(presentation.accessibilitySummaryLabel)
+          .accessibilityIdentifier("files-interrupted-summary-\(index)")
+
+          Button(buttonTitle) {
+            Task { await reconcile(entry.journal) }
           }
           .controlSize(.small)
-          .disabled(!model.manualAvailable || model.writing)
+          .fixedSize()
+          .disabled(!canReconcileTransfers)
+          .accessibilityLabel(presentation.reconcileAccessibilityLabel)
+          .accessibilityHint(hint)
+          .accessibilityInputLabels([
+            buttonTitle,
+            "Reconcile",
+            presentation.reconcileAccessibilityLabel,
+          ])
+          .help(presentation.reconcileAccessibilityLabel)
+          .accessibilityIdentifier("files-interrupted-reconcile-\(index)")
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.background.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("files-interrupted-row-\(index)")
       }
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 10)
-    .background(Color.orange.opacity(0.08))
+  }
+
+  private func reconcile(_ journal: FileTransferJournal) async {
+    guard reconcilingJournalID == nil else { return }
+    reconcilingJournalID = journal.id
+    defer { reconcilingJournalID = nil }
+    failure = nil
+    retryFailures.removeValue(forKey: journal.id)
+    do {
+      try await model.resumeTransfer(journal)
+      retryFailures.removeValue(forKey: journal.id)
+      failure = nil
+      await model.load(query, reset: true)
+    } catch {
+      let safeMessage = InterruptedTransferPresentation.sanitizeErrorText(
+        error.localizedDescription)
+      retryFailures[journal.id] = safeMessage
+      failure = safeMessage
+    }
   }
 
   @ViewBuilder
@@ -470,10 +562,12 @@ struct FilesWorkspace: View {
       ) {
         ForEach(displayedItems) { item in
           let isSelected = model.selectedFileID == item.id
+          let displayItem = InterruptedTransferPresentation.safeDisplayFileItem(for: item)
+          let compactSafeName = InterruptedTransferPresentation.sanitizeFileNameString(item.name)
           VStack(spacing: 8) {
-            SharedFileThumbnail(model: model, item: item, size: 68)
+            SharedFileThumbnail(model: model, item: displayItem, size: 68)
             VStack(spacing: 3) {
-              Text(item.name)
+              Text(compactSafeName)
                 .font(.callout.weight(isSelected ? .semibold : .regular))
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
@@ -540,11 +634,14 @@ struct FilesWorkspace: View {
         LazyVStack(spacing: 0) {
           ForEach(Array(displayedItems.enumerated()), id: \.element.id) { index, item in
             let isSelected = model.selectedFileID == item.id
+            let displayItem = InterruptedTransferPresentation.safeDisplayFileItem(for: item)
+            let compactSafeName = InterruptedTransferPresentation.sanitizeFileNameString(item.name)
+            let safeKind = InterruptedTransferPresentation.safeKindDescription(for: item)
             HStack(spacing: 12) {
               HStack(spacing: 8) {
                 SharedFileThumbnail(
-                  model: model, item: item, size: 22, allowRemotePreview: false)
-                Text(item.name)
+                  model: model, item: displayItem, size: 22, allowRemotePreview: false)
+                Text(compactSafeName)
                   .font(.callout.weight(isSelected ? .medium : .regular))
                   .lineLimit(1)
               }
@@ -560,7 +657,7 @@ struct FilesWorkspace: View {
                 .foregroundStyle(isSelected ? .primary : .secondary)
                 .frame(width: 85, alignment: .trailing)
 
-              Text(item.kindDescription)
+              Text(safeKind)
                 .font(.caption)
                 .foregroundStyle(isSelected ? .primary : .secondary)
                 .lineLimit(1)
@@ -623,10 +720,12 @@ struct FilesWorkspace: View {
       .foregroundStyle(.secondary)
 
       if let selectedItem {
-        Text("· \"\(selectedItem.name)\" selected")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
+        Text(
+          "· \"\(InterruptedTransferPresentation.sanitizeFileNameString(selectedItem.name))\" selected"
+        )
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
       }
 
       Spacer()
@@ -647,14 +746,18 @@ struct FilesWorkspace: View {
   private var inspectorPane: some View {
     ScrollView {
       if let item = selectedItem {
+        let displayItem = InterruptedTransferPresentation.safeDisplayFileItem(for: item)
+        let fullSafeName = InterruptedTransferPresentation.sanitizeFullFileNameString(item.name)
+        let safeKind = InterruptedTransferPresentation.safeKindDescription(
+          for: item, fullSafeName: fullSafeName)
         VStack(alignment: .leading, spacing: 18) {
           VStack(spacing: 10) {
-            SharedFileThumbnail(model: model, item: item, size: 96)
-            Text(item.name)
+            SharedFileThumbnail(model: model, item: displayItem, size: 96)
+            Text(fullSafeName)
               .font(.headline)
               .multilineTextAlignment(.center)
               .textSelection(.enabled)
-            Text("\(item.kindDescription) — \(item.formattedSize)")
+            Text("\(safeKind) — \(item.formattedSize)")
               .font(.caption)
               .foregroundStyle(.secondary)
           }
@@ -662,7 +765,12 @@ struct FilesWorkspace: View {
           .padding(.top, 6)
 
           if let attachment = item.attachment {
-            AttachmentDownload(model: model, file: attachment)
+            AttachmentDownload(
+              model: model,
+              file: attachment,
+              displayName: fullSafeName,
+              sanitizeError: InterruptedTransferPresentation.sanitizeErrorText
+            )
           } else {
             Label("Content deleted; immutable reference retained", systemImage: "trash")
               .font(.caption)
@@ -707,7 +815,7 @@ struct FilesWorkspace: View {
           VStack(alignment: .leading, spacing: 8) {
             Text("Information")
               .font(.subheadline.weight(.semibold))
-            LabeledContent("Kind", value: item.kindDescription)
+            LabeledContent("Kind", value: safeKind)
             LabeledContent("Size", value: item.formattedSize)
             LabeledContent(
               "Access",
@@ -754,7 +862,9 @@ struct FilesWorkspace: View {
           }
 
           Divider()
-          JSONInspector(value: item.raw, title: "Raw metadata")
+          JSONInspector(
+            value: InterruptedTransferPresentation.redactedFileRecordForDisplay(item.raw),
+            title: "Raw metadata")
         }
         .padding(18)
       } else {
@@ -861,7 +971,7 @@ struct FilesWorkspace: View {
         let uploaded = try await model.uploadFile(source: url, mediaType: mediaType)
         lastUploadedID = uploaded.id
       } catch {
-        failure = error.localizedDescription
+        failure = InterruptedTransferPresentation.sanitizeErrorText(error.localizedDescription)
         break
       }
     }
@@ -884,7 +994,7 @@ struct FilesWorkspace: View {
           revision: item.revision))
       await model.load(query, reset: true)
     } catch {
-      failure = error.localizedDescription
+      failure = InterruptedTransferPresentation.sanitizeErrorText(error.localizedDescription)
     }
   }
 }
@@ -939,8 +1049,11 @@ private struct UploadAndShareSheet: View {
 
         if let failure {
           Section {
-            Label(failure, systemImage: "exclamationmark.triangle")
-              .foregroundStyle(.orange)
+            Label(
+              InterruptedTransferPresentation.sanitizeErrorText(failure),
+              systemImage: "exclamationmark.triangle"
+            )
+            .foregroundStyle(.orange)
           }
         }
 
@@ -975,7 +1088,7 @@ private struct UploadAndShareSheet: View {
       ) { result in
         switch result {
         case .failure(let error):
-          failure = error.localizedDescription
+          failure = InterruptedTransferPresentation.sanitizeErrorText(error.localizedDescription)
         case .success(let urls):
           guard let source = urls.first else { return }
           Task { await performUpload(source: source) }
@@ -1021,7 +1134,7 @@ private struct UploadAndShareSheet: View {
       onUploaded(uploaded)
       dismiss()
     } catch {
-      failure = error.localizedDescription
+      failure = InterruptedTransferPresentation.sanitizeErrorText(error.localizedDescription)
     }
   }
 }
