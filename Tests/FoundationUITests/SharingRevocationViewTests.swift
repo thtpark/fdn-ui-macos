@@ -1110,6 +1110,206 @@ final class SharingRevocationViewTests: XCTestCase {
 
     await model.shutdown()
   }
+
+  func testSharingViewerStartupOrderBindsCurrentOpenOperationInsteadOfCachedActiveSession()
+    async throws
+  {
+    _ = NSApplication.shared
+    let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "SharingViewerStartupOrderTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(
+      at: tempRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+    let cli = SharingEligibilityLifecycleFixtureCLI(founder: true)
+    await cli.registerOperationSession(
+      operationID: "op_viewer_a", sessionID: "session_founder_vnc")
+    await cli.acknowledgeNativeInputHandoff(sessionID: "session_founder_vnc")
+
+    let model = AppModel(
+      settings: ConnectionSettings(executable: "/synthetic-founder-startup-order"),
+      privateStore: PrivateStore(root: tempRoot.appendingPathComponent("founder")),
+      client: cli)
+    model.setVisible(true)
+    await model.connect()
+    await model.load(ReadQuery(.agents))
+    await model.load(ReadQuery(.sessions))
+    await model.load(ReadQuery(.sharing, id: PreviewIDs.atlas))
+    await model.load(ReadQuery(.sharingSessions, id: PreviewIDs.atlas))
+    await model.load(ReadQuery(.sharingStatus, id: "op_viewer_a"))
+
+    func settleViewer(_ host: NSHostingController<some View>, capture filename: String? = nil)
+      async throws -> String?
+    {
+      host.view.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(180))
+      host.view.layoutSubtreeIfNeeded()
+      guard let filename else { return nil }
+      return try saveEligibilityEvidenceBitmap(host.view, filename: filename)
+    }
+
+    // 1. Old viewer1 is bound to active session A ("session_founder_vnc") with Control enabled.
+    let terminal1 = ProtectedTerminalSession()
+    terminal1.configureForTesting(running: true, vnc: true, operationID: "op_viewer_a")
+    terminal1.browserBridge.handleMessage([
+      "type": "inputState",
+      "allowed": true,
+      "requested": false,
+      "canRequest": true,
+    ])
+    let controller1 = SharingViewerController(
+      terminal: terminal1, autoOpen: false, autoPoll: false, expectsOperation: true)
+    let viewer1 = SharingViewer(
+      model: model, target: PreviewIDs.atlas, mode: "vnc", controller: controller1)
+    let window1 = labelTestWindow(
+      frame: NSRect(x: -16000, y: -16000, width: 920, height: 420), highResolution: true)
+    window1.appearance = NSAppearance(named: .aqua)
+    let host1 = NSHostingController(
+      rootView: viewer1.frame(width: 920, height: 420).environment(\.colorScheme, .light))
+    window1.contentViewController = host1
+    window1.orderBack(nil)
+    defer {
+      window1.orderOut(nil)
+      window1.contentViewController = nil
+    }
+    _ = try await settleViewer(host1)
+    viewer1.synchronizeSession()
+    XCTAssertEqual(controller1.boundSessionID, "session_founder_vnc")
+    XCTAssertEqual(controller1.bindingSource, .operation("op_viewer_a"))
+    XCTAssertEqual(viewer1.presentation.statusLabel, "Control enabled")
+
+    // 2. Construct and mount fresh viewer2 (autoOpen: true, autoPoll: true) while session A
+    //    is STILL cached as active in sharingSessions and before session B exists.
+    @MainActor
+    final class OpenStartupGate {
+      var startedOperationID: String?
+      var finishContinuation: CheckedContinuation<Void, Never>?
+    }
+    let gate = OpenStartupGate()
+    let terminal2 = ProtectedTerminalSession()
+    let controller2 = SharingViewerController(
+      terminal: terminal2,
+      autoOpen: true,
+      autoPoll: true,
+      openExecutor: { session, _, operation in
+        session.configureForTesting(running: true, vnc: true, operationID: operation)
+        session.browserBridge.handleMessage([
+          "type": "inputState",
+          "allowed": false,
+          "requested": false,
+          "canRequest": true,
+        ])
+        gate.startedOperationID = operation
+        await withCheckedContinuation { continuation in
+          gate.finishContinuation = continuation
+        }
+        session.configureForTesting(running: false, vnc: true, operationID: operation)
+        let settled = try await cli.query(ReadQuery(.sharingStatus, id: operation)).data
+        return CLIResponse(data: settled, operationID: operation, warnings: [])
+      },
+      overrideVNCAssetsURL: tempRoot.appendingPathComponent("noVNC"))
+    let viewer2 = SharingViewer(
+      model: model, target: PreviewIDs.atlas, mode: "vnc", controller: controller2)
+
+    // Pre-open synchronize (matching onAppear before open() allocates an operationID)
+    // must NOT bind cached active session A or expose A's granted input controls.
+    viewer2.synchronizeSession()
+    XCTAssertNil(controller2.boundSessionID)
+    XCTAssertNil(controller2.bindingSource)
+    XCTAssertNil(viewer2.presentation.boundSessionID)
+    XCTAssertFalse(viewer2.presentation.inputGranted)
+    XCTAssertFalse(viewer2.presentation.controlButtonEnabled)
+
+    let window2 = labelTestWindow(
+      frame: NSRect(x: -16000, y: -15000, width: 920, height: 420), highResolution: true)
+    window2.appearance = NSAppearance(named: .aqua)
+    let host2 = NSHostingController(
+      rootView: viewer2.frame(width: 920, height: 420).environment(\.colorScheme, .light))
+    window2.contentViewController = host2
+    window2.orderBack(nil)
+    host2.view.layoutSubtreeIfNeeded()
+    defer {
+      gate.finishContinuation?.resume()
+      gate.finishContinuation = nil
+      window2.orderOut(nil)
+      window2.contentViewController = nil
+    }
+
+    for _ in 0..<60 where gate.startedOperationID == nil && controller2.opening {
+      host2.view.layoutSubtreeIfNeeded()
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    let opB = try XCTUnwrap(
+      gate.startedOperationID,
+      "Expected open() to start; controller2.failure=\(controller2.failure ?? "nil")")
+    XCTAssertEqual(terminal2.operationID, opB)
+
+    // While opB's sharingStatus has not resolved to B yet and A is still active in cache,
+    // viewer2 remains unbound and blocks control dispatch.
+    try await Task.sleep(for: .milliseconds(150))
+    viewer2.synchronizeSession()
+    XCTAssertNil(controller2.boundSessionID)
+    XCTAssertNil(viewer2.presentation.boundSessionID)
+    XCTAssertFalse(viewer2.presentation.controlButtonEnabled)
+    await viewer2.performViewerInputToggle()
+    XCTAssertTrue(terminal2.browserBridge.setInputHistory.isEmpty)
+
+    // 3. Resolve viewer2's open operation opB to new session B ("session_founder_vnc_op_b").
+    //    viewer2's live autoPoll loop loads ReadQuery(.sharingStatus, id: opB) and binds B.
+    await cli.createAndBindOperationVNCSession(
+      operationID: opB, sessionID: "session_founder_vnc_op_b")
+    for _ in 0..<40 where controller2.boundSessionID != "session_founder_vnc_op_b" {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertEqual(controller2.boundSessionID, "session_founder_vnc_op_b")
+    XCTAssertEqual(controller2.bindingSource, .operation(opB))
+
+    // 4. Retire and omit session A ("session_founder_vnc") from sharingSessions:
+    //    viewer1 stays retired on A ("Closed"); viewer2 remains active and eligible on B.
+    await cli.retireSession(
+      sessionID: "session_founder_vnc", state: "closed", omitFromSharingSessions: true)
+    await model.load(ReadQuery(.sharingSessions, id: PreviewIDs.atlas), fresh: true)
+    await model.load(ReadQuery(.session, id: "session_founder_vnc"), fresh: true)
+    viewer1.synchronizeSession()
+    viewer2.synchronizeSession()
+
+    XCTAssertEqual(viewer1.presentation.boundSessionID, "session_founder_vnc")
+    XCTAssertTrue(viewer1.presentation.isRetired)
+    XCTAssertEqual(viewer1.presentation.statusLabel, "Closed")
+    XCTAssertFalse(viewer1.presentation.showsControlButton)
+    await viewer1.performViewerInputToggle()
+    XCTAssertTrue(terminal1.browserBridge.setInputHistory.isEmpty)
+
+    let rawStartupOCR = try await settleViewer(
+      host2, capture: "macos-eligibility-09-viewer-startup-order-operation-bound.png")
+    let startupOCR = try XCTUnwrap(rawStartupOCR)
+    XCTAssertTrue(startupOCR.localizedCaseInsensitiveContains("View only"), startupOCR)
+    XCTAssertTrue(startupOCR.localizedCaseInsensitiveContains("Request control"), startupOCR)
+    XCTAssertFalse(startupOCR.localizedCaseInsensitiveContains("Closed"), startupOCR)
+
+    XCTAssertEqual(viewer2.presentation.boundSessionID, "session_founder_vnc_op_b")
+    XCTAssertFalse(viewer2.presentation.isRetired)
+    XCTAssertEqual(viewer2.presentation.statusLabel, "View only")
+    XCTAssertTrue(viewer2.presentation.canRequestControl)
+
+    await viewer2.performViewerInputToggle()
+    XCTAssertEqual(terminal2.browserBridge.setInputHistory, [true])
+    XCTAssertTrue(terminal1.browserBridge.setInputHistory.isEmpty)
+
+    // Cleanly settle viewer2's open operation before shutting down AppModel.
+    await cli.retireSession(
+      sessionID: "session_founder_vnc_op_b", state: "closed", omitFromSharingSessions: true)
+    gate.finishContinuation?.resume()
+    gate.finishContinuation = nil
+    for _ in 0..<40 where controller2.opening {
+      try await Task.sleep(for: .milliseconds(25))
+    }
+    XCTAssertFalse(controller2.opening)
+    XCTAssertNil(controller2.failure)
+    XCTAssertTrue(model.unresolved.isEmpty)
+
+    await model.shutdown()
+  }
 }
 
 private struct RecordedSharingMutation: Equatable, Sendable {
@@ -1125,6 +1325,7 @@ private actor SharingEligibilityLifecycleFixtureCLI: AgentCLI {
   private var sessions: [JSONValue]
   private var mutations: [RecordedSharingMutation] = []
   private var omitRetiredFromSharingSessions = false
+  private var operationSessionIDs: [String: String] = [:]
 
   init(founder: Bool) {
     self.preview = PreviewCLI(founder: founder)
@@ -1242,6 +1443,15 @@ private actor SharingEligibilityLifecycleFixtureCLI: AgentCLI {
     obj["server_observed_at"] = .integer(now + 180)
     obj["revision"] = .integer((obj["revision"]?.integer ?? 1) + 1)
     sessions[idx] = .object(obj)
+  }
+
+  func registerOperationSession(operationID: String, sessionID: String) {
+    operationSessionIDs[operationID] = sessionID
+  }
+
+  func createAndBindOperationVNCSession(operationID: String, sessionID: String) {
+    addActiveVNCSession(id: sessionID)
+    operationSessionIDs[operationID] = sessionID
   }
 
   func addActiveVNCSession(id: String) {
@@ -1375,6 +1585,14 @@ private actor SharingEligibilityLifecycleFixtureCLI: AgentCLI {
     case .session:
       guard let found = sessions.first(where: { $0.id == query.id }) else {
         throw CLIFailure(code: "not-found", message: "Session not found.")
+      }
+      return CLIResponse(data: found, operationID: nil, warnings: [])
+    case .sharingStatus:
+      guard let sid = operationSessionIDs[query.id],
+        let found = sessions.first(where: { $0.id == sid })
+      else {
+        throw CLIFailure(
+          code: "not-found", message: "No retained sharing launch exists for this operation.")
       }
       return CLIResponse(data: found, operationID: nil, warnings: [])
     case .help:

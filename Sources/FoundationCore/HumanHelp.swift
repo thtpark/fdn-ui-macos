@@ -154,8 +154,15 @@ public struct SharingSessionEvaluation: Equatable, Sendable, Identifiable {
   }
 }
 
+public enum SharingViewerBindingSource: Equatable, Sendable {
+  case explicit
+  case operation(String)
+  case sessionList
+}
+
 public struct SharingViewerResolution: Equatable, Sendable {
   public let boundSessionID: String?
+  public let bindingSource: SharingViewerBindingSource?
   public let retainedSession: JSONValue?
   public let wasObservedInSharingSessions: Bool
   public let effectiveSession: JSONValue?
@@ -163,12 +170,14 @@ public struct SharingViewerResolution: Equatable, Sendable {
 
   public init(
     boundSessionID: String?,
+    bindingSource: SharingViewerBindingSource? = nil,
     retainedSession: JSONValue?,
     wasObservedInSharingSessions: Bool,
     effectiveSession: JSONValue?,
     vanishedFromSharingSessions: Bool
   ) {
     self.boundSessionID = boundSessionID
+    self.bindingSource = bindingSource
     self.retainedSession = retainedSession
     self.wasObservedInSharingSessions = wasObservedInSharingSessions
     self.effectiveSession = effectiveSession
@@ -268,10 +277,35 @@ public enum SharingViewerSessionBinder {
     return candidate
   }
 
+  private static func matchesOperationStatus(
+    _ session: JSONValue,
+    target: String,
+    mode: String,
+    actorID: String?,
+    actorIsFounder: Bool,
+    agents: [JSONValue]
+  ) -> Bool {
+    guard matchesTargetAndMode(session, target: target, mode: mode) else { return false }
+    let trimmedActor = (actorID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let requester = (session["requester_id"]?.string ?? "").trimmingCharacters(
+      in: .whitespacesAndNewlines)
+    if !trimmedActor.isEmpty && !requester.isEmpty {
+      guard requester == trimmedActor else { return false }
+      if actorIsFounder {
+        return !SharingSessionPolicy.isDelegateSession(
+          session, agents: agents, actorID: actorID, actorIsFounder: true)
+      }
+    }
+    return true
+  }
+
   public static func resolve(
     boundSessionID: String?,
+    bindingSource: SharingViewerBindingSource? = nil,
     retainedSession: JSONValue?,
     wasObservedInSharingSessions: Bool = false,
+    awaitingOperation: Bool = false,
+    operationID: String? = nil,
     sharingStatusSession: JSONValue? = nil,
     directSession: JSONValue? = nil,
     sharingSessions: [JSONValue],
@@ -283,17 +317,79 @@ public enum SharingViewerSessionBinder {
     actorIsFounder: Bool,
     agents: [JSONValue]
   ) -> SharingViewerResolution {
-    var activeBoundID = (boundSessionID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if activeBoundID.isEmpty, let status = sharingStatusSession,
-      matchesTargetAndMode(status, target: target, mode: mode)
-    {
-      activeBoundID = normalizedID(status)
+    let existingBoundID = (boundSessionID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedOp = (operationID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let inferredSource: SharingViewerBindingSource? =
+      existingBoundID.isEmpty ? nil : (bindingSource ?? .explicit)
+
+    var activeBoundID = existingBoundID
+    var activeSource = inferredSource
+    var priorRetained = retainedSession
+    var priorObserved = wasObservedInSharingSessions
+
+    let validStatusSession: JSONValue? = {
+      guard let status = sharingStatusSession,
+        matchesOperationStatus(
+          status, target: target, mode: mode, actorID: actorID,
+          actorIsFounder: actorIsFounder, agents: agents)
+      else { return nil }
+      return status
+    }()
+
+    if let status = validStatusSession {
+      let statusID = normalizedID(status)
+      let canAdoptStatus: Bool = {
+        switch activeSource {
+        case nil, .sessionList:
+          return true
+        case .operation(let boundOp):
+          if activeBoundID.isEmpty || activeBoundID == statusID {
+            return true
+          }
+          return !trimmedOp.isEmpty && boundOp != trimmedOp
+        case .explicit:
+          return activeBoundID.isEmpty || activeBoundID == statusID
+        }
+      }()
+      if canAdoptStatus {
+        if activeBoundID != statusID {
+          priorRetained = nil
+          priorObserved = false
+        }
+        activeBoundID = statusID
+        if activeSource != .explicit {
+          activeSource = .operation(trimmedOp)
+        }
+      }
+    } else {
+      let mustWaitForOperation: Bool = {
+        switch activeSource {
+        case .explicit:
+          return false
+        case .operation(let boundOp):
+          if !trimmedOp.isEmpty && boundOp != trimmedOp {
+            return true
+          }
+          return activeBoundID.isEmpty && (awaitingOperation || !trimmedOp.isEmpty)
+        case .sessionList, nil:
+          return awaitingOperation || !trimmedOp.isEmpty
+        }
+      }()
+      if mustWaitForOperation {
+        return SharingViewerResolution(
+          boundSessionID: nil,
+          bindingSource: nil,
+          retainedSession: nil,
+          wasObservedInSharingSessions: false,
+          effectiveSession: nil,
+          vanishedFromSharingSessions: false)
+      }
     }
 
     if !activeBoundID.isEmpty {
       var best: JSONValue?
-      if normalizedID(retainedSession) == activeBoundID, let retainedSession {
-        best = preferredSnapshot(best, retainedSession)
+      if normalizedID(priorRetained) == activeBoundID, let priorRetained {
+        best = preferredSnapshot(best, priorRetained)
       }
       for item in allSessions where normalizedID(item) == activeBoundID {
         best = preferredSnapshot(best, item)
@@ -308,12 +404,13 @@ public enum SharingViewerSessionBinder {
         best = preferredSnapshot(best, sharingStatusSession)
       }
       let inSharing = sharingSessions.contains { normalizedID($0) == activeBoundID }
-      let observed = wasObservedInSharingSessions || inSharing
+      let observed = priorObserved || inSharing
       let retired =
         best.map { SharingSessionPolicy.isRetired($0, treatEmptyStateAsRetired: true) } ?? false
       let vanished = observed && sharingSessionsLoaded && !inSharing && !retired
       return SharingViewerResolution(
         boundSessionID: activeBoundID,
+        bindingSource: activeSource,
         retainedSession: best,
         wasObservedInSharingSessions: observed,
         effectiveSession: best,
@@ -349,6 +446,7 @@ public enum SharingViewerSessionBinder {
       let inSharing = sharingSessions.contains { normalizedID($0) == chosenID }
       return SharingViewerResolution(
         boundSessionID: chosenID,
+        bindingSource: .sessionList,
         retainedSession: chosen,
         wasObservedInSharingSessions: inSharing,
         effectiveSession: chosen,
@@ -367,6 +465,7 @@ public enum SharingViewerSessionBinder {
       }
       return SharingViewerResolution(
         boundSessionID: nil,
+        bindingSource: nil,
         retainedSession: nil,
         wasObservedInSharingSessions: false,
         effectiveSession: latestRetired,
@@ -375,6 +474,7 @@ public enum SharingViewerSessionBinder {
 
     return SharingViewerResolution(
       boundSessionID: nil,
+      bindingSource: nil,
       retainedSession: nil,
       wasObservedInSharingSessions: false,
       effectiveSession: nil,

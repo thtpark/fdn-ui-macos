@@ -136,10 +136,17 @@ final class SharingWindowPresenter {
 
 @MainActor @Observable
 final class SharingViewerController {
+  typealias OpenExecutor =
+    @MainActor @Sendable (ProtectedTerminalSession, Mutation, String) async throws -> CLIResponse
+
   let terminal: ProtectedTerminalSession
   let autoOpen: Bool
   let autoPoll: Bool
+  let expectsOperation: Bool
+  @ObservationIgnored let openExecutor: OpenExecutor?
+  @ObservationIgnored let overrideVNCAssetsURL: URL?
   private(set) var boundSessionID: String?
+  private(set) var bindingSource: SharingViewerBindingSource?
   private(set) var retainedSession: JSONValue?
   private(set) var wasObservedInSharingSessions = false
   var failure: String?
@@ -150,14 +157,43 @@ final class SharingViewerController {
     terminal: ProtectedTerminalSession = ProtectedTerminalSession(),
     initialSessionID: String? = nil,
     autoOpen: Bool = true,
-    autoPoll: Bool = true
+    autoPoll: Bool = true,
+    expectsOperation: Bool? = nil,
+    openExecutor: OpenExecutor? = nil,
+    overrideVNCAssetsURL: URL? = nil
   ) {
     self.terminal = terminal
     let trimmed = (initialSessionID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    self.boundSessionID = trimmed.isEmpty ? nil : trimmed
+    if trimmed.isEmpty {
+      self.boundSessionID = nil
+      self.bindingSource = nil
+    } else {
+      self.boundSessionID = trimmed
+      self.bindingSource = .explicit
+    }
     self.autoOpen = autoOpen
     self.autoPoll = autoPoll
+    self.expectsOperation = expectsOperation ?? (autoOpen && trimmed.isEmpty)
+    self.openExecutor = openExecutor
+    self.overrideVNCAssetsURL = overrideVNCAssetsURL
     self.opening = autoOpen
+  }
+
+  func isBoundToOperation(_ operationID: String?) -> Bool {
+    let trimmedOp = (operationID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedOp.isEmpty, let bound = boundSessionID, !bound.isEmpty else {
+      return false
+    }
+    return bindingSource == .operation(trimmedOp)
+  }
+
+  func needsOperationStatusLoad(for operationID: String?) -> Bool {
+    let trimmedOp = (operationID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedOp.isEmpty else { return false }
+    if bindingSource == .explicit, let bound = boundSessionID, !bound.isEmpty {
+      return false
+    }
+    return !isBoundToOperation(trimmedOp)
   }
 
   func resolve(
@@ -169,15 +205,26 @@ final class SharingViewerController {
     let trimmedOp = (operationID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     let statusSession =
       trimmedOp.isEmpty ? nil : model.resource(ReadQuery(.sharingStatus, id: trimmedOp)).value
+    let lookupID: String? = {
+      if let sid = statusSession?.id?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !sid.isEmpty
+      {
+        return sid
+      }
+      return boundSessionID
+    }()
     let directSession =
-      boundSessionID.flatMap { sid in
+      lookupID.flatMap { sid in
         sid.isEmpty ? nil : model.resource(ReadQuery(.session, id: sid)).value
       }
     let sharingResource = model.resource(ReadQuery(.sharingSessions, id: target))
     return SharingViewerSessionBinder.resolve(
       boundSessionID: boundSessionID,
+      bindingSource: bindingSource,
       retainedSession: retainedSession,
       wasObservedInSharingSessions: wasObservedInSharingSessions,
+      awaitingOperation: expectsOperation,
+      operationID: trimmedOp,
       sharingStatusSession: statusSession,
       directSession: directSession,
       sharingSessions: sharingResource.items,
@@ -200,6 +247,9 @@ final class SharingViewerController {
     let resolved = resolve(model: model, target: target, mode: mode, operationID: operationID)
     if boundSessionID != resolved.boundSessionID {
       boundSessionID = resolved.boundSessionID
+    }
+    if bindingSource != resolved.bindingSource {
+      bindingSource = resolved.bindingSource
     }
     if retainedSession != resolved.retainedSession {
       retainedSession = resolved.retainedSession
@@ -237,10 +287,22 @@ struct SharingViewer: View {
     _controller = State(initialValue: controller ?? SharingViewerController())
   }
 
+  private struct PollKey: Equatable {
+    let running: Bool
+    let showOptions: Bool
+    let hasBootstrap: Bool
+    let operationID: String?
+  }
+
   private var terminal: ProtectedTerminalSession { controller.terminal }
   private var sharingQuery: ReadQuery { ReadQuery(.sharing, id: target) }
   private var sessionsQuery: ReadQuery { ReadQuery(.sharingSessions, id: target) }
   private var selection: JSONValue { model.resource(sharingQuery).value ?? .null }
+  private var currentOperationStatusValue: JSONValue? {
+    let trimmedOp = (terminal.operationID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedOp.isEmpty else { return nil }
+    return model.resource(ReadQuery(.sharingStatus, id: trimmedOp)).value
+  }
   private var targetScreens: [JSONValue] {
     model.agents.first { $0.id == target }?["screens"]?.array ?? []
   }
@@ -468,17 +530,28 @@ struct SharingViewer: View {
     .onChange(of: terminal.operationID) { _, _ in
       synchronizeSession()
     }
+    .onChange(of: currentOperationStatusValue) { _, _ in
+      synchronizeSession()
+    }
     .task {
       guard controller.autoOpen else { return }
       await open()
     }
-    .task(id: [terminal.running, showOptions]) {
+    .task(
+      id: PollKey(
+        running: terminal.running,
+        showOptions: showOptions,
+        hasBootstrap: terminal.bootstrapURL != nil,
+        operationID: terminal.operationID)
+    ) {
       guard controller.autoPoll, terminal.running else { return }
       while !Task.isCancelled && terminal.running {
         async let resources: Void = model.load(sharingQuery)
         await model.load(sessionsQuery)
-        if let opID = terminal.operationID, !opID.isEmpty, controller.boundSessionID == nil {
-          await model.load(ReadQuery(.sharingStatus, id: opID))
+        if let opID = terminal.operationID, !opID.isEmpty,
+          controller.needsOperationStatusLoad(for: opID)
+        {
+          await model.load(ReadQuery(.sharingStatus, id: opID), fresh: true)
         }
         await resources
         synchronizeSession()
@@ -489,8 +562,11 @@ struct SharingViewer: View {
           await model.load(ReadQuery(.session, id: boundID), fresh: true)
           synchronizeSession()
         }
+        let awaitingOpStatus = controller.needsOperationStatusLoad(for: terminal.operationID)
         let delayMs =
-          (mode == "vnc" && terminal.bootstrapURL != nil && !showOptions) ? 10_000 : 1_500
+          awaitingOpStatus
+          ? 400
+          : ((mode == "vnc" && terminal.bootstrapURL != nil && !showOptions) ? 10_000 : 1_500)
         try? await Task.sleep(for: .milliseconds(delayMs))
       }
     }
@@ -629,7 +705,10 @@ struct SharingViewer: View {
     do {
       var body: [String: JSONValue] = ["mode": .string(mode)]
       if mode == "vnc" {
-        guard let assets = Bundle.main.url(forResource: "noVNC", withExtension: nil) else {
+        guard
+          let assets = Bundle.main.url(forResource: "noVNC", withExtension: nil)
+            ?? controller.overrideVNCAssetsURL
+        else {
           throw CLIFailure.invalid("This build lacks its bundled trusted VNC viewer.")
         }
         body["assets_dir"] = .string(assets.path)
@@ -637,8 +716,12 @@ struct SharingViewer: View {
       let mutation = Mutation(.sharingOpen, target: target, body: .object(body))
       let settings = model.settings
       let session = terminal
+      let executor = controller.openExecutor
       _ = try await model.perform(mutation, notifyOnSuccess: false) { operation in
-        try await session.run(
+        if let executor {
+          return try await executor(session, mutation, operation)
+        }
+        return try await session.run(
           ProtectedInvocation(settings: settings, mutation: mutation, operationID: operation))
       }
     } catch { controller.failure = error.localizedDescription }

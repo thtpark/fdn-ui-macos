@@ -949,6 +949,7 @@ final class SharingTests: XCTestCase {
       actorIsFounder: true,
       agents: agents)
     XCTAssertEqual(reconnectedViewerRes.boundSessionID, "session_vnc_2")
+    XCTAssertEqual(reconnectedViewerRes.bindingSource, .sessionList)
     let reconnectedViewerEval = SharingSessionPolicy.evaluateViewer(
       resolution: reconnectedViewerRes,
       mode: "vnc",
@@ -966,5 +967,323 @@ final class SharingTests: XCTestCase {
     XCTAssertFalse(reconnectedViewerEval.isRetired)
     XCTAssertEqual(reconnectedViewerEval.statusLabel, "View only")
     XCTAssertTrue(reconnectedViewerEval.canRequestControl)
+  }
+
+  func testSharingViewerStartupOrderDefersCachedActiveSessionUntilOpenOperationResolves() throws {
+    let founderID = "agent_founder"
+    let workerID = "agent_worker"
+    let now: Int64 = 1_800_100_000
+
+    let agents: [JSONValue] = [
+      .object([
+        "id": .string(founderID), "name": .string("Founder"), "founder": .bool(true),
+        "active": .bool(true),
+      ]),
+      .object([
+        "id": .string(workerID), "name": .string("MacWorker"), "founder": .bool(false),
+        "active": .bool(true),
+      ]),
+    ]
+    let screens: [JSONValue] = [
+      .object([
+        "id": .string("display-main"), "name": .string("Built-in Display"),
+        "scope": .string("screen"), "width": .integer(1470), "height": .integer(956),
+      ])
+    ]
+    let selection: JSONValue = .object([
+      "agent_id": .string(workerID),
+      "terminals": .array([]),
+      "terminal_id": .string(""),
+      "screen_id": .string("display-main"),
+      "selection_revision": .integer(1),
+      "revision": .integer(1),
+      "server_observed_at": .integer(now),
+    ])
+
+    let cachedActiveA: JSONValue = .object([
+      "id": .string("session_vnc_a"),
+      "purpose": .string("sharing"),
+      "requester_id": .string(founderID),
+      "target_id": .string(workerID),
+      "mode": .string("vnc"),
+      "screen_id": .string("display-main"),
+      "selection_revision": .integer(1),
+      "state": .string("active"),
+      "open_requested": .bool(true),
+      "input_granted": .bool(true),
+      "expires_at": .integer(0),
+      "created_at": .integer(now),
+      "server_observed_at": .integer(now),
+      "revision": .integer(2),
+    ])
+
+    // Established old viewer is bound to session A via op_open_a.
+    let oldBound = SharingViewerSessionBinder.resolve(
+      boundSessionID: nil,
+      bindingSource: nil,
+      retainedSession: nil,
+      awaitingOperation: true,
+      operationID: "op_open_a",
+      sharingStatusSession: cachedActiveA,
+      sharingSessions: [cachedActiveA],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertEqual(oldBound.boundSessionID, "session_vnc_a")
+    XCTAssertEqual(oldBound.bindingSource, .operation("op_open_a"))
+
+    // 1. Fresh viewer onAppear runs while A is still cached as active and before open() has an operation status.
+    let onAppearRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: nil,
+      bindingSource: nil,
+      retainedSession: nil,
+      awaitingOperation: true,
+      operationID: nil,
+      sharingStatusSession: nil,
+      sharingSessions: [cachedActiveA],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertNil(onAppearRes.boundSessionID)
+    XCTAssertNil(onAppearRes.bindingSource)
+    XCTAssertNil(onAppearRes.effectiveSession)
+
+    let onAppearEval = SharingSessionPolicy.evaluateViewer(
+      resolution: onAppearRes,
+      mode: "vnc",
+      sharingSelection: selection,
+      targetScreens: screens,
+      agents: agents,
+      actorID: founderID,
+      actorIsFounder: true,
+      sharingAvailable: true,
+      helperRunning: true,
+      opening: true,
+      bridgeCanRequestInput: true,
+      bridgeInputAllowed: true)
+    XCTAssertNil(onAppearEval.boundSessionID)
+    XCTAssertFalse(onAppearEval.inputGranted)
+    XCTAssertFalse(onAppearEval.controlButtonEnabled)
+    XCTAssertFalse(onAppearEval.canRequestControl)
+    XCTAssertFalse(onAppearEval.canCancelOrRelease)
+    XCTAssertFalse(onAppearEval.pasteButtonEnabled)
+
+    // 2. open() assigns operationID = "op_open_b", still before sharingStatus resolves to B.
+    let preStatusRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: onAppearRes.boundSessionID,
+      bindingSource: onAppearRes.bindingSource,
+      retainedSession: onAppearRes.retainedSession,
+      wasObservedInSharingSessions: onAppearRes.wasObservedInSharingSessions,
+      awaitingOperation: true,
+      operationID: "op_open_b",
+      sharingStatusSession: nil,
+      sharingSessions: [cachedActiveA],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertNil(preStatusRes.boundSessionID)
+    XCTAssertNil(preStatusRes.effectiveSession)
+
+    // Even if a provisional .sessionList fallback existed before operationID was attached,
+    // attaching op_open_b clears the provisional candidate until op_open_b resolves.
+    let provisionalListRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: nil,
+      retainedSession: nil,
+      sharingSessions: [cachedActiveA],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertEqual(provisionalListRes.boundSessionID, "session_vnc_a")
+    XCTAssertEqual(provisionalListRes.bindingSource, .sessionList)
+
+    let clearedProvisionalRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: provisionalListRes.boundSessionID,
+      bindingSource: provisionalListRes.bindingSource,
+      retainedSession: provisionalListRes.retainedSession,
+      wasObservedInSharingSessions: provisionalListRes.wasObservedInSharingSessions,
+      operationID: "op_open_b",
+      sharingStatusSession: nil,
+      sharingSessions: [cachedActiveA],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertNil(clearedProvisionalRes.boundSessionID)
+    XCTAssertNil(clearedProvisionalRes.bindingSource)
+    XCTAssertNil(clearedProvisionalRes.effectiveSession)
+
+    // 3. New viewer's open operation resolves to session B (even before sharingSessions drops A).
+    let activeB: JSONValue = .object([
+      "id": .string("session_vnc_b"),
+      "purpose": .string("sharing"),
+      "requester_id": .string(founderID),
+      "target_id": .string(workerID),
+      "mode": .string("vnc"),
+      "screen_id": .string("display-main"),
+      "selection_revision": .integer(1),
+      "state": .string("active"),
+      "open_requested": .bool(true),
+      "input_granted": .bool(false),
+      "expires_at": .integer(0),
+      "created_at": .integer(now + 10),
+      "server_observed_at": .integer(now + 10),
+      "revision": .integer(1),
+    ])
+    let opResolvedRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: preStatusRes.boundSessionID,
+      bindingSource: preStatusRes.bindingSource,
+      retainedSession: preStatusRes.retainedSession,
+      wasObservedInSharingSessions: preStatusRes.wasObservedInSharingSessions,
+      awaitingOperation: true,
+      operationID: "op_open_b",
+      sharingStatusSession: activeB,
+      sharingSessions: [cachedActiveA],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertEqual(opResolvedRes.boundSessionID, "session_vnc_b")
+    XCTAssertEqual(opResolvedRes.bindingSource, .operation("op_open_b"))
+
+    let replacedProvisionalRes = SharingViewerSessionBinder.resolve(
+      boundSessionID: provisionalListRes.boundSessionID,
+      bindingSource: provisionalListRes.bindingSource,
+      retainedSession: provisionalListRes.retainedSession,
+      wasObservedInSharingSessions: provisionalListRes.wasObservedInSharingSessions,
+      operationID: "op_open_b",
+      sharingStatusSession: activeB,
+      sharingSessions: [cachedActiveA, activeB],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertEqual(replacedProvisionalRes.boundSessionID, "session_vnc_b")
+    XCTAssertEqual(replacedProvisionalRes.bindingSource, .operation("op_open_b"))
+
+    // 4. Session A closes and is then omitted from sharingSessions:
+    //    new viewer stays active on B with eligible controls; old viewer stays retired on A.
+    let closedA: JSONValue = .object([
+      "id": .string("session_vnc_a"),
+      "purpose": .string("sharing"),
+      "requester_id": .string(founderID),
+      "target_id": .string(workerID),
+      "mode": .string("vnc"),
+      "screen_id": .string("display-main"),
+      "selection_revision": .integer(1),
+      "state": .string("closed"),
+      "input_granted": .bool(true),
+      "expires_at": .integer(0),
+      "created_at": .integer(now),
+      "server_observed_at": .integer(now + 20),
+      "revision": .integer(3),
+    ])
+
+    let newViewerAfterAClosed = SharingViewerSessionBinder.resolve(
+      boundSessionID: opResolvedRes.boundSessionID,
+      bindingSource: opResolvedRes.bindingSource,
+      retainedSession: opResolvedRes.retainedSession,
+      wasObservedInSharingSessions: opResolvedRes.wasObservedInSharingSessions,
+      awaitingOperation: true,
+      operationID: "op_open_b",
+      sharingStatusSession: activeB,
+      sharingSessions: [closedA, activeB],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    let newViewerAfterAOmitted = SharingViewerSessionBinder.resolve(
+      boundSessionID: newViewerAfterAClosed.boundSessionID,
+      bindingSource: newViewerAfterAClosed.bindingSource,
+      retainedSession: newViewerAfterAClosed.retainedSession,
+      wasObservedInSharingSessions: newViewerAfterAClosed.wasObservedInSharingSessions,
+      awaitingOperation: true,
+      operationID: "op_open_b",
+      sharingStatusSession: nil,
+      sharingSessions: [activeB],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    XCTAssertEqual(newViewerAfterAOmitted.boundSessionID, "session_vnc_b")
+    XCTAssertFalse(newViewerAfterAOmitted.vanishedFromSharingSessions)
+    let newViewerEval = SharingSessionPolicy.evaluateViewer(
+      resolution: newViewerAfterAOmitted,
+      mode: "vnc",
+      sharingSelection: selection,
+      targetScreens: screens,
+      agents: agents,
+      actorID: founderID,
+      actorIsFounder: true,
+      sharingAvailable: true,
+      helperRunning: true,
+      opening: false,
+      bridgeCanRequestInput: true,
+      bridgeInputAllowed: false,
+      bridgeInputRequested: false)
+    XCTAssertEqual(newViewerEval.boundSessionID, "session_vnc_b")
+    XCTAssertFalse(newViewerEval.isRetired)
+    XCTAssertEqual(newViewerEval.statusLabel, "View only")
+    XCTAssertTrue(newViewerEval.canRequestControl)
+
+    let oldViewerRetired = SharingViewerSessionBinder.resolve(
+      boundSessionID: oldBound.boundSessionID,
+      bindingSource: oldBound.bindingSource,
+      retainedSession: oldBound.retainedSession,
+      wasObservedInSharingSessions: oldBound.wasObservedInSharingSessions,
+      awaitingOperation: true,
+      operationID: "op_open_a",
+      sharingStatusSession: closedA,
+      sharingSessions: [closedA, activeB],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    let oldViewerAfterAOmitted = SharingViewerSessionBinder.resolve(
+      boundSessionID: oldViewerRetired.boundSessionID,
+      bindingSource: oldViewerRetired.bindingSource,
+      retainedSession: oldViewerRetired.retainedSession,
+      wasObservedInSharingSessions: oldViewerRetired.wasObservedInSharingSessions,
+      awaitingOperation: true,
+      operationID: "op_open_a",
+      sharingStatusSession: nil,
+      sharingSessions: [activeB],
+      target: workerID,
+      mode: "vnc",
+      actorID: founderID,
+      actorIsFounder: true,
+      agents: agents)
+    let oldViewerEval = SharingSessionPolicy.evaluateViewer(
+      resolution: oldViewerAfterAOmitted,
+      mode: "vnc",
+      sharingSelection: selection,
+      targetScreens: screens,
+      agents: agents,
+      actorID: founderID,
+      actorIsFounder: true,
+      sharingAvailable: true,
+      helperRunning: true,
+      opening: false,
+      bridgeCanRequestInput: true,
+      bridgeInputAllowed: true)
+    XCTAssertEqual(oldViewerEval.boundSessionID, "session_vnc_a")
+    XCTAssertTrue(oldViewerEval.isRetired)
+    XCTAssertEqual(oldViewerEval.statusLabel, "Closed")
+    XCTAssertFalse(oldViewerEval.showsControlButton)
+    XCTAssertFalse(oldViewerEval.canRequestControl)
+    XCTAssertFalse(oldViewerEval.canCancelOrRelease)
   }
 }
