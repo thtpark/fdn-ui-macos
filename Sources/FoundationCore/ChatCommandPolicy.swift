@@ -197,6 +197,8 @@ public enum ChatCommandPolicy {
     switch mutation.kind {
     case .fileDelete:
       return .requiresConfirmation("Permanently deletes a Foundation file and its stored content.")
+    case .recoverAgent:
+      return .requiresConfirmation(AgentControlOperation.recoveryWarning)
     case .runtimeReset:
       return .requiresConfirmation(
         "Cancels active runtime work/sessions and resets the target agent runtime.")
@@ -242,6 +244,8 @@ public enum ChatCommandPolicy {
     case "device revoke":
       return .requiresConfirmation(
         "Permanently revokes an enrolled Founder device and blocks its credentials.")
+    case "agent recover-work":
+      return .requiresConfirmation(AgentControlOperation.recoveryWarning)
     case "agent reset":
       return .requiresConfirmation("Cancels active work/sessions and resets the agent runtime.")
     case "agent usage-reset":

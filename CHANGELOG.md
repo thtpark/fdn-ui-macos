@@ -1,5 +1,7 @@
 # Unreleased
 
+- **Recover Agent** in agent details and diagnostics lets the Founder request a single recovery action for one AI worker and follow its result.
+
 ## Foundation for macOS 0.4.42 (development)
 
 - Browse **Updates → Version history** with Foundation CLI 0.3.99 or later. Compare versions, review upgrade guidance and revisit saved pages offline.

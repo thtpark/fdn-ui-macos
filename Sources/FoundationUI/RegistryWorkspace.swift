@@ -208,6 +208,9 @@ struct RegistryWorkspace: View {
           }
           .buttonStyle(.plain)
           .accessibilityIdentifier("open-agent-diagnostics")
+          RecoverAgentButton(model: model, agentID: id) {
+            model.openAgentDiagnostics(id)
+          }
         }
         if model.actor?.founder == true {
           Button {

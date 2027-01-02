@@ -210,9 +210,126 @@ final class AgentDiagnosticsTests: XCTestCase {
       "The private source reference must not alter the server request body.")
   }
 
+  func testRecoveryIsOneReasonOnlyFounderControlForAnActiveAIWorker() throws {
+    let mutation = Mutation.recoverAgent(PreviewIDs.atlas)
+    let basis: JSONValue = .object([
+      "id": .string(PreviewIDs.atlas), "name": .string("Worker"), "mode": .string("ai"),
+      "active": .bool(true), "founder": .bool(false), "revision": .integer(1),
+    ])
+    XCTAssertEqual(try mutation.arguments(), ["agent", "recover-work", PreviewIDs.atlas, "--input", "-"])
+    XCTAssertEqual(mutation.body.object?.count, 1)
+    XCTAssertTrue(mutation.isAgentControl && mutation.exactReplaySupported)
+    for mode in ["manual", "ai"] {
+      XCTAssertNoThrow(try HumanWritePolicy.check(
+        mutation, actor: actor(founder: true, mode: mode), binding: binding(), basis: basis))
+      XCTAssertThrowsError(try HumanWritePolicy.check(
+        mutation, actor: actor(founder: false, mode: mode), binding: binding(), basis: basis))
+    }
+    let invalid: [String: JSONValue] = [
+      "id": .string(PreviewIDs.ember), "mode": .string("manual"), "active": .bool(false),
+      "founder": .bool(true), "banned": .bool(true),
+    ]
+    for (field, value) in invalid {
+      var fields = try XCTUnwrap(basis.object)
+      fields[field] = value
+      XCTAssertThrowsError(try HumanWritePolicy.check(
+        mutation, actor: actor(founder: true), binding: binding(), basis: .object(fields)))
+    }
+    for action in [mutation, Mutation.cliCommand(
+      arguments: ["agent", "recover-work", PreviewIDs.atlas], input: mutation.body)]
+    {
+      guard case .requiresConfirmation = ChatCommandPolicy.classifyMutation(action)
+      else { return XCTFail("Recovery requires explicit confirmation") }
+    }
+  }
+
+  func testRecoveryBindsSelectedActionAndSeparatesRecheckFromFreshReview() throws {
+    let mutation = Mutation.recoverAgent(PreviewIDs.atlas)
+    var fields = try XCTUnwrap(operation().object)
+    fields["reason"] = mutation.body["reason"]
+    fields["state"] = .string("queued")
+    fields.removeValue(forKey: "result")
+    for name in ["diagnostics", "native-restart", "idle-reset", "work-recovery"] {
+      fields["kind"] = .string(name)
+      if ["work-recovery", "idle-reset"].contains(name) {
+        fields["expected_fence"] = .string(String(repeating: "c", count: 64))
+      }
+      let receipt = try AgentControlOperation(.object(fields))
+      XCTAssertTrue(receipt.matches(mutation, requester: PreviewIDs.mira))
+      XCTAssertFalse(receipt.matches(mutation, requester: PreviewIDs.ember))
+      XCTAssertFalse(receipt.matches(.recoverAgent(PreviewIDs.ember), requester: PreviewIDs.mira))
+      XCTAssertFalse(receipt.terminal)
+    }
+    var session = fields
+    session["kind"] = .string("session-recovery")
+    var scoped = try AgentControlOperation(.object(session))
+    XCTAssertFalse(scoped.matches(mutation, requester: PreviewIDs.mira))
+    session["session_id"] = .string("closed_session")
+    scoped = try AgentControlOperation(.object(session))
+    XCTAssertTrue(scoped.matches(mutation, requester: PreviewIDs.mira))
+    session["state"] = .string("restarted")
+    scoped = try AgentControlOperation(.object(session))
+    XCTAssertFalse(scoped.matches(mutation, requester: PreviewIDs.mira))
+    var bad = fields
+    bad["expected_fence"] = .string("untrusted")
+    XCTAssertThrowsError(try AgentControlOperation(.object(bad)))
+    fields["state"] = .string("recovered")
+    XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
+    for code in ["work-rechecked", "review-authorized", "session-recovered"] {
+      fields["result"] = .object([
+        "code": .string(code), "mode_at_check": .string("ai"),
+        "captured_at": .integer(now + 1), "automation_may_resume": .bool(true),
+        "observation": .object(["work_slot": .string("free")]),
+      ])
+      if code == "session-recovered" {
+        XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
+      } else {
+        let receipt = try AgentControlOperation(.object(fields))
+        XCTAssertTrue(receipt.terminal)
+        XCTAssertTrue(receipt.explanation.contains(code == "work-rechecked" ? "eligibility" : "review"))
+        XCTAssertNotEqual(receipt.recoveryStatus, "recovered")
+        var busy = try XCTUnwrap(fields["result"]?.object)
+        busy["observation"] = .object(["work_slot": .string("occupied")])
+        fields["result"] = .object(busy)
+        XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
+      }
+    }
+  }
+
+  func testGuardedIdleResetIsDistinctFromManualReset() throws {
+    let recovery = Mutation.recoverAgent(PreviewIDs.atlas)
+    let manual = Mutation(.runtimeReset, target: PreviewIDs.atlas, body: recovery.body)
+    var fields = try XCTUnwrap(operation().object)
+    fields["reason"] = recovery.body["reason"]
+    fields["state"] = .string("queued")
+    fields.removeValue(forKey: "result")
+    fields["kind"] = .string("runtime-reset")
+    let plain = try AgentControlOperation(.object(fields))
+    XCTAssertFalse(plain.matches(recovery, requester: PreviewIDs.mira))
+    XCTAssertTrue(plain.matches(manual, requester: PreviewIDs.mira))
+    fields["kind"] = .string("idle-reset")
+    XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
+    fields["expected_fence"] = .string(String(repeating: "e", count: 64))
+    fields["state"] = .string("reset")
+    fields["result"] = .object([
+      "code": .string("runtime-reset"), "mode_at_check": .string("ai"),
+      "captured_at": .integer(now + 1), "automation_may_resume": .bool(true),
+      "observation": .object(["work_slot": .string("free")]),
+    ])
+    let idle = try AgentControlOperation(.object(fields))
+    XCTAssertTrue(idle.matches(recovery, requester: PreviewIDs.mira))
+    XCTAssertFalse(idle.matches(manual, requester: PreviewIDs.mira))
+    var invalid = try XCTUnwrap(fields["result"]?.object)
+    invalid["mode_at_check"] = .string("manual")
+    fields["result"] = .object(invalid)
+    XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
+    fields["kind"] = .string("runtime-reset")
+    XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
+  }
+
   func testNativeAndRuntimeControlsRejectForcePathsProofAndUnknownFields() throws {
     for key in ["force", "command", "path", "cleanup_proven", "mode", "identity_file"] {
-      for kind in [Mutation.Kind.runtimeReset, .nativeRestart] {
+      for kind in [Mutation.Kind.runtimeReset, .nativeRestart, .recoverAgent] {
         XCTAssertThrowsError(
           try Mutation(
             kind, target: PreviewIDs.atlas,

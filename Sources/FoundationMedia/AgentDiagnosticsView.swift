@@ -354,6 +354,7 @@ public struct AgentDiagnosticsPanel: View {
   private var controls: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Founder controls").font(.headline)
+      RecoverAgentButton(model: model, agentID: agentID, controlsEnabled: controlsEnabled)
       Button("Reload saved diagnosis", systemImage: "arrow.clockwise") {
         Task { await model.load(ReadQuery(.diagnostics, id: agentID)) }
       }.disabled(!model.connected)
@@ -416,7 +417,12 @@ public struct AgentDiagnosticsPanel: View {
           if let value = model.diagnosticOperation(proposal) {
             switch Result(catching: { try AgentControlOperation(value) }) {
             case .success(let operation):
-              Text("\(operation.kind) - \(operation.state)").font(.headline)
+              if proposal.mutation.kind == .recoverAgent {
+                Text("Recover Agent · \(operation.recoveryStatus)").font(.headline)
+                LabeledContent("Selected action", value: operation.kind)
+              } else {
+                Text("\(operation.kind) - \(operation.state)").font(.headline)
+              }
               Text(operation.explanation)
               if model.connected && !operation.terminal
                 && model.diagnosticRemainingSeconds(value, at: renderedAt) <= 0

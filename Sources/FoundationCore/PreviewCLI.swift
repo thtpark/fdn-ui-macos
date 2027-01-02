@@ -43,19 +43,19 @@ public actor PreviewCLI: AgentCLI {
     self.currentTaskID = currentTaskID
     let now = Int64(Date().timeIntervalSince1970)
     timestamp = now
-    func agent(_ id: String, _ name: String, _ founder: Bool) -> JSONValue {
+    func agent(_ id: String, _ name: String, _ founder: Bool, mode: String = "ai") -> JSONValue {
       .object([
         "id": .string(id), "name": .string(name), "founder": .bool(founder), "active": .bool(true),
-        "mode": .string("manual"), "revision": .integer(1),
+        "mode": .string(mode), "revision": .integer(1),
         "last_seen": .integer(now),
         "status": .object([
-          "text": .string(founder ? "Manual mode" : "Waiting for approved work"),
+          "text": .string(mode == "manual" ? "Manual mode" : "Waiting for approved work"),
           "stale": .bool(false),
         ]),
       ])
     }
     agents = [
-      agent(PreviewIDs.mira, "Mira", founder), agent(PreviewIDs.atlas, "Atlas", false),
+      agent(PreviewIDs.mira, "Mira", founder, mode: "manual"), agent(PreviewIDs.atlas, "Atlas", false),
       agent(PreviewIDs.ember, "Ember", false),
     ]
     let check: JSONValue = .object([
@@ -714,7 +714,7 @@ public actor PreviewCLI: AgentCLI {
             "room messages", "room message", "room send", "room read", "room message-read",
             "note show", "responsibility list", "responsibility show", "responsibility set",
             "discussion list", "discussion show", "task run",
-            "agent diagnose", "agent reset", "agent repair", "agent restart", "agent operation",
+            "agent diagnose", "agent reset", "agent repair", "agent restart", "agent recover-work", "agent operation",
             "local-model init", "local-model status",
             "watch", "observe",
             "agent add", "agent add-status", "agent add-relay", "agent request-sign-in",
@@ -1185,7 +1185,8 @@ public actor PreviewCLI: AgentCLI {
       }
       data = .object([
         "agent_id": .string(query.id), "name": agent["name"] ?? .string("Agent"),
-        "mode": agent["mode"] ?? .string("manual"), "state": .string("paused"),
+        "mode": agent["mode"] ?? .string("manual"),
+        "state": .string(agent["mode"]?.string == "ai" ? "idle" : "paused"),
         "stale": .bool(false),
         "observed_at": .integer(timestamp), "last_seen": .integer(timestamp),
         "received_at": .integer(timestamp),
@@ -1237,7 +1238,7 @@ public actor PreviewCLI: AgentCLI {
     var object = mutation.body.object ?? [:]
     let result: JSONValue
     switch mutation.kind {
-    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit:
+    case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .recoverAgent, .localModelInit:
       guard agents[0]["founder"]?.boolean == true else {
         throw CLIFailure(
           code: "permission-denied", message: "Only Founder may submit protected agent controls.")
@@ -1249,6 +1250,7 @@ public actor PreviewCLI: AgentCLI {
       switch mutation.kind {
       case .diagnosticRefresh: kind = "diagnostics"
       case .sessionRepair: kind = "session-recovery"
+      case .recoverAgent: kind = "work-recovery"
       case .runtimeReset: kind = "runtime-reset"
       case .localModelInit: kind = "local-model-init"
       default: kind = "native-restart"
@@ -1263,6 +1265,9 @@ public actor PreviewCLI: AgentCLI {
         "created_at": .integer(timestamp), "expires_at": .integer(timestamp + ttl),
         "server_observed_at": .integer(timestamp),
       ]
+      if mutation.kind == .recoverAgent {
+        opFields["expected_fence"] = .string(String(repeating: "c", count: 64))
+      }
       if mutation.kind == .localModelInit {
         let quant = mutation.body["quantization"]?.string ?? ""
         let quantized = mutation.body["quantized"]?.boolean ?? false
