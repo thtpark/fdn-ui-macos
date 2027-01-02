@@ -55,6 +55,12 @@ public enum HumanWritePolicy {
       }
     }
     switch mutation.kind {
+    case .workRecheck:
+      guard actor.founder, let basis, let id = mutation.body["recovery_id"]?.string,
+        try WorkRecovery(basis, agentID: mutation.target).permitsRecheck(of: id)
+      else {
+        throw denied("Founder can only recheck a current operation the worker marked eligible.")
+      }
     case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit:
       guard actor.founder else {
         throw denied(

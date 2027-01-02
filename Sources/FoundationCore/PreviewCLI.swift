@@ -715,6 +715,7 @@ public actor PreviewCLI: AgentCLI {
             "note show", "responsibility list", "responsibility show", "responsibility set",
             "discussion list", "discussion show", "task run",
             "agent diagnose", "agent reset", "agent repair", "agent restart", "agent operation",
+            "agent recovery", "agent recheck",
             "local-model init", "local-model status",
             "watch", "observe",
             "agent add", "agent add-status", "agent add-relay", "agent request-sign-in",
@@ -1177,6 +1178,25 @@ public actor PreviewCLI: AgentCLI {
     case .session:
       throw CLIFailure(code: "not-found", message: "No such item exists in the fictional preview.")
     case .devices: data = .array([try await self.query(ReadQuery(.identity)).data])
+    case .workRecovery:
+      _ = try find(agents, query.id)
+      guard agents[0]["founder"]?.boolean == true || query.id == PreviewIDs.mira else {
+        throw CLIFailure(
+          code: "permission-denied", message: "Preview diagnostics are Founder/self only.")
+      }
+      let example: JSONValue = .object([
+        "id": .string(String(repeating: "a", count: 64)), "phase": .string("task-readiness"),
+        "state": .string("waiting"), "reason": .string("Waiting for a revised specification."),
+        "blocked_since_at": .integer(timestamp - 720), "attempts": .integer(2),
+        "waiting_count": .integer(1), "next_retry_at": .integer(0),
+        "next_action": .string("Review the linked task and clarify its acceptance criteria."),
+        "task_id": .string(PreviewIDs.task), "can_recheck": .bool(true),
+      ])
+      data = .object([
+        "agent_id": .string(query.id), "observed_at": .integer(timestamp),
+        "received_at": .integer(timestamp), "stale": .bool(false),
+        "items": .array(query.id == PreviewIDs.atlas ? [example] : []),
+      ])
     case .diagnostics:
       let agent = try find(agents, query.id)
       guard agents[0]["founder"]?.boolean == true || query.id == PreviewIDs.mira else {
@@ -1237,6 +1257,15 @@ public actor PreviewCLI: AgentCLI {
     var object = mutation.body.object ?? [:]
     let result: JSONValue
     switch mutation.kind {
+    case .workRecheck:
+      let basis = try await query(ReadQuery(.workRecovery, id: mutation.target)).data
+      guard agents[0]["founder"]?.boolean == true, let id = mutation.body["recovery_id"]?.string,
+        try WorkRecovery(basis, agentID: mutation.target).permitsRecheck(of: id)
+      else { throw CLIFailure.invalid("Select a current preview operation.") }
+      result = .object([
+        "agent_id": .string(mutation.target), "recovery_id": .string(id),
+        "state": .string("queued"), "request_id": .string("recheck_\(operationID)"),
+      ])
     case .diagnosticRefresh, .sessionRepair, .runtimeReset, .nativeRestart, .localModelInit:
       guard agents[0]["founder"]?.boolean == true else {
         throw CLIFailure(

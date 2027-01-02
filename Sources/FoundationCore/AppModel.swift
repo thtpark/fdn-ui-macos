@@ -667,6 +667,12 @@ public final class AppModel {
   }
 
   private func request(_ query: ReadQuery, transport: any AgentCLI) async throws -> CLIResponse {
+    if query.kind == .workRecovery {
+      guard canReadDiagnostics(query.id), availableCommands.contains("agent recovery") else {
+        throw CLIFailure(
+          code: "prerequisite", message: "Work recovery requires access and a compatible CLI.")
+      }
+    }
     if [.responsibilities, .responsibility].contains(query.kind),
       !availableCommands.contains("responsibility list")
         || !availableCommands.contains("responsibility show")
@@ -761,8 +767,8 @@ public final class AppModel {
       guard session == attempt, !Task.isCancelled else { return }
       let value = response.data
       if [
-        .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment,
-        .publicationVersion,
+        .diagnostics, .workRecovery, .operation, .responsibility, .responsibilities, .modelOptions,
+        .environment, .publicationVersion,
       ].contains(query.kind) {
         try actual.validate(value)
       }
@@ -1843,7 +1849,8 @@ public final class AppModel {
   }
   private func receiveObservation(_ query: ReadQuery, response: CLIResponse) {
     if [
-      .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment,
+      .diagnostics, .workRecovery, .operation, .responsibility, .responsibilities, .modelOptions,
+      .environment, .publicationVersion,
     ].contains(query.kind) {
       do {
         try query.validate(response.data)
@@ -1953,7 +1960,11 @@ public final class AppModel {
             "The selected agent-cli does not support \(command). A compatible CLI must be installed separately."
         )
       }
-      if mutation.isAgentControl && !availableCommands.contains("agent operation") {
+      if mutation.kind == .workRecheck && !availableCommands.contains("agent recovery") {
+        throw CLIFailure(
+          code: "prerequisite", message: "Update the local CLI before rechecking an operation.")
+      }
+      if mutation.usesAgentOperation && !availableCommands.contains("agent operation") {
         throw CLIFailure(
           code: "prerequisite",
           message: "A compatible CLI/runtime with agent operation result lookup is required.")
@@ -2095,6 +2106,12 @@ public final class AppModel {
     writing = true
     defer { writing = false }
     let fresh = try await revalidate(client: client, original: binding)
+    if original.mutation.kind == .workRecheck {
+      guard fresh.founder, availableCommands.contains("agent recheck") else {
+        throw CLIFailure(
+          code: "prerequisite", message: "Reconciliation requires Founder and a compatible CLI.")
+      }
+    }
     guard
       fresh.mode == "manual" || original.mutation.kind == .messageRead
         || (original.mutation.isAgentControl && fresh.founder)
@@ -2362,6 +2379,7 @@ public final class AppModel {
     }
     let query: ReadQuery?
     switch mutation.kind {
+    case .workRecheck: query = ReadQuery(.workRecovery, id: mutation.target)
     case .diagnosticRefresh, .runtimeReset, .nativeRestart, .localModelInit:
       query = ReadQuery(.agent, id: mutation.target)
     case .sharingOpen, .sharingSelect: query = ReadQuery(.sharing, id: mutation.target)
@@ -2565,7 +2583,9 @@ public final class AppModel {
       } onCancel: {
         pending.cancel()
       }
-      if mutation.isAgentControl {
+      if mutation.kind == .workRecheck {
+        try WorkRecovery.validateReceipt(result.data, for: mutation)
+      } else if mutation.usesAgentOperation {
         let operation = try AgentControlOperation(result.data)
         let expectedKind: String
         switch mutation.kind {
@@ -2593,7 +2613,7 @@ public final class AppModel {
       try await privateStore.save(proposal)
       guard session == dispatchSession else { return proposal }
       recordSavedProposal(proposal)
-      if mutation.isAgentControl { try await persistDiagnostics(operation: result.data) }
+      if mutation.usesAgentOperation { try await persistDiagnostics(operation: result.data) }
       if notifyOnSuccess {
         feedback = .success(
           preview
@@ -2633,6 +2653,9 @@ public final class AppModel {
   private func applyMutationResultAndRefresh(mutation: Mutation, response: CLIResponse) async {
     let data = response.data
     switch mutation.kind {
+    case .workRecheck:
+      await load(ReadQuery(.workRecovery, id: mutation.target), fresh: true)
+      return
     case .taskCreate, .taskChange:
       if let id = data.id {
         setResource(ReadQuery(.task, id: id), response: response)
