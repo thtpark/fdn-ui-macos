@@ -1849,7 +1849,8 @@ public final class AppModel {
   }
   private func receiveObservation(_ query: ReadQuery, response: CLIResponse) {
     if [
-      .diagnostics, .operation, .responsibility, .responsibilities, .modelOptions, .environment,
+      .diagnostics, .workRecovery, .operation, .responsibility, .responsibilities, .modelOptions,
+      .environment, .publicationVersion,
     ].contains(query.kind) {
       do {
         try query.validate(response.data)

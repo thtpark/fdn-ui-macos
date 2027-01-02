@@ -379,6 +379,36 @@ final class AgentDiagnosticsTests: XCTestCase {
     XCTAssertEqual(model.diagnosticOperation(proposal), proposal.result)
   }
 
+  #if os(macOS)
+    private actor RecordingRecoveryRunner: ProcessRunning {
+      let data: JSONValue
+      private(set) var recorded: [[String]] = []
+      init(data: JSONValue) { self.data = data }
+      func run(_ invocation: Invocation, onLine: (@Sendable (Data) -> Void)?) async throws
+        -> ProcessOutput
+      {
+        recorded.append(invocation.arguments)
+        let envelope = JSONValue.object([
+          "ok": .bool(true), "data": data, "warnings": .array([]),
+        ])
+        return ProcessOutput(stdout: try JSONEncoder().encode(envelope), exitStatus: 0)
+      }
+    }
+
+    func testLocalCLIExecutesWorkRecoveryDirectlyOutsideObserverSession() async throws {
+      let query = ReadQuery(.workRecovery, id: PreviewIDs.atlas)
+      let payload = try await PreviewCLI().query(query).data
+      let runner = RecordingRecoveryRunner(data: payload)
+      let client = LocalCLI(
+        settings: .init(executable: "/usr/bin/false"), runner: runner)
+      let response = try await client.query(query)
+      XCTAssertEqual(response.data, payload)
+      let calls = await runner.recorded
+      XCTAssertEqual(calls.count, 1)
+      XCTAssertEqual(calls.first?.suffix(3), ["agent", "recovery", PreviewIDs.atlas])
+    }
+  #endif
+
   func testCacheIsPrivateConnectionScopedAndRetainsOnlyPermittedAgentRecords() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(
       "AgentDiagnosticCache-\(UUID().uuidString)")
