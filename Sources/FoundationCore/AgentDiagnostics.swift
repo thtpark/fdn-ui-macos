@@ -33,9 +33,9 @@ public struct AgentDiagnosticsRecord: Codable, Hashable, Sendable, Identifiable 
 
 public struct AgentControlOperation: Sendable {
   public static let recoveryWarning =
-    "Foundation checks this worker and chooses a safe action. It may request a fresh AI review that uses credits, clear a proven closed session, reset the runtime or restart native services. Existing holds and approvals stay in place."
+    "Foundation checks this worker and chooses a safe action. It may request a fresh AI review that uses credits, clear a proven closed session, reset the idle runtime or restart native services. Existing holds and approvals stay in place."
   private static let recoveryKinds: Set<String> = [
-    "diagnostics", "session-recovery", "runtime-reset", "native-restart", "work-recovery",
+    "diagnostics", "session-recovery", "idle-reset", "native-restart", "work-recovery",
   ]
 
   private static func validReference(_ ref: String?) -> Bool {
@@ -55,7 +55,7 @@ public struct AgentControlOperation: Sendable {
     let expectedTTL: Int64 = kind == "local-model-init" ? 3600 : 900
     guard value["version"]?.integer == 1, value["id"]?.string?.isEmpty == false,
       value["target_id"]?.string?.isEmpty == false, value["requester_id"]?.string?.isEmpty == false,
-      Self.recoveryKinds.contains(kind) || kind == "local-model-init",
+      Self.recoveryKinds.contains(kind) || kind == "local-model-init" || kind == "runtime-reset",
       [
         "queued", "checking", "refreshed", "recovered", "reset", "restarted", "initialized",
         "rejected", "operator-required", "expired",
@@ -77,19 +77,23 @@ public struct AgentControlOperation: Sendable {
         (result["captured_at"]?.integer ?? -1) >= 0
       else { throw CLIFailure.protocolError("Agent operation result is incomplete.") }
     }
-    if kind == "work-recovery" || (kind == "runtime-reset" && value["expected_fence"] != nil) {
+    if kind == "runtime-reset" && value["expected_fence"] != nil {
+      throw CLIFailure.protocolError("An explicit runtime reset cannot carry a recovery reference.")
+    }
+    if kind == "work-recovery" || kind == "idle-reset" {
       guard value["session_id"] == nil, value["local_model"] == nil,
         Self.validReference(value["expected_fence"]?.string)
       else { throw CLIFailure.protocolError("Recovery requires a valid work reference.") }
-    }
-    if kind == "work-recovery" {
       let state = value["state"]?.string ?? ""
       let code = value["result"]?["code"]?.string
-      guard ["queued", "checking", "recovered", "rejected", "operator-required", "expired"].contains(state),
-        (state == "recovered") == (code == "work-rechecked" || code == "review-authorized"),
+      let completed = kind == "idle-reset" ? "reset" : "recovered"
+      let success = kind == "idle-reset" ? code == "runtime-reset"
+        : (code == "work-rechecked" || code == "review-authorized")
+      guard ["queued", "checking", completed, "rejected", "operator-required", "expired"].contains(state),
+        (state == completed) == success,
         ["queued", "checking"].contains(state) == (code == nil)
       else { throw CLIFailure.protocolError("The work recovery reference or outcome is invalid.") }
-      if state == "recovered" {
+      if state == completed {
         guard let result = value["result"], result["mode_at_check"]?.string == "ai",
           (result["captured_at"]?.integer ?? 0) > 0,
           result["observation"]?["work_slot"]?.string == "free",
@@ -110,7 +114,7 @@ public struct AgentControlOperation: Sendable {
       else { return false }
     } else {
       guard value["session_id"] == nil,
-        (ref != nil) == ["runtime-reset", "work-recovery"].contains(kind)
+        (ref != nil) == ["idle-reset", "work-recovery"].contains(kind)
       else { return false }
     }
     let result = value["result"]
@@ -120,14 +124,11 @@ public struct AgentControlOperation: Sendable {
     case (_, "queued"), (_, "checking"): return code == nil
     case (_, "expired"): return code == "operation-expired"
     case (_, "rejected"), (_, "operator-required"): return code != nil
-    case ("work-recovery", "recovered"): return true  // Checked in init.
+    case ("work-recovery", "recovered"), ("idle-reset", "reset"): return true  // Checked in init.
     case ("diagnostics", "refreshed"):
       return code == "observations-collected" && observed != nil
     case ("native-restart", "restarted"):
       return code == "native-services-restarted" && result?["native_runtime"]?["services_running"]?.boolean == true
-    case ("runtime-reset", "reset"):
-      return code == "runtime-reset" && observed?["work_slot"]?.string == "free"
-        && observed?["session_fence"] == nil
     case ("session-recovery", "recovered"):
       let fence = observed?["session_fence"]
       return code == "session-recovered" && observed?["work_slot"]?.string == "free"
@@ -144,7 +145,7 @@ public struct AgentControlOperation: Sendable {
       return validRecoveryAction && value["reason"] == mutation.body["reason"]
     case .diagnosticRefresh: return kind == "diagnostics"
     case .sessionRepair: return kind == "session-recovery"
-    case .runtimeReset: return kind == "runtime-reset" && value["expected_fence"] == nil
+    case .runtimeReset: return kind == "runtime-reset"
     case .nativeRestart: return kind == "native-restart"
     case .localModelInit: return kind == "local-model-init"
     default: return false
@@ -193,6 +194,8 @@ public struct AgentControlOperation: Sendable {
         : "The worker rechecked eligibility. Work may still be waiting for a prerequisite."
     case "recovered":
       "The closed session was cleared. Other work and retry limits remain in place."
+    case "reset" where kind == "idle-reset":
+      "The idle runtime was reset. Check subsequent progress to verify work resumes."
     case "reset":
       "Owned runtime activity was reset. Identity, sign-in, mode, journals and retry budgets were preserved."
     case "restarted":

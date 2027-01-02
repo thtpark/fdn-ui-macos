@@ -249,9 +249,9 @@ final class AgentDiagnosticsTests: XCTestCase {
     fields["reason"] = mutation.body["reason"]
     fields["state"] = .string("queued")
     fields.removeValue(forKey: "result")
-    for name in ["diagnostics", "native-restart", "runtime-reset", "work-recovery"] {
+    for name in ["diagnostics", "native-restart", "idle-reset", "work-recovery"] {
       fields["kind"] = .string(name)
-      if ["work-recovery", "runtime-reset"].contains(name) {
+      if ["work-recovery", "idle-reset"].contains(name) {
         fields["expected_fence"] = .string(String(repeating: "c", count: 64))
       }
       let receipt = try AgentControlOperation(.object(fields))
@@ -294,6 +294,37 @@ final class AgentDiagnosticsTests: XCTestCase {
         XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
       }
     }
+  }
+
+  func testGuardedIdleResetIsDistinctFromManualReset() throws {
+    let recovery = Mutation.recoverAgent(PreviewIDs.atlas)
+    let manual = Mutation(.runtimeReset, target: PreviewIDs.atlas, body: recovery.body)
+    var fields = try XCTUnwrap(operation().object)
+    fields["reason"] = recovery.body["reason"]
+    fields["state"] = .string("queued")
+    fields.removeValue(forKey: "result")
+    fields["kind"] = .string("runtime-reset")
+    let plain = try AgentControlOperation(.object(fields))
+    XCTAssertFalse(plain.matches(recovery, requester: PreviewIDs.mira))
+    XCTAssertTrue(plain.matches(manual, requester: PreviewIDs.mira))
+    fields["kind"] = .string("idle-reset")
+    XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
+    fields["expected_fence"] = .string(String(repeating: "e", count: 64))
+    fields["state"] = .string("reset")
+    fields["result"] = .object([
+      "code": .string("runtime-reset"), "mode_at_check": .string("ai"),
+      "captured_at": .integer(now + 1), "automation_may_resume": .bool(true),
+      "observation": .object(["work_slot": .string("free")]),
+    ])
+    let idle = try AgentControlOperation(.object(fields))
+    XCTAssertTrue(idle.matches(recovery, requester: PreviewIDs.mira))
+    XCTAssertFalse(idle.matches(manual, requester: PreviewIDs.mira))
+    var invalid = try XCTUnwrap(fields["result"]?.object)
+    invalid["mode_at_check"] = .string("manual")
+    fields["result"] = .object(invalid)
+    XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
+    fields["kind"] = .string("runtime-reset")
+    XCTAssertThrowsError(try AgentControlOperation(.object(fields)))
   }
 
   func testNativeAndRuntimeControlsRejectForcePathsProofAndUnknownFields() throws {
